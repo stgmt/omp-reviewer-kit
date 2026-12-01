@@ -20,7 +20,7 @@ const KIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
  * @param {string[]} argv
  * @returns {Promise<number>} exit code
  */
-export async function main(argv, { env = process.env, stderr = process.stderr, stdout = process.stdout, runReview = runNativeReview, recorder = null } = {}) {
+export async function main(argv, { env = process.env, stderr = process.stderr, stdout = process.stdout, runReview = runNativeReview, recorder = null, interrupts = false } = {}) {
   const repo = path.resolve(argv[0] ?? process.cwd());
   let lastProgress = '';
   const log = line => {
@@ -49,6 +49,9 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       // A broken recorder never reaches the review.
     }
   };
+  // Installed before the first write: a signal in the window between the record and the review must
+  // still leave a terminal record behind, and the remover runs when main returns.
+  const releaseSignals = interrupts ? interruptOnSignals(run) : null;
   await observe(() => run.start());
   log(`review: run ${run.runId} started`);
   try {
@@ -119,6 +122,8 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     log('review: next - the review did not finish; commit again to resume; never guess a verdict');
     stderr.write(`review: BLOCK (host error: ${error instanceof Error ? error.message : String(error)})\n`);
     return 1;
+  } finally {
+    releaseSignals?.();
   }
 }
 
@@ -268,6 +273,37 @@ function fallbackLines(fallback) {
   return lines;
 }
 
+/**
+ * Stops a review that receives a termination signal, and leaves a terminal record behind. A runner
+ * killed by its caller, its shell or the operating system used to leave `state: running` forever,
+ * which read as a live review; the record now says it was interrupted and the next attempt resumes.
+ * The handler is deliberately tiny: write the record, then exit, so the process cannot linger.
+ *
+ * @param {{ interrupt?: (reason: string) => Promise<unknown> }} run
+ * @param {{ proc?: { on: Function, off: Function, exit: Function }, platform?: string, exit?: (code: number) => void }} [options]
+ * @returns {() => void} removes the handlers
+ */
+export function interruptOnSignals(run, options = {}) {
+  const proc = options.proc ?? process;
+  const platform = options.platform ?? process.platform;
+  const exit = options.exit ?? (code => proc.exit(code));
+  const signals = platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const handlers = new Map();
+  for (const signal of signals) {
+    const handler = () => {
+      Promise.resolve()
+        .then(() => run.interrupt?.(`the review was interrupted by ${signal}`))
+        .catch(() => {})
+        .finally(() => exit(1));
+    };
+    handlers.set(signal, handler);
+    proc.on(signal, handler);
+  }
+  return () => {
+    for (const [signal, handler] of handlers) proc.off(signal, handler);
+  };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = await main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2), { interrupts: true });
 }

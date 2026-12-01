@@ -3,8 +3,8 @@
 // of a review: nothing in this module can change a verdict or an exit code.
 
 export const RUN_SCHEMA = 'review-run-record@2';
-export const RUN_STATES = ['running', 'passed', 'blocked', 'failed', 'skipped', 'refused'];
-export const TERMINAL_RUN_STATES = ['passed', 'blocked', 'failed', 'skipped', 'refused'];
+export const RUN_STATES = ['running', 'passed', 'blocked', 'failed', 'skipped', 'refused', 'interrupted'];
+export const TERMINAL_RUN_STATES = ['passed', 'blocked', 'failed', 'skipped', 'refused', 'interrupted'];
 
 /** Most keys one stage may report, so a runaway structured payload cannot bloat a record. */
 const MAX_COUNT_KEYS = 16;

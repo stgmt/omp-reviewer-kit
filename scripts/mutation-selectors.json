@@ -2733,7 +2733,7 @@
       ],
       "ancestors": [],
       "mutantHash": "9978c912b3a77fb8e46ec008b5ed0dd567d520ecabf126cd3d6f14fff216b0d7",
-      "testHash": "682bcfdfcdded60ad8afd696877928bf3f032080e5d2193828e5a4416d4f9976"
+      "testHash": "99bbc82618557f69455db6a2ed5c9885bc3bdaa77f04bc282b29f6d06de239af"
     },
     "run-record-block-recorded-passed": {
       "testFile": "tests/review-run-summary.test.mjs",
@@ -2742,7 +2742,7 @@
       ],
       "ancestors": [],
       "mutantHash": "84e7e361af85fb84d67e7b7be5ef96477784b56c366b7b56b3fb05d4aefa5341",
-      "testHash": "682bcfdfcdded60ad8afd696877928bf3f032080e5d2193828e5a4416d4f9976"
+      "testHash": "99bbc82618557f69455db6a2ed5c9885bc3bdaa77f04bc282b29f6d06de239af"
     },
     "run-record-array-counts-lost": {
       "testFile": "tests/review-run-summary.test.mjs",
@@ -2751,7 +2751,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8504fce87aaee86af7676f0b7e4ff0cc98b75cc7fdcc060bd722ac4ba797c77d",
-      "testHash": "682bcfdfcdded60ad8afd696877928bf3f032080e5d2193828e5a4416d4f9976"
+      "testHash": "99bbc82618557f69455db6a2ed5c9885bc3bdaa77f04bc282b29f6d06de239af"
     },
     "run-record-legacy-schema-accepted": {
       "testFile": "tests/review-run-store.test.mjs",
@@ -2760,7 +2760,7 @@
       ],
       "ancestors": [],
       "mutantHash": "7440241873cd275980e56468d4249de125a9bc02a3f8047b1c96c93173e96e94",
-      "testHash": "e60683c0871e8336d912e964ffed923201af596ddffe2071cff400177dc76383"
+      "testHash": "1da32f2a2ab93b4ca322f932df58d9d2855bf7deffc837acec6227639508e1c4"
     },
     "run-record-eperm-means-dead": {
       "testFile": "tests/review-run-store.test.mjs",
@@ -2769,7 +2769,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ff1517993c1a3b29758f106c957a2195f2082f4ef987a164f17ed9cdcb41bc47",
-      "testHash": "e60683c0871e8336d912e964ffed923201af596ddffe2071cff400177dc76383"
+      "testHash": "1da32f2a2ab93b4ca322f932df58d9d2855bf7deffc837acec6227639508e1c4"
     },
     "run-record-failure-recorded-passed": {
       "testFile": "tests/review-telemetry.test.mjs",
@@ -2778,7 +2778,7 @@
       ],
       "ancestors": [],
       "mutantHash": "9e3729c06bdd42a33a5697e06d70d62d3a803c5e4f9c101fac1726598f3aefb0",
-      "testHash": "e7ad18a767957190baf1072bbf09c799df10153d1650083b2656f10133cb805f"
+      "testHash": "855d7f29caec52a41b35f370c970880beedceddd26d245a2cdbd1ec591856bdc"
     },
     "run-record-not-fail-open": {
       "testFile": "tests/native-host.test.mjs",
@@ -2787,7 +2787,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ac5d7f589327d34127a38e934dffc79978a22553dc170edb7a6bffb31c9992aa",
-      "testHash": "a0dee921697dc65914356fbb9e5041f0ade4aaf8f0b9f248456963557ea52ef8"
+      "testHash": "98e832015b8afb49ad3563e84e47f8904b39cd6f0768e77149391ceb6ba3ac84"
     },
     "run-record-newest-pruned": {
       "testFile": "tests/mutation-certificate-store.test.mjs",
@@ -3074,8 +3074,8 @@
         "Given a refused run, When its terminality is read, Then it is terminal so a follow loop settles instead of calling it interrupted"
       ],
       "ancestors": [],
-      "mutantHash": "fa5ed029bb41564090db44f040de7de170164e8f0d4a33a627f726a7d5c70d48",
-      "testHash": "682bcfdfcdded60ad8afd696877928bf3f032080e5d2193828e5a4416d4f9976"
+      "mutantHash": "a81ec57b055de1f11192ebd1ab50d909d7a023758bb280036fbac8eebc5cd6d3",
+      "testHash": "99bbc82618557f69455db6a2ed5c9885bc3bdaa77f04bc282b29f6d06de239af"
     },
     "layout-required-report-envelope-missing": {
       "testFile": "tests/layout-required.test.mjs",
@@ -4535,7 +4535,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bdc9c5d7b6d3d41d6fe222bbc4e349f3e8ea0c0d4d93f53d46f05f50527b203c",
-      "testHash": "a0dee921697dc65914356fbb9e5041f0ade4aaf8f0b9f248456963557ea52ef8"
+      "testHash": "98e832015b8afb49ad3563e84e47f8904b39cd6f0768e77149391ceb6ba3ac84"
     },
     "native-verdict-still-present-ignored": {
       "testFile": "tests/native-verdict.test.mjs",

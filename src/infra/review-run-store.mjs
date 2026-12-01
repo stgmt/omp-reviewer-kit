@@ -143,6 +143,41 @@ export function isRunAlive(record, { kill = pid => process.kill(pid, 0) } = {}) 
 }
 
 /**
+ * Marks every unfinished record whose runner process is gone as `interrupted`. A review killed with
+ * its caller, or orphaned by a detached shell, must not read as running forever: the record is an
+ * observation, so a record that cannot be rewritten is left alone and this never throws.
+ *
+ * @param {{ dir?: string, env?: NodeJS.ProcessEnv, home?: string, now?: () => number, isAlive?: (record: object) => boolean }} [options]
+ * @returns {Promise<string[]>} the run ids that were marked
+ */
+export async function reconcileRuns(options = {}) {
+  const dir = options.dir ?? runsRootDir(options);
+  const now = typeof options.now === 'function' ? options.now : () => Date.now();
+  const alive = typeof options.isAlive === 'function' ? options.isAlive : isRunAlive;
+  const marked = [];
+  for (const record of await readRunRecords({ dir })) {
+    if (isTerminalRun(record) || alive(record)) continue;
+    const updated = {
+      ...record,
+      state: 'interrupted',
+      verdict: 'INTERRUPTED',
+      reasons: ['the runner process is gone; the review never reached a verdict'],
+      finishedAt: new Date(now()).toISOString(),
+      // The process died at an unknown moment; the gap until this reconciliation is not the
+      // review's duration, so the record says unknown instead of inventing days.
+      durationMs: null,
+    };
+    try {
+      await writeRunRecord(updated, { dir });
+      marked.push(record.runId);
+    } catch {
+      // The next reader still sees a dead pid; failing to reconcile never fails the review that asked.
+    }
+  }
+  return marked;
+}
+
+/**
  * Keeps the newest `keep` records, drops records older than `keepDays`, and never touches the
  * newest record or a run that is still alive. Best effort: an unreadable file is left in place.
  *

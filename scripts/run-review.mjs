@@ -1,10 +1,10 @@
-// omp-reviewer-kit runner v0.37.0
+// omp-reviewer-kit runner v0.37.1
 // omp-reviewer-kit runner: the Node launcher of the native review. The review runs under Bun in
 // src/native/native-host.mjs because OMP's library is a Bun package. The launcher checks Bun and
 // prepares the pinned library outside the repository when a host install does not include it.
 // Usage (the hook passes nothing): node scripts/run-review.mjs [repository]
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +92,62 @@ function block(message) {
   process.exitCode = 1;
 }
 
+/**
+ * Runs the native host as a child and keeps the launcher's exit code equal to the host's verdict.
+ * `spawnSync` blocked Node and could not forward a signal: a launcher killed by its caller left the
+ * Bun host running detached, and a review looked alive after its caller was gone. The child is now
+ * asynchronous, every termination signal is forwarded to it, and a child that ends by signal is a
+ * failed review, never a pass.
+ *
+ * @param {{
+ *   bun: string,
+ *   host: string,
+ *   repo: string,
+ *   env: NodeJS.ProcessEnv,
+ *   spawnImpl?: typeof spawn,
+ *   proc?: { on: Function, off: Function, exitCode?: number, platform?: string },
+ *   stderr?: { write: (text: string) => void },
+ * }} input
+ */
+export function runHost({
+  bun,
+  host,
+  repo,
+  env,
+  spawnImpl = spawn,
+  proc = process,
+  stderr = process.stderr,
+}) {
+  const child = spawnImpl(bun, [host, repo], { stdio: 'inherit', env, windowsHide: true, cwd: repo });
+  const platform = proc.platform ?? process.platform;
+  const signals = platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const handlers = new Map();
+  let settled = false;
+  const settle = code => {
+    if (settled) return;
+    settled = true;
+    for (const [signal, handler] of handlers) proc.off(signal, handler);
+    proc.exitCode = code;
+  };
+  for (const signal of signals) {
+    const handler = () => {
+      try {
+        child.kill(signal);
+      } catch {
+        // The child is already gone; its close event carries the verdict.
+      }
+    };
+    handlers.set(signal, handler);
+    proc.on(signal, handler);
+  }
+  child.on('error', error => {
+    stderr.write(`review: BLOCK (cannot start the native review host: ${error.message})\n`);
+    settle(1);
+  });
+  child.on('close', code => settle(code ?? 1));
+  return child;
+}
+
 function main(argv) {
   let bun = process.env.OMP_REVIEW_KIT_BUN || 'bun';
   let probe = spawnSync(bun, ['--version'], { encoding: 'utf8', windowsHide: true });
@@ -120,10 +176,7 @@ function main(argv) {
       return block(`the OMP library (@oh-my-pi/pi-coding-agent) is not installed and its runtime could not be prepared: ${error.message}`);
     }
   }
-  const child = spawnSync(bun, [host, repo], { stdio: 'inherit', env, windowsHide: true, cwd: repo });
-  if (child.error) return block(`cannot start the native review host: ${child.error.message}`);
-  // A host that ended by signal has no status: that is a failed review, never a pass.
-  process.exitCode = child.status ?? 1;
+  runHost({ bun, host, repo, env });
 }
 
 if (isMainModule(import.meta.url)) {

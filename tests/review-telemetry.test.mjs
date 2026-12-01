@@ -237,3 +237,67 @@ test('Given a run record whose stage was stopped at its deadline, When it is nor
   assert.equal(record.stages[0].timeoutMs, 1_200_000);
   assert.equal(record.stages[0].status, 'timed-out');
 });
+
+test('Given a recorder, When it starts, Then stale runs are reconciled before the running record is written', async () => {
+  await withDir(async dir => {
+    const calls = [];
+    const recorder = createRunRecorder({
+      repo: path.join(dir, 'repo'),
+      env: { OMP_REVIEW_KIT_RUNS_DIR: dir },
+      reconcile: async options => { calls.push(options); },
+    });
+    const file = await recorder.start();
+    assert.deepEqual(calls, [{ dir }]);
+    assert.equal((await readRunRecord(file)).state, 'running');
+  });
+});
+
+test('Given reconciliation throws, When the recorder starts, Then it still writes its running record', async () => {
+  await withDir(async dir => {
+    const recorder = createRunRecorder({
+      repo: path.join(dir, 'repo'),
+      env: { OMP_REVIEW_KIT_RUNS_DIR: dir },
+      reconcile: async () => { throw new Error('locked'); },
+    });
+    const file = await recorder.start();
+    assert.equal((await readRunRecord(file)).state, 'running');
+    assert.equal(recorder.writeFailure, null);
+  });
+});
+
+test('Given a running review, When it is interrupted, Then the record says interrupted with the reason and a settled time', async () => {
+  await withDir(async dir => {
+    const recorder = createRunRecorder({ repo: path.join(dir, 'repo'), env: { OMP_REVIEW_KIT_RUNS_DIR: dir } });
+    const file = await recorder.start();
+    await recorder.interrupt('the review was interrupted by SIGTERM');
+    const record = await readRunRecord(file);
+    assert.equal(record.state, 'interrupted');
+    assert.equal(record.verdict, 'INTERRUPTED');
+    assert.deepEqual(record.reasons, ['the review was interrupted by SIGTERM']);
+    assert.ok(record.finishedAt);
+    assert.equal(typeof record.durationMs, 'number');
+  });
+});
+
+test('Given a settled review, When a late interrupt arrives, Then the finished verdict is kept', async () => {
+  await withDir(async dir => {
+    const recorder = createRunRecorder({ repo: path.join(dir, 'repo'), env: { OMP_REVIEW_KIT_RUNS_DIR: dir } });
+    const file = await recorder.start();
+    await recorder.complete({ result: result() });
+    await recorder.interrupt('late signal');
+    assert.equal((await readRunRecord(file)).state, 'passed');
+  });
+});
+
+test('Given a review interrupted by a signal, When the review later completes or crashes, Then the terminal interrupted record is kept', async () => {
+  await withDir(async dir => {
+    const recorder = createRunRecorder({ repo: path.join(dir, 'repo'), env: { OMP_REVIEW_KIT_RUNS_DIR: dir } });
+    const file = await recorder.start();
+    await recorder.interrupt('the review was interrupted by SIGTERM');
+    await recorder.complete({ result: result() });
+    await recorder.fail(new Error('late crash'));
+    const record = await readRunRecord(file);
+    assert.equal(record.state, 'interrupted');
+    assert.equal(record.verdict, 'INTERRUPTED');
+  });
+});

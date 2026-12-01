@@ -64,6 +64,30 @@ test('Given a record, When one line is formatted, Then it shows the verdict, the
   assert.equal(formatRunLine(record()), 'run-1  PASS     4m12s  omp-reviewer-kit  scout 1m02s · hunter 2m10s');
 });
 
+test('Given a running record whose process is gone, When one line is formatted, Then it says interrupted instead of running', () => {
+  const dead = formatRunLine(record({ state: 'running', verdict: null, runnerPid: 999_999_999, durationMs: null, stages: [] }));
+  assert.match(dead, /INTERRUPTED/);
+  const live = formatRunLine(record({ state: 'running', verdict: null, runnerPid: process.pid, durationMs: null, stages: [] }));
+  assert.match(live, /RUNNING/);
+});
+
+test('Given a dead running record, When its detail is formatted, Then it says interrupted instead of running', () => {
+  const detail = formatRunDetail(record({ state: 'running', verdict: null, runnerPid: 999_999_999, durationMs: null, stages: [] }));
+  assert.match(detail, /^State: interrupted$/m);
+});
+
+test('Given a settled skipped review with no verdict, When it is formatted and followed, Then it says SKIPPED and the follow settles', async () => {
+  await withDir(async dir => {
+    const skipped = record({ runId: 'run-skip', state: 'skipped', verdict: null, runnerPid: 999_999_999, durationMs: 1_000, stages: [] });
+    assert.match(formatRunLine(skipped), /SKIPPED/);
+    await writeRunRecord(skipped, { dir });
+    const lines = [];
+    const settled = await followRun({ dir, runId: 'run-skip', out: line => lines.push(line), intervalMs: 1 });
+    assert.equal(settled, true, 'a terminal skipped record settles the follow loop');
+    assert.match(lines.join('\n'), /SKIPPED/);
+  });
+});
+
 test('Given a record with no duration, When one line is formatted, Then it says unknown instead of inventing seconds', () => {
   assert.match(formatRunLine(record({ durationMs: null, stages: [] })), /unknown/);
 });

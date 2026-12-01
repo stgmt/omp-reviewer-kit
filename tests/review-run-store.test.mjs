@@ -13,6 +13,7 @@ import {
   pruneRuns,
   readRunRecord,
   readRunRecords,
+  reconcileRuns,
   runRecordFile,
   runsRootDir,
   writeRunRecord,
@@ -213,5 +214,24 @@ test('Given two writes of one record at once, When both run, Then both land and 
     await Promise.all([writeRunRecord(record, { dir }), writeRunRecord(record, { dir })]);
     assert.deepEqual((await readdir(dir)).filter(name => name.includes('.tmp')), []);
     assert.equal((await readRunRecord(path.join(dir, 'twice.json'))).runId, 'twice');
+  });
+});
+
+test('Given a dead running record and a live one, When stale runs are reconciled, Then only the dead one becomes interrupted', async () => {
+  await withRuns(async dir => {
+    await writeRunRecord(record({ runId: 'run-dead', state: 'running', verdict: null, runnerPid: 999_999_999, durationMs: null }), { dir });
+    await writeRunRecord(record({ runId: 'run-live', state: 'running', verdict: null, runnerPid: 4242, durationMs: null }), { dir });
+    await writeRunRecord(record({ runId: 'run-done', state: 'passed', verdict: 'PASS' }), { dir });
+
+    const marked = await reconcileRuns({ dir, now: () => Date.parse('2026-12-01T00:00:00.000Z'), isAlive: entry => entry.runId === 'run-live' });
+    assert.deepEqual(marked, ['run-dead']);
+    const dead = await readRunRecord(runRecordFile(dir, 'run-dead'));
+    assert.equal(dead.state, 'interrupted');
+    assert.equal(dead.verdict, 'INTERRUPTED');
+    assert.match(dead.reasons[0], /runner process is gone/);
+    assert.equal(dead.finishedAt, '2026-12-01T00:00:00.000Z');
+    assert.equal(dead.durationMs, null, 'the gap until reconciliation is not the review duration');
+    assert.equal((await readRunRecord(runRecordFile(dir, 'run-live'))).state, 'running', 'a live run is never rewritten');
+    assert.equal((await readRunRecord(runRecordFile(dir, 'run-done'))).state, 'passed', 'a terminal record is never rewritten');
   });
 });
