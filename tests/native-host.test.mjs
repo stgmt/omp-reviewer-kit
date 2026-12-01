@@ -70,6 +70,7 @@ test('Given the review passes, When the host runs, Then it prints the report, na
     assert.equal(code, 0);
     assert.match(stdout.text(), /^REVIEW_RESULT=PASS$/m);
     assert.match(stderr.text(), /^review: PASS$/m);
+    assert.match(stderr.text(), /^review: next - this commit continues; no action needed$/m);
     const reportPath = stderr.text().match(/^review: report (.+)$/m)?.[1];
     assert.ok(reportPath, 'the host names the saved report');
     assert.equal(path.dirname(path.dirname(reportPath)), reports, 'the report lies under the reports folder');
@@ -91,6 +92,7 @@ test('Given the review blocks, When the host runs, Then it exits 1 and names eve
     });
     assert.equal(code, 1);
     assert.match(stderr.text(), /^review: BLOCK \(reviewer verdict BLOCK; no completed stage evidence for review-finding-verifier\)$/m);
+    assert.match(stderr.text(), /^review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused$/m);
   });
 });
 

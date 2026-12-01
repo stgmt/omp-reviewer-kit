@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.37.0] - 2026-11-30
+
+### Added
+- An agent working in a repository whose hook is active now receives the review contract in its own context: OMP appends it to the system prompt of each request, and the Claude Code SessionStart hook emits it as `additionalContext` even when the repository is healthy. It says that the review runs inside `git commit`, so the commit is started in the background (or with a timeout above the review's per-stage deadline); that a killed or output-less call is "unknown" and is answered from the durable run record in `~/.omp/review-kit-runs/`, never guessed; that a retry resumes from the first unfinished stage; and that a finding is never bypassed with `--no-verify`.
+- The consumer skill `using-reviewer-kit` carries the full procedure: the commit-triggered flow, timing, the run record and report paths, what each BLOCK reason means, and how a retry resumes.
+- A finished review ends with `review: next` lines: the commit continues on a PASS, or the confirmed findings are fixed and the commit retried on a BLOCK, plus the stall-versus-finding rule. A skipped or refused diff returns before any stage and prints no such line.
+
 ## [0.36.1] - 2026-11-26
 
 ### Added

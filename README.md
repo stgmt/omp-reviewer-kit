@@ -12,6 +12,7 @@ Native Oh My Pi plugin for multi-stage, evidence-first code review of staged Git
 - Orchestrator agent: `reviewer-kit`
 - Specialist agents: `review-context-scout`, `review-risk-hunter`, `review-finding-verifier`
 - Review skills: `reality-first-review`, `multi-stage-review`
+- Consumer skill: `using-reviewer-kit` (how an agent runs and reads the review before committing)
 - OMP extension: `src/extension.mjs`
 
 ## What It Does
@@ -113,6 +114,8 @@ Once installed, manage the review hook inside your OMP session:
 - `/slop`: runs the standalone slop audit. It is not part of the commit gate.
 
 The plugin also observes `session_start`: opening any Git repository in OMP installs the review hook in the background (manual `/reviewer-kit:setup` remains as fallback) and updates the OMP status bar (`reviewer-kit: active` or `reviewer-kit: unconfigured`).
+
+In a repository where the hook is active, every agent receives the same short contract before it acts: the review runs inside `git commit`, so the commit is started in the background (or with a timeout above the review's per-stage deadline) and its output is the verdict; a killed or output-less call is "unknown" and is answered from the durable run record in `~/.omp/review-kit-runs/`, never guessed; a retry resumes from the first unfinished stage; and a finding is never bypassed with `--no-verify`. OMP injects it into the system prompt of each request; Claude Code receives it as SessionStart context. The full procedure is the `using-reviewer-kit` skill. This exists because a commit that outlives the caller's tool timeout takes the hook's output with it, and an agent with no verdict must not invent one.
 
 ### Coexisting with an existing `.githooks/pre-commit`
 

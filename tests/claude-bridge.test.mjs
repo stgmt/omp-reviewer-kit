@@ -338,14 +338,20 @@ test('install-omp --yes uses an omp found outside PATH after a successful instal
   }
 });
 
-test('SessionStart stays silent when healthy and speaks once when OMP is missing', async () => {
+test('SessionStart delivers the review contract in a healthy repository and speaks once when OMP is missing', async () => {
   const { home, cleanup } = await tempHome();
   const repo = await tempRepo();
   try {
     const healthy = collect();
     await setup({ cwd: repo.dir, env: pluginEnv(home), exec: healthyExec(), out: () => {}, err: () => {} });
     assert.equal(await session({ cwd: repo.dir, env: pluginEnv(home), exec: healthyExec(), out: healthy.out }), EXIT.ok);
-    assert.deepEqual(healthy.lines, []);
+    assert.equal(healthy.lines.length, 1);
+    const contract = JSON.parse(healthy.lines[0]).hookSpecificOutput.additionalContext;
+    assert.match(contract, /omp-reviewer-kit is active in this repository/);
+    assert.match(contract, /git commit/);
+    assert.match(contract, /~\/\.omp\/review-kit-runs\//);
+    assert.match(contract, /--no-verify/);
+    assert.doesNotMatch(contract, /using-reviewer-kit/, 'the Claude shell ships no skills, so it must not point at one');
 
     const missing = collect();
     assert.equal(await session({ cwd: repo.dir, env: envFor(home), exec: fakeExec(), out: missing.out }), EXIT.ok);
@@ -588,7 +594,8 @@ test('SessionStart repairs a stale vendored runner instead of only reporting it'
     await writeFile(runner, '// omp-reviewer-kit runner v0.0.1\nold\n');
     const sink = collect();
     await session({ cwd: repo.dir, env: pluginEnv(home), exec: healthyExec(), out: sink.out });
-    assert.deepEqual(sink.lines, [], 'a repaired repository is silent');
+    assert.equal(sink.lines.length, 1, 'a repaired repository gets the contract, not a stale diagnosis');
+    assert.doesNotMatch(JSON.parse(sink.lines[0]).hookSpecificOutput.additionalContext, /stale/);
     assert.equal(await readFile(runner, 'utf8'), await readFile(path.join(PLUGIN_DIR, 'templates', 'review-kit', 'run-review.mjs'), 'utf8'));
   } finally {
     await repo.cleanup();

@@ -143,6 +143,26 @@ async function loadInstaller(plugin) {
   return new mod.PluginInstallerService();
 }
 
+/**
+ * The standing contract the OMP plugin ships. Loaded from the installed plugin so the Claude shell
+ * and the OMP extension cannot drift; a plugin too old to carry the module simply adds no contract.
+ *
+ * @param {object|null} plugin
+ * @returns {Promise<string|null>}
+ */
+async function loadReviewInstructions(plugin) {
+  if (!plugin) return null;
+  try {
+    const url = pathToFileURL(path.join(plugin.dir, 'src', 'domain', 'review-instructions.mjs')).href;
+    const mod = await import(url);
+    return typeof mod.reviewInstructions === 'function'
+      ? mod.reviewInstructions({ skill: false })
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function repoProblem(status) {
   if (!status.isGitRepo) return null;
   // Plugins before 0.22.0 report no effective hook.
@@ -158,6 +178,7 @@ function repoProblem(status) {
 
 async function collectProblems(cwd, assessment) {
   const messages = assessment.problems.map((p) => p.message);
+  let hookActive = false;
   if (assessment.ok) {
     const installer = await loadInstaller(assessment.plugin);
     // A plugin update must reach every repository that runs the hook, not only this one; plugins
@@ -165,13 +186,20 @@ async function collectProblems(cwd, assessment) {
     if (typeof installer.refreshAtSessionStart === 'function') {
       await installer.refreshAtSessionStart(cwd, { budgetMs: HEAL_BUDGET_MS }).catch(() => undefined);
     }
-    const message = repoProblem(await installer.status(cwd));
+    const status = await installer.status(cwd);
+    const message = repoProblem(status);
     if (message) messages.push(message);
+    else hookActive = status.isGitRepo === true;
   }
-  return messages;
+  return { messages, hookActive };
 }
 
-/** SessionStart hook: silent when healthy, one context message otherwise. Never fails the session. */
+/**
+ * SessionStart hook. A healthy repository still gets one context block: the contract an agent needs
+ * before it runs `git commit` — run the review alone in the background, read the verdict, never guess
+ * a lost one, never bypass a finding. A diagnosis, when there is one, follows on the next line.
+ * Never fails the session.
+ */
 export async function session({
   cwd,
   env = process.env,
@@ -181,12 +209,18 @@ export async function session({
 } = {}) {
   try {
     const assessment = assess({ env, exec, root });
-    const messages = await collectProblems(cwd, assessment);
-    if (messages.length) {
+    const { messages, hookActive } = await collectProblems(cwd, assessment);
+    const lines = [];
+    if (hookActive) {
+      const instructions = await loadReviewInstructions(assessment.plugin);
+      if (instructions) lines.push(instructions);
+    }
+    for (const message of messages) lines.push(`omp-reviewer-kit: ${message}`);
+    if (lines.length) {
       out(JSON.stringify({
         hookSpecificOutput: {
           hookEventName: 'SessionStart',
-          additionalContext: `omp-reviewer-kit: ${messages.join(' ')}`,
+          additionalContext: lines.join('\n'),
         },
       }));
     }
