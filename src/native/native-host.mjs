@@ -8,6 +8,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { isMainModule } from '../infra/main-module.mjs';
 import { repoReportsDir } from '../infra/filesystem-report-store-adapter.mjs';
 import { formatDuration } from '../domain/review-run-summary.mjs';
 import { createRunRecorder, formatStageEvent } from './review-telemetry.mjs';
@@ -304,6 +306,6 @@ export function interruptOnSignals(run, options = {}) {
   };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2), { interrupts: true });
 }

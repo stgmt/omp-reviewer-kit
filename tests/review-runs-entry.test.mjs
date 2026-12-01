@@ -20,3 +20,16 @@ test('Given the runs CLI is started through a link, When it runs, Then it still 
     await rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
+
+test('Given the Claude bridge is started through a link, When it runs, Then it still recognizes itself', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'bridge-link-'));
+  const link = path.join(base, 'kit');
+  try {
+    await symlink(process.cwd(), link, process.platform === 'win32' ? 'junction' : 'dir');
+    const result = spawnSync(process.execPath, [path.join(link, 'claude-plugin', 'scripts', 'bridge.mjs'), 'nonsense'], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /usage: bridge\.mjs/);
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  }
+});

@@ -2876,7 +2876,7 @@
         "Given a file over the byte limit, When extracted, Then it is reported too large and never parsed"
       ],
       "ancestors": [],
-      "mutantHash": "9141da4d80e2e71f583806b2430c429bd7330623c755c4800b0776eecef2e3bc",
+      "mutantHash": "55c07d521120f40900dfa0ba90097a02edd04df68a26e0963cce1a99a80ca09d",
       "testHash": "d95184a87ec0bb140c741a0cdfc6e828d8a42068ebee7f9bee0c729345ea721a"
     },
     "native-yield-plain-string-rejected": {
@@ -3948,7 +3948,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bee1c6060cd9214876006f1606e95451f0958f08528488185c9228c8cf7b22f6",
-      "testHash": "d134683dd584f790f7c933f301cadb7ad97202b1eb10159e4b98a75f72072ebb"
+      "testHash": "f1679561b4da27b9d12785849e9ebd90fb83fada42c64d262a9ed0c46a0ed3d4"
     },
     "deliver-release-marker-accepted": {
       "testFile": "tests/deliver.test.mjs",
@@ -3957,7 +3957,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b586125327aca66e13fcdb5efe4c57252c35452bdd78c3ca4351fdee6c1619cd",
-      "testHash": "d134683dd584f790f7c933f301cadb7ad97202b1eb10159e4b98a75f72072ebb"
+      "testHash": "f1679561b4da27b9d12785849e9ebd90fb83fada42c64d262a9ed0c46a0ed3d4"
     },
     "layout-deliver-not-required": {
       "testFile": "tests/layout-required.test.mjs",
@@ -3984,7 +3984,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ba4edee19eb4cffe5bb9f06a1b76f7ea76c06cbf0bcce0eb8cebfa2ff276e843",
-      "testHash": "d134683dd584f790f7c933f301cadb7ad97202b1eb10159e4b98a75f72072ebb"
+      "testHash": "f1679561b4da27b9d12785849e9ebd90fb83fada42c64d262a9ed0c46a0ed3d4"
     },
     "hook-legacy-marker-not-owned": {
       "testFile": "tests/hook-ownership.test.mjs",

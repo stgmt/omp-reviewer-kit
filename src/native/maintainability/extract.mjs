@@ -2,7 +2,7 @@
 // `@babel/parser` in this process, Python through the standard-library `ast` in one child
 // interpreter. Nothing here counts groups or judges meaning: it reports what the syntax says.
 
-import { readFile, stat } from 'node:fs/promises';
+import { readBoundedSource } from '../bounded-source.mjs';
 import path from 'node:path';
 import { sourceSpan } from '../../domain/source-span.mjs';
 import { unparsedRecord } from '../../domain/unparsed-record.mjs';
@@ -198,29 +198,13 @@ export async function extractSignatures({
       unparsedFiles.push(unparsedRecord(relative, 'unsupported-syntax'));
       continue;
     }
-    let size = 0;
-    try {
-      size = (await stat(absolute)).size;
-    } catch {
-      unparsedFiles.push(unparsedRecord(relative, 'unreadable'));
-      counts[jsPlugins ? 'javascript' : 'python'].filesFailed += 1;
+    const read = await readBoundedSource(absolute, { maxFileBytes: config.maxFileBytes, tooLargeReason: 'too-large', rejectNul: true });
+    if (read.reason) {
+      unparsedFiles.push(unparsedRecord(relative, read.reason));
+      if (read.stage === 'stat') counts[jsPlugins ? 'javascript' : 'python'].filesFailed += 1;
       continue;
     }
-    if (size > config.maxFileBytes) {
-      unparsedFiles.push(unparsedRecord(relative, 'too-large'));
-      continue;
-    }
-    let source;
-    try {
-      source = await readFile(absolute, 'utf8');
-    } catch {
-      unparsedFiles.push(unparsedRecord(relative, 'unreadable'));
-      continue;
-    }
-    if (source.includes('\u0000')) {
-      unparsedFiles.push(unparsedRecord(relative, 'unreadable'));
-      continue;
-    }
+    const source = read.source;
     filesRead += 1;
     if (PYTHON_EXTENSIONS.has(extension)) {
       pythonFiles.push({ path: relative, abs: absolute });
