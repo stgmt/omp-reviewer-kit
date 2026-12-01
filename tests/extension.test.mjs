@@ -153,6 +153,69 @@ describe('Feature: Native OMP Extension & Installer Service', () => {
     }
   });
 
+  it('Scenario 1b: session_start injects the review contract into the system prompt, once, and only when the hook is active', async () => {
+    const { baseDir, repoDir } = await createTempRepo();
+    try {
+      const harness = createExtensionHarness();
+      const ctx = harness.makeCtx(repoDir);
+      const beforeAgentStart = harness.events.get('before_agent_start');
+      assert.ok(beforeAgentStart, 'before_agent_start handler must be registered');
+      assert.equal(await beforeAgentStart({ systemPrompt: ['base'] }), undefined, 'no contract before the session begins');
+
+      await harness.events.get('session_start')({}, ctx);
+
+      const injected = await beforeAgentStart({ systemPrompt: ['base'] });
+      assert.ok(injected, 'an active repository must add the contract');
+      assert.equal(injected.systemPrompt[0], 'base');
+      assert.equal(injected.systemPrompt.length, 2);
+      assert.match(injected.systemPrompt[1], /git commit/);
+      assert.match(injected.systemPrompt[1], /~\/\.omp\/review-kit-runs\//);
+      assert.match(injected.systemPrompt[1], /--no-verify/);
+      assert.match(injected.systemPrompt[1], /using-reviewer-kit/, 'OMP ships the skill, so the contract names it');
+      assert.equal(await beforeAgentStart({ systemPrompt: ['base', injected.systemPrompt[1]] }), undefined, 'the contract is never duplicated');
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Scenario 1c: leaving Git clears a contract set by an earlier session_start', async () => {
+    const { baseDir, repoDir } = await createTempRepo();
+    const nonGit = await mkdtemp(path.join(tmpdir(), 'omp-non-git-'));
+    try {
+      const harness = createExtensionHarness();
+      const sessionStart = harness.events.get('session_start');
+      const beforeAgentStart = harness.events.get('before_agent_start');
+
+      await sessionStart({}, harness.makeCtx(repoDir));
+      assert.ok(await beforeAgentStart({ systemPrompt: ['base'] }), 'the active repository sets the contract');
+
+      await sessionStart({}, harness.makeCtx(nonGit));
+      assert.equal(await beforeAgentStart({ systemPrompt: ['base'] }), undefined, 'leaving Git clears a previously set contract');
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+      await rm(nonGit, { recursive: true, force: true });
+    }
+  });
+
+  it('Scenario 1d: a refused setup injects no contract', async () => {
+    const { baseDir, repoDir, git } = await createTempRepo();
+    try {
+      await mkdir(path.join(repoDir, '.githooks'), { recursive: true });
+      await writeFile(path.join(repoDir, '.githooks', 'pre-commit'), '#!/bin/sh\necho foreign\n');
+      git(['config', 'core.hooksPath', '.githooks']);
+
+      const harness = createExtensionHarness();
+      await harness.events.get('session_start')({}, harness.makeCtx(repoDir));
+      assert.equal(
+        await harness.events.get('before_agent_start')({ systemPrompt: ['base'] }),
+        undefined,
+        'a repository where the review cannot run must receive no contract',
+      );
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
   it('Scenario 2: repeated session_start on active repo returns active and preserves files unchanged', async () => {
     const { baseDir, repoDir } = await createTempRepo();
     try {
@@ -724,6 +787,7 @@ describe('Feature: Native OMP Extension & Installer Service', () => {
 
       assert.equal(ctx.getStatus(), null, 'Status must not be set for non-git directory');
       assert.equal(harness.logs.length, 0, 'No error logs for normal non-git directory');
+      assert.equal(await harness.events.get('before_agent_start')({ systemPrompt: ['base'] }), undefined, 'no review contract outside a reviewed repository');
 
       const installer = new PluginInstallerService();
       const status = await installer.status(nonGitDir);

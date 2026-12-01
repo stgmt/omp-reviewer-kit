@@ -3,9 +3,9 @@ description: Review the staged Git changes with the omp-reviewer-kit gate (PASS 
 allowed-tools: Bash(node:*)
 ---
 
-Run the fail-closed reviewer on the currently staged changes. It uses the same runner file as the repository's git hook, so a PASS here makes the following `git commit` instant.
+Run the fail-closed reviewer on the currently staged changes. It uses the same runner file as the repository's git hook, so it is a preview of what `git commit` would decide; the commit still runs the hook, which reuses a finished verdict for the same staged bytes. This command is not a replacement for the commit.
 
-A review can exceed the default tool timeout and has no kit wall-clock cap. Start it with the Bash tool using `run_in_background: true`, then wait for its completion notice and read the output:
+A review can exceed the default tool timeout: it has no total wall-clock cap, but each stage stops at its deadline (20 minutes by default). Start it with the Bash tool using `run_in_background: true`, then wait for its completion notice and read the output:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/bridge.mjs" review

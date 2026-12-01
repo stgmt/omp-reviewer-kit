@@ -104,6 +104,10 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     log(verdict.pass ? 'review: PASS' : `review: BLOCK (${verdict.reasons.join('; ')})`);
     for (const note of Array.isArray(verdict.notes) ? verdict.notes : []) log(`review: note ${note}`);
     log(`review: report ${reportPath}`);
+    log(verdict.pass
+      ? 'review: next - this commit continues; no action needed'
+      : 'review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused');
+    log('review: next - never bypass the gate with --no-verify to get past a finding; a stage stopped at its deadline is a stall of the review, not a finding about the change');
     // In context on purpose: the tempting mistake after a BLOCK is to recalibrate an expensive
     // mutation gate for a diff that is about to change again. The gate belongs after the PASS.
     log('review: mutation gate - not part of this hook; run it once after PASS on the frozen diff, never per review round');
@@ -112,6 +116,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
   } catch (error) {
     await observe(() => run.fail(error));
     logRunRecord(log, run);
+    log('review: next - the review did not finish; commit again to resume; never guess a verdict');
     stderr.write(`review: BLOCK (host error: ${error instanceof Error ? error.message : String(error)})\n`);
     return 1;
   }

@@ -1,5 +1,6 @@
 import { PluginInstallerService } from './application/installer-service.mjs';
 import { isGitCommitCommand } from './domain/git-commit-command.mjs';
+import { reviewInstructions } from './domain/review-instructions.mjs';
 import { TERMINAL_RUN_STATES, formatDuration, stageSummaryLine } from './domain/review-run-summary.mjs';
 import { SlopPrompt } from './domain/slop-prompt.mjs';
 import { probeRun } from './infra/review-liveness-probe.mjs';
@@ -91,6 +92,17 @@ export default function initExtension(pi) {
   const activeReviews = new Map();
   const finalStatusTimers = new Map();
   let reviewGeneration = 0;
+  // The review contract reaches the agent's own context, not only the hook's stderr. It is set by
+  // session_start once the hook is confirmed active, so an agent in a reviewed repository knows how
+  // to run the review alone and how to read a verdict that arrived without its process.
+  let reviewContract = null;
+
+  pi.on('before_agent_start', event => {
+    if (!reviewContract) return undefined;
+    const systemPrompt = Array.isArray(event.systemPrompt) ? event.systemPrompt : [];
+    if (systemPrompt.includes(reviewContract)) return undefined;
+    return { systemPrompt: [...systemPrompt, reviewContract] };
+  });
 
   // A commit must run the review hook. When git would run another hook (a stray core.hooksPath), the
   // guard repairs the checkout and lets the commit go on, or refuses it with the reason.
@@ -304,11 +316,15 @@ export default function initExtension(pi) {
     try {
       const info = await installer.status(ctx.cwd);
       if (info.state === 'not-git' || !info.isGitRepo) {
+        reviewContract = null;
         await healOtherRepositories(null);
         return;
       }
 
       const result = await installer.setup(ctx.cwd);
+      reviewContract = result.success
+        ? reviewInstructions()
+        : null;
       if (result.success) await installer.registerTarget(info.repoRoot);
       await healOtherRepositories(info.repoRoot);
       if (ctx.ui?.setStatus) {
@@ -319,6 +335,7 @@ export default function initExtension(pi) {
         }
       }
     } catch (err) {
+      reviewContract = null;
       if (pi.logger?.warn) {
         pi.logger.warn(`[reviewer-kit] auto-setup failed for ${ctx.cwd}: ${err instanceof Error ? err.message : String(err)}`);
       }

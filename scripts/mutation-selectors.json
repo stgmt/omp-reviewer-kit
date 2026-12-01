@@ -785,7 +785,7 @@
       ],
       "ancestors": [],
       "mutantHash": "5d1e56c6876b4144249466536e073bc7d2ece3f7e58510cb56dd2636392da51a",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "runner-version-unmarked-canonical-unprotected": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -794,7 +794,7 @@
       ],
       "ancestors": [],
       "mutantHash": "9731fdfb4f93b56fcb9fdd0d2fef823b8e45cece22e98de11fdb61a84b9d1271",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "installer-writes-newer-runner": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -803,7 +803,7 @@
       ],
       "ancestors": [],
       "mutantHash": "f96c0af3d1cf21df898d067e5930dc5553eb554dfc3fb7ecc43dfb4f8bbedea7",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "installer-newer-runner-not-current": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -812,7 +812,7 @@
       ],
       "ancestors": [],
       "mutantHash": "38e5d5f6f64abef64abd9d1a527792ffbf4795502facdf1c0c805533f109324e",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "sync-targets-rolls-back-newer": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -821,7 +821,7 @@
       ],
       "ancestors": [],
       "mutantHash": "beea492e097c80a124299c7a79cac7671ad08b786675b8f6224e88259683067a",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-install-without-confirmation": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -830,7 +830,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c53e9704dbae1a035f9c8363a3c2c9ffa34e9b5f4e600a3a6ef46bee4c733f98",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-install-skips-presence-check": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -839,7 +839,7 @@
       ],
       "ancestors": [],
       "mutantHash": "4d1bc049ee6bec70a03d73f9b3afbd45c2215faa9cad9855bd087e812512bd82",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-plugin-outdated-ignored": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -848,7 +848,7 @@
       ],
       "ancestors": [],
       "mutantHash": "af6076c99ab8a3353685b2404cbd09ff229691378f761071c3e4554af90202ca",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-review-uses-plugin-runner": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -857,16 +857,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ecfda2c082c9555eb298ec0913ff48c80a319a90e90f57cb68af19216a8bc4ba",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
-    },
-    "bridge-session-never-silent": {
-      "testFile": "tests/claude-bridge.test.mjs",
-      "tests": [
-        "SessionStart stays silent when healthy and speaks once when OMP is missing"
-      ],
-      "ancestors": [],
-      "mutantHash": "8f7ede5e83ff115432a3a6b7708677aba2cb2349b46c2a351cae5222b01e9979",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-conflict-branch-silent": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -875,7 +866,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b4317848c77d5f668d764039868d135d9d287429c4ad376ad6078a32d3c841ba",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-stale-branch-silent": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -884,7 +875,7 @@
       ],
       "ancestors": [],
       "mutantHash": "214f97767044aebcf009b31f88ef348a1a98f13c917744123653183f1e6ea2e2",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-review-fallback-wrong-runner": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -893,7 +884,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b0d749de6e9c25a02a820441c27634a23671cde6aa53c44488576e1fb97ea7ff",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-doctor-newer-warning-dropped": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -902,7 +893,7 @@
       ],
       "ancestors": [],
       "mutantHash": "e446e32b576a4f4ca3c2ec7f3079eed239b2d2518594d266c49f517a9e973d2c",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-plugin-spec-override-ignored": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -911,7 +902,7 @@
       ],
       "ancestors": [],
       "mutantHash": "762df086685c6aa258092fb5fd1ced264374e167fe0557c2d1a3e96eb78addac",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-main-error-exits-ok": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -920,7 +911,7 @@
       ],
       "ancestors": [],
       "mutantHash": "7ff2c6cbe20cbb53ef79e45d829e151fb3d9776929cf82707a2b217eb17203e8",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-probe-accepts-blank-output": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -929,7 +920,7 @@
       ],
       "ancestors": [],
       "mutantHash": "de548c5251a773f658873ef6d79455619817fca449708c2f3f158633c6e80e28",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-plugin-name-unchecked": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -938,7 +929,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c39920214ba603b5dc16c612e3feda8974293193e01f0175d747550976c02648",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "installer-nongit-runner-newer-dropped": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -947,7 +938,7 @@
       ],
       "ancestors": [],
       "mutantHash": "31727f2a286bbe952e7c7f791ba94e5e1c0b6814822fa7cc65629f7a1d449e31",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "hook-budget-inflated": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -956,7 +947,7 @@
       ],
       "ancestors": [],
       "mutantHash": "7446f02858bc0f26d5461fafe8192d96302eb210a9b810772af54108e1fcfd98",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "bridge-list-timeout-exceeds-hook-budget": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -965,7 +956,7 @@
       ],
       "ancestors": [],
       "mutantHash": "617dc1aff31cd4c65f53e7b0b3463855729bcc48176f8b030e2390744be13dd5",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "heal-visits-skipped-targets": {
       "testFile": "tests/target-heal.test.mjs",
@@ -985,7 +976,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "b47344754a1a0a7c74ac2b46bda84a0b9771e016d1166b29ffa4afedb2a0a194",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "setup-refusal-silent": {
       "testFile": "tests/extension.test.mjs",
@@ -996,7 +987,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "a03c75fc2613e2c6aa1b13a81c9c1f4ea878624b7bd84c7e77668dc9b1dbe6d0",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "doctor-counts-worker-checkouts": {
       "testFile": "tests/target-heal.test.mjs",
@@ -1016,7 +1007,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "f85b0436d69f418fcc546aadf8b0841023deba4cabca660a20f42908d058b621",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "heal-prunes-skipped-before-policy": {
       "testFile": "tests/target-heal.test.mjs",
@@ -1151,7 +1142,7 @@
       ],
       "ancestors": [],
       "mutantHash": "cf72792207a9be0c0c180873fc7d71c19893e1a18966ff58d2e77ea5b3e846c0",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "claude-bridge-refresh-without-budget": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -1160,7 +1151,7 @@
       ],
       "ancestors": [],
       "mutantHash": "a7ade5e38aaf492577a13842259a21647adc28d3d33687e837de97ae8e82bb62",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "claude-bridge-refresh-error-fatal": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -1169,7 +1160,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c875819aa4a3356dcf24b930b1b0f8e688abc390574907462bac847b68f36d9c",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "installer-foreign-hooks-block-live-hookspath": {
       "testFile": "tests/target-heal.test.mjs",
@@ -1250,7 +1241,7 @@
       ],
       "ancestors": [],
       "mutantHash": "49bbfaa6843cc27093f2d9ec5e5bcaa35bb2ec340c0ccd4c7f3e1755fd855016",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "doctor-outside-kit-message-dropped": {
       "testFile": "tests/target-heal.test.mjs",
@@ -1279,7 +1270,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "43261f08e7d953188eff77f51ecfa8e5a8a4a9a4683aead4d9e92de9fbfd2741",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "status-report-line-unconditional": {
       "testFile": "tests/extension.test.mjs",
@@ -1290,7 +1281,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "f2dfc705cacb4b1bc75e598ea19a5db94d5ff07031ebb461668e849fc60b36ff",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "status-report-line-before-verdict": {
       "testFile": "tests/extension.test.mjs",
@@ -1301,7 +1292,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "f1ca5f8f24b75bf4fa7ffc5cef3c5f6a1ac3cd1c849ad99e7920849a13ce5e35",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "run-tests-reports-dir-left-to-user": {
       "testFile": "tests/run-tests-wrapper.test.mjs",
@@ -1319,7 +1310,7 @@
       ],
       "ancestors": [],
       "mutantHash": "d94d634e3deb83c3446721056d0c33f2e336de8f270d8e2252a289f2f7aaf265",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "guard-effective-hook-ignored": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -2563,7 +2554,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "48c31b322c048746218b51448476511b406d7991e37cb69eb0cd8d6b9e03a7a0",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "native-extension-skipped-status-ignored": {
       "testFile": "tests/extension.test.mjs",
@@ -2574,7 +2565,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "ac9e8e077eaf80c0acdfd31f29b9a8fd3784c42b20130333c4714ce2d5f2edf4",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "native-extension-guard-ignores-commit": {
       "testFile": "tests/extension.test.mjs",
@@ -2585,7 +2576,7 @@
         "Feature: Native OMP Extension & Installer Service"
       ],
       "mutantHash": "e646ce7d938fef05440f6ce58087177db73dc34b91fd87d69c1cdc4826af5ad1",
-      "testHash": "871f8aaf8878a884a4d2a368aa0ecfd3ae6748bf697b4728127c92ea61c9d720"
+      "testHash": "0371e53098f19e81788e59fbcea6c0a7c8d821926b717a6ca631d1ec15de20fb"
     },
     "native-launcher-bun-probe-ignored": {
       "testFile": "tests/native-launcher.test.mjs",
@@ -2623,7 +2614,7 @@
       ],
       "ancestors": [],
       "mutantHash": "200746ddc03e09e9527f0fbdddf10f4961ce53d610d0540f94739f1902a411d9",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "native-bridge-library-absence-accepted": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -2632,7 +2623,7 @@
       ],
       "ancestors": [],
       "mutantHash": "0b9508c1a3a42eef7c3a6e4f817adc0f579025a3b8217715ac23cd53bd0a2de4",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "native-verdict-reviewer-exit-ignored": {
       "testFile": "tests/native-verdict.test.mjs",
@@ -2796,7 +2787,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ac5d7f589327d34127a38e934dffc79978a22553dc170edb7a6bffb31c9992aa",
-      "testHash": "6e32620b861df5c1fad3999df48211b0177bf885f6fee74f32b05a1770616196"
+      "testHash": "a0dee921697dc65914356fbb9e5041f0ade4aaf8f0b9f248456963557ea52ef8"
     },
     "run-record-newest-pruned": {
       "testFile": "tests/mutation-certificate-store.test.mjs",
@@ -4335,7 +4326,7 @@
       ],
       "ancestors": [],
       "mutantHash": "380856708b427ca721c53ef4ae1cd271e472658714bff41aace56dacd4225ea1",
-      "testHash": "522e96ed83f4dc6de7d6d18402dedb95758687de94d67d5ebfe4ccfb5c783de4"
+      "testHash": "2374745a2d842b3c0858784c1514d4b4aaf8fe21d7cba00e0f1a4c5c90e652e7"
     },
     "opencode-install-release-tag-omitted": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4544,7 +4535,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bdc9c5d7b6d3d41d6fe222bbc4e349f3e8ea0c0d4d93f53d46f05f50527b203c",
-      "testHash": "6e32620b861df5c1fad3999df48211b0177bf885f6fee74f32b05a1770616196"
+      "testHash": "a0dee921697dc65914356fbb9e5041f0ade4aaf8f0b9f248456963557ea52ef8"
     },
     "native-verdict-still-present-ignored": {
       "testFile": "tests/native-verdict.test.mjs",
