@@ -49,8 +49,10 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       // A broken recorder never reaches the review.
     }
   };
+  // Installed before the first write: a signal in the window between the record and the review must
+  // still leave a terminal record behind, and the remover runs when main returns.
+  const releaseSignals = interrupts ? interruptOnSignals(run) : null;
   await observe(() => run.start());
-  if (interrupts) interruptOnSignals(run);
   log(`review: run ${run.runId} started`);
   try {
     const result = await runReview({
@@ -120,6 +122,8 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     log('review: next - the review did not finish; commit again to resume; never guess a verdict');
     stderr.write(`review: BLOCK (host error: ${error instanceof Error ? error.message : String(error)})\n`);
     return 1;
+  } finally {
+    releaseSignals?.();
   }
 }
 

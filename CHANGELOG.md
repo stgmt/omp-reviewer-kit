@@ -5,11 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.37.1] - 2026-12-01
 
 ### Fixed
-- A review stopped by a signal — the caller's timeout, a shell, the operating system — is recorded as `interrupted` and its process exits 1, instead of leaving `state: running` forever and reading as a live review. Unfinished records whose runner pid is gone are reconciled to `interrupted` when the next review starts, and `review-runs --last` reports such a record as `INTERRUPTED` rather than `RUNNING`.
-- The review launcher spawns the native host asynchronously and forwards `SIGINT`/`SIGTERM`/`SIGHUP` (`SIGBREAK` on Windows) to it, so a killed launcher no longer leaves a detached Bun review running with no caller. A host that ends by signal is still a failed review, never a pass.
+- A review stopped by a signal — the caller's timeout, a shell, the operating system — is recorded as `interrupted` and its process exits 1, instead of leaving `state: running` forever and reading as a live review. Unfinished records whose runner pid is gone are reconciled to `interrupted` when the next review starts; a reconciled record reports its duration as unknown instead of the gap until reconciliation.
+- A terminal record is never overwritten by a late completion or crash: a signal that wins the race keeps `interrupted` on disk, so the record cannot claim PASS while the process exits 1.
+- `review-runs` reports a dead running record as `INTERRUPTED` in `--last`, `--all`, `--follow` and `--run` alike; a settled record without a verdict keeps its own state word, so a skipped review reads SKIPPED.
+- The review launcher spawns the native host asynchronously and forwards `SIGINT`/`SIGTERM`/`SIGHUP` (`SIGBREAK` on Windows) to it, so a killed launcher no longer leaves a detached Bun review running with no caller. A host that ends by signal is still a failed review, never a pass. On Windows a forwarded termination may end the host without running its handler; that run is reconciled by the next review, which is why the record exists on disk.
 
 ## [0.37.0] - 2026-11-30
 

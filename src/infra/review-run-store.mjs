@@ -157,14 +157,15 @@ export async function reconcileRuns(options = {}) {
   const marked = [];
   for (const record of await readRunRecords({ dir })) {
     if (isTerminalRun(record) || alive(record)) continue;
-    const started = Date.parse(record.startedAt ?? '');
     const updated = {
       ...record,
       state: 'interrupted',
       verdict: 'INTERRUPTED',
       reasons: ['the runner process is gone; the review never reached a verdict'],
       finishedAt: new Date(now()).toISOString(),
-      durationMs: Number.isFinite(started) ? now() - started : record.durationMs,
+      // The process died at an unknown moment; the gap until this reconciliation is not the
+      // review's duration, so the record says unknown instead of inventing days.
+      durationMs: null,
     };
     try {
       await writeRunRecord(updated, { dir });

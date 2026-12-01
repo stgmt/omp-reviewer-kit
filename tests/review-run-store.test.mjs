@@ -230,6 +230,7 @@ test('Given a dead running record and a live one, When stale runs are reconciled
     assert.equal(dead.verdict, 'INTERRUPTED');
     assert.match(dead.reasons[0], /runner process is gone/);
     assert.equal(dead.finishedAt, '2026-12-01T00:00:00.000Z');
+    assert.equal(dead.durationMs, null, 'the gap until reconciliation is not the review duration');
     assert.equal((await readRunRecord(runRecordFile(dir, 'run-live'))).state, 'running', 'a live run is never rewritten');
     assert.equal((await readRunRecord(runRecordFile(dir, 'run-done'))).state, 'passed', 'a terminal record is never rewritten');
   });

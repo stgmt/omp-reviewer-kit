@@ -2760,7 +2760,7 @@
       ],
       "ancestors": [],
       "mutantHash": "7440241873cd275980e56468d4249de125a9bc02a3f8047b1c96c93173e96e94",
-      "testHash": "6a212e5dfa36214de971053431021329435667656bbfd978bc99a1f8e8bef996"
+      "testHash": "1da32f2a2ab93b4ca322f932df58d9d2855bf7deffc837acec6227639508e1c4"
     },
     "run-record-eperm-means-dead": {
       "testFile": "tests/review-run-store.test.mjs",
@@ -2769,7 +2769,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ff1517993c1a3b29758f106c957a2195f2082f4ef987a164f17ed9cdcb41bc47",
-      "testHash": "6a212e5dfa36214de971053431021329435667656bbfd978bc99a1f8e8bef996"
+      "testHash": "1da32f2a2ab93b4ca322f932df58d9d2855bf7deffc837acec6227639508e1c4"
     },
     "run-record-failure-recorded-passed": {
       "testFile": "tests/review-telemetry.test.mjs",
@@ -2778,7 +2778,7 @@
       ],
       "ancestors": [],
       "mutantHash": "9e3729c06bdd42a33a5697e06d70d62d3a803c5e4f9c101fac1726598f3aefb0",
-      "testHash": "057afe50a172cc76882dddd8a05af8aa4a5ddf3295582ef237e830eef32e9776"
+      "testHash": "855d7f29caec52a41b35f370c970880beedceddd26d245a2cdbd1ec591856bdc"
     },
     "run-record-not-fail-open": {
       "testFile": "tests/native-host.test.mjs",
@@ -2787,7 +2787,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ac5d7f589327d34127a38e934dffc79978a22553dc170edb7a6bffb31c9992aa",
-      "testHash": "372a60b430f4f2f27fa378f6b3c70cb1156f147eb84f689a663c6fa44071f410"
+      "testHash": "98e832015b8afb49ad3563e84e47f8904b39cd6f0768e77149391ceb6ba3ac84"
     },
     "run-record-newest-pruned": {
       "testFile": "tests/mutation-certificate-store.test.mjs",
@@ -4535,7 +4535,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bdc9c5d7b6d3d41d6fe222bbc4e349f3e8ea0c0d4d93f53d46f05f50527b203c",
-      "testHash": "372a60b430f4f2f27fa378f6b3c70cb1156f147eb84f689a663c6fa44071f410"
+      "testHash": "98e832015b8afb49ad3563e84e47f8904b39cd6f0768e77149391ceb6ba3ac84"
     },
     "native-verdict-still-present-ignored": {
       "testFile": "tests/native-verdict.test.mjs",

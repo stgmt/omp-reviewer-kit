@@ -271,6 +271,9 @@ export function createRunRecorder({
      * @param {{ result: object, reportPath?: string|null, reportMs?: number|null }} input
      */
     async complete({ result, reportPath = null, reportMs = null }) {
+      // A signal may have written `interrupted` while the review was finishing. The terminal record
+      // is evidence about how the run ended and must not be overwritten by a late completion.
+      if (isTerminalRun(record)) return file;
       const finishedMs = now();
       const final = buildRunRecord({
         runId,
@@ -288,6 +291,7 @@ export function createRunRecorder({
     },
     /** A run that threw before a verdict: recorded as failed, so the log never hides a crash. */
     async fail(error) {
+      if (isTerminalRun(record)) return file;
       record.state = 'failed';
       record.verdict = 'FAILED';
       record.reasons = [error instanceof Error ? error.message : String(error)].slice(0, 1);

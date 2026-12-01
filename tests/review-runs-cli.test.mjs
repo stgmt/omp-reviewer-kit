@@ -71,6 +71,11 @@ test('Given a running record whose process is gone, When one line is formatted, 
   assert.match(live, /RUNNING/);
 });
 
+test('Given a dead running record, When its detail is formatted, Then it says interrupted instead of running', () => {
+  const detail = formatRunDetail(record({ state: 'running', verdict: null, runnerPid: 999_999_999, durationMs: null, stages: [] }));
+  assert.match(detail, /^State: interrupted$/m);
+});
+
 test('Given a settled skipped review with no verdict, When it is formatted and followed, Then it says SKIPPED and the follow settles', async () => {
   await withDir(async dir => {
     const skipped = record({ runId: 'run-skip', state: 'skipped', verdict: null, runnerPid: 999_999_999, durationMs: 1_000, stages: [] });

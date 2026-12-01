@@ -447,23 +447,30 @@ test('Given a running review, When a termination signal arrives, Then the record
   assert.equal(proc.listenerCount('SIGTERM'), 0, 'the handlers are removed on release');
 });
 
-test('Given interrupts enabled, When the host starts, Then termination handlers are installed and the running record exists', async () => {
+test('Given interrupts enabled, When the host starts, Then termination handlers are installed for the run and released after it', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'host-signals-'));
   const signals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
   const before = new Map(signals.map(signal => [signal, new Set(process.listeners(signal))]));
+  const during = new Map();
+  let records = 0;
   try {
     const code = await main([dir], {
       env: { OMP_REVIEW_KIT_RUNS_DIR: dir },
       stderr: sink(),
       stdout: sink(),
       interrupts: true,
-      runReview: async () => ({ staged: false }),
+      runReview: async () => {
+        for (const signal of signals) during.set(signal, process.listenerCount(signal));
+        records = (await readdir(dir)).filter(name => name.endsWith('.json')).length;
+        return { staged: false };
+      },
     });
     assert.equal(code, 0);
     for (const signal of signals) {
-      assert.equal(process.listenerCount(signal), before.get(signal).size + 1, `${signal} handler installed`);
+      assert.equal(during.get(signal), before.get(signal).size + 1, `${signal} handler installed for the run`);
+      assert.equal(process.listenerCount(signal), before.get(signal).size, `${signal} handler released after the run`);
     }
-    assert.equal((await readdir(dir)).filter(name => name.endsWith('.json')).length, 1, 'the run record exists');
+    assert.equal(records, 1, 'the run record exists before the review starts');
   } finally {
     for (const signal of signals) {
       for (const listener of process.listeners(signal)) {

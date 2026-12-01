@@ -288,3 +288,16 @@ test('Given a settled review, When a late interrupt arrives, Then the finished v
     assert.equal((await readRunRecord(file)).state, 'passed');
   });
 });
+
+test('Given a review interrupted by a signal, When the review later completes or crashes, Then the terminal interrupted record is kept', async () => {
+  await withDir(async dir => {
+    const recorder = createRunRecorder({ repo: path.join(dir, 'repo'), env: { OMP_REVIEW_KIT_RUNS_DIR: dir } });
+    const file = await recorder.start();
+    await recorder.interrupt('the review was interrupted by SIGTERM');
+    await recorder.complete({ result: result() });
+    await recorder.fail(new Error('late crash'));
+    const record = await readRunRecord(file);
+    assert.equal(record.state, 'interrupted');
+    assert.equal(record.verdict, 'INTERRUPTED');
+  });
+});

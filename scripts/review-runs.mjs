@@ -17,7 +17,7 @@ import { formatLivenessLine } from '../src/domain/review-liveness.mjs';
 import { gitCommitWaiting, probeRun } from '../src/infra/review-liveness-probe.mjs';
 import { resolveStageTimeout } from '../src/native/task-engine.mjs';
 
-import { TERMINAL_RUN_STATES, formatDuration, stageSummaryLine } from '../src/domain/review-run-summary.mjs';
+import { TERMINAL_RUN_STATES, formatDuration, isTerminalRun, stageSummaryLine } from '../src/domain/review-run-summary.mjs';
 import { isRunAlive, latestRunRecord, readRunRecord, readRunRecords, runRecordFile, runsRootDir } from '../src/infra/review-run-store.mjs';
 
 const DEFAULT_LIMIT = 10;
@@ -285,9 +285,12 @@ export async function main(argv, { out = line => process.stdout.write(`${line}\n
 
 /** One record as a short block: identity, timings, then a row per stage. */
 export function formatRunDetail(record) {
+  // A dead running record is interrupted even before reconciliation; `--run` must not claim it is
+  // alive when `--last` already says INTERRUPTED.
+  const settledState = isTerminalRun(record) ? record.state : isRunAlive(record) ? 'running' : 'interrupted';
   const lines = [
     `Run: ${record.runId}`,
-    `State: ${record.state}${record.verdict ? ` (${record.verdict})` : ''}`,
+    `State: ${settledState}${record.verdict ? ` (${record.verdict})` : ''}`,
     `Repository: ${record.repoRoot ?? 'unknown'}`,
     `Started: ${record.startedAt ?? 'unknown'}; duration: ${formatDuration(record.durationMs)}`,
   ];
