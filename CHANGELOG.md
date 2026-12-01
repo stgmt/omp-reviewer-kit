@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.37.2] - 2026-12-01
+
+### Fixed
+- The installed `review-runs` command no longer exits silently when the plugin is reached through its junction: the entry guard compares real paths (`isMainModule`) instead of the argv path against `import.meta.url`, so `--status`, `--last`, `--all`, `--run` and `--follow` work from `~/.omp/plugins/node_modules/omp-reviewer-kit/scripts/`. Covered by a test that starts the CLI through a junction.
+
 ## [0.37.1] - 2026-12-01
 
 ### Fixed
