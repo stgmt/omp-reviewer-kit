@@ -11,7 +11,8 @@
 // writes, never stops a review and never changes a verdict.
 
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+
+import { isMainModule } from '../src/infra/main-module.mjs';
 
 import { formatLivenessLine } from '../src/domain/review-liveness.mjs';
 import { gitCommitWaiting, probeRun } from '../src/infra/review-liveness-probe.mjs';
@@ -316,6 +317,6 @@ export function formatRunDetail(record) {
   return lines.join('\n');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2));
 }
