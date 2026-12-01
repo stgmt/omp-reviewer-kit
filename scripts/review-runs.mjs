@@ -80,9 +80,12 @@ export function parseArgs(argv) {
   return options;
 }
 
-/** One table row per record. */
+/** One table row per record. A settled record without a verdict keeps its state word; only a running record whose process is gone is INTERRUPTED. */
 export function formatRunLine(record) {
-  const label = record.verdict ?? String(record.state ?? 'unknown').toUpperCase();
+  const label = record.verdict
+    ?? (TERMINAL_RUN_STATES.includes(record.state)
+      ? String(record.state).toUpperCase()
+      : isRunAlive(record) ? 'RUNNING' : 'INTERRUPTED');
   const state = String(label).padEnd(8);
   const duration = formatDuration(record.durationMs);
   const repo = record.repoName ?? 'unknown';

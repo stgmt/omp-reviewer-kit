@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- A review stopped by a signal — the caller's timeout, a shell, the operating system — is recorded as `interrupted` and its process exits 1, instead of leaving `state: running` forever and reading as a live review. Unfinished records whose runner pid is gone are reconciled to `interrupted` when the next review starts, and `review-runs --last` reports such a record as `INTERRUPTED` rather than `RUNNING`.
+- The review launcher spawns the native host asynchronously and forwards `SIGINT`/`SIGTERM`/`SIGHUP` (`SIGBREAK` on Windows) to it, so a killed launcher no longer leaves a detached Bun review running with no caller. A host that ends by signal is still a failed review, never a pass.
+
 ## [0.37.0] - 2026-11-30
 
 ### Added

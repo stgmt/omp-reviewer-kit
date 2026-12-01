@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { main } from '../src/native/native-host.mjs';
+import { EventEmitter } from 'node:events';
+import { main, interruptOnSignals } from '../src/native/native-host.mjs';
 import { readRunRecords } from '../src/infra/review-run-store.mjs';
 
 const DIFF_HASH = 'ab'.repeat(32);
@@ -428,4 +429,47 @@ test('Given a block whose verdict carries a note, When the host runs, Then the n
     assert.match(stderr.text(), /^review: BLOCK \(reviewer verdict BLOCK\)$/m);
     assert.match(stderr.text(), /^review: note re-verification confirmed 1 finding\(s\) the report raised$/m);
   });
+});
+
+test('Given a running review, When a termination signal arrives, Then the record is interrupted and the process exits 1', async () => {
+  const proc = new EventEmitter();
+  const reasons = [];
+  const exits = [];
+  const release = interruptOnSignals(
+    { interrupt: async reason => { reasons.push(reason); } },
+    { proc, platform: 'linux', exit: code => exits.push(code) },
+  );
+  proc.emit('SIGTERM');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reasons, ['the review was interrupted by SIGTERM']);
+  assert.deepEqual(exits, [1]);
+  release();
+  assert.equal(proc.listenerCount('SIGTERM'), 0, 'the handlers are removed on release');
+});
+
+test('Given interrupts enabled, When the host starts, Then termination handlers are installed and the running record exists', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'host-signals-'));
+  const signals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const before = new Map(signals.map(signal => [signal, new Set(process.listeners(signal))]));
+  try {
+    const code = await main([dir], {
+      env: { OMP_REVIEW_KIT_RUNS_DIR: dir },
+      stderr: sink(),
+      stdout: sink(),
+      interrupts: true,
+      runReview: async () => ({ staged: false }),
+    });
+    assert.equal(code, 0);
+    for (const signal of signals) {
+      assert.equal(process.listenerCount(signal), before.get(signal).size + 1, `${signal} handler installed`);
+    }
+    assert.equal((await readdir(dir)).filter(name => name.endsWith('.json')).length, 1, 'the run record exists');
+  } finally {
+    for (const signal of signals) {
+      for (const listener of process.listeners(signal)) {
+        if (!before.get(signal).has(listener)) process.off(signal, listener);
+      }
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
 });

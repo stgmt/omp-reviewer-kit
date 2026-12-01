@@ -14,7 +14,7 @@ import {
   runStateFor,
   stageCounts,
 } from '../domain/review-run-summary.mjs';
-import { pruneRuns, runRecordFile, runsRootDir, writeRunRecord } from '../infra/review-run-store.mjs';
+import { pruneRuns, reconcileRuns, runRecordFile, runsRootDir, writeRunRecord } from '../infra/review-run-store.mjs';
 import { formatDiffSize } from '../domain/diff-budget.mjs';
 
 /** Minimum gap between two live rewrites of the same record, so a chatty reviewer cannot spin the disk. */
@@ -158,6 +158,7 @@ export function buildRunRecord({ runId, record, result, reportPath = null, repor
  *   now?: () => number,
  *   write?: typeof writeRunRecord,
  *   prune?: typeof pruneRuns,
+ *   reconcile?: typeof reconcileRuns,
  * }} options
  */
 export function createRunRecorder({
@@ -169,6 +170,7 @@ export function createRunRecorder({
   now = () => Date.now(),
   write = writeRunRecord,
   prune = pruneRuns,
+  reconcile = reconcileRuns,
 } = {}) {
   const startedMs = now();
   const runId = createRunId(startedMs);
@@ -224,6 +226,13 @@ export function createRunRecorder({
     },
     /** The first write: the record exists before the reviewer does, so a killed run is still visible. */
     async start() {
+      // A killed or orphaned review from an earlier call must not read as running forever. This is
+      // fail-open: reconciliation never blocks the record of the review that is starting.
+      try {
+        await reconcile({ dir });
+      } catch {
+        // The reader still sees a dead pid; a reconciliation failure never fails a review.
+      }
       await persist();
       return file;
     },
@@ -282,6 +291,24 @@ export function createRunRecorder({
       record.state = 'failed';
       record.verdict = 'FAILED';
       record.reasons = [error instanceof Error ? error.message : String(error)].slice(0, 1);
+      record.finishedAt = new Date(now()).toISOString();
+      record.durationMs = now() - startedMs;
+      await persist();
+      return file;
+    },
+    /**
+     * A run stopped by a signal: terminated by its caller, by the shell, or by the operating system.
+     * Unlike `fail`, this is not a crash of the review and not a finding about the change; the
+     * record says the review never reached a verdict, so the next attempt resumes instead of
+     * reading a zombie "running" forever.
+     *
+     * @param {string} [reason]
+     */
+    async interrupt(reason = 'the runner process was terminated') {
+      if (isTerminalRun(record)) return file;
+      record.state = 'interrupted';
+      record.verdict = 'INTERRUPTED';
+      record.reasons = [String(reason)].slice(0, 1);
       record.finishedAt = new Date(now()).toISOString();
       record.durationMs = now() - startedMs;
       await persist();
