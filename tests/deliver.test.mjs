@@ -105,6 +105,8 @@ test('Given the delivery CLI runs where the shipped hook names a release, When i
     await mkdir(path.join(root, 'scripts'), { recursive: true });
     await mkdir(path.join(root, 'templates', 'githooks'), { recursive: true });
     await copyFile('scripts/deliver.mjs', path.join(root, 'scripts', 'deliver.mjs'));
+    await mkdir(path.join(root, 'src', 'infra'), { recursive: true });
+    await copyFile('src/infra/main-module.mjs', path.join(root, 'src', 'infra', 'main-module.mjs'));
     await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'omp-reviewer-kit', version: '0.28.0' }));
     await writeFile(path.join(root, 'templates', 'githooks', 'pre-commit'), LEGACY_TEMPLATE);
     const run = spawnSync(process.execPath, [path.join(root, 'scripts', 'deliver.mjs')], { encoding: 'utf8' });
@@ -125,6 +127,8 @@ test('Given the delivery CLI runs with the format marker and no hosts installed,
     await mkdir(path.join(root, 'scripts'), { recursive: true });
     await mkdir(path.join(root, 'templates', 'githooks'), { recursive: true });
     await copyFile('scripts/deliver.mjs', path.join(root, 'scripts', 'deliver.mjs'));
+    await mkdir(path.join(root, 'src', 'infra'), { recursive: true });
+    await copyFile('src/infra/main-module.mjs', path.join(root, 'src', 'infra', 'main-module.mjs'));
     await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'omp-reviewer-kit', version: '0.28.0' }));
     await writeFile(path.join(root, 'templates', 'githooks', 'pre-commit'), TEMPLATE);
     const run = spawnSync(process.execPath, [path.join(root, 'scripts', 'deliver.mjs')], {

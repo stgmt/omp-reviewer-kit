@@ -7,7 +7,7 @@
 // standard-library `ast` in one child interpreter. A file that cannot be parsed is reported as
 // unparsed, never as a clean file.
 
-import { readFile, stat } from 'node:fs/promises';
+import { readBoundedSource } from '../bounded-source.mjs';
 import path from 'node:path';
 
 import { classifyFilePath } from '../../domain/file-class.mjs';
@@ -397,17 +397,12 @@ export async function extractCompat({ rootDir, paths, config, now = Date.now, lo
     const extension = path.extname(relative).toLowerCase();
     if (!JS_EXTENSIONS.has(extension) && !PYTHON_EXTENSIONS.has(extension)) continue;
     const absolute = path.join(rootDir, relative);
-    let source;
-    try {
-      if ((await stat(absolute)).size > config.maxFileBytes) {
-        unparsed.push(unparsedRecord(relative, 'oversized'));
-        continue;
-      }
-      source = await readFile(absolute, 'utf8');
-    } catch {
-      unparsed.push(unparsedRecord(relative, 'unreadable'));
+    const read = await readBoundedSource(absolute, { maxFileBytes: config.maxFileBytes, tooLargeReason: 'oversized' });
+    if (read.reason) {
+      unparsed.push(unparsedRecord(relative, read.reason));
       continue;
     }
+    const source = read.source;
     if (PYTHON_EXTENSIONS.has(extension)) {
       pythonPaths.push(relative);
       continue;
@@ -503,13 +498,9 @@ async function collectElsewhere({ rootDir, config, changed, now, deadline }) {
       truncated = true;
       break;
     }
-    let source;
-    try {
-      if ((await stat(path.join(rootDir, relative))).size > config.maxFileBytes) continue;
-      source = await readFile(path.join(rootDir, relative), 'utf8');
-    } catch {
-      continue;
-    }
+    const read = await readBoundedSource(path.join(rootDir, relative), { maxFileBytes: config.maxFileBytes });
+    if (read.reason) continue;
+    const source = read.source;
     const pattern = /["'`]([A-Za-z0-9][A-Za-z0-9._-]*\/v\d+)["'`]/g;
     let match;
     while ((match = pattern.exec(source)) !== null) {

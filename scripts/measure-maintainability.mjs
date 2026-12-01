@@ -4,7 +4,8 @@
 //
 // Usage: node scripts/measure-maintainability.mjs [--tree <path>] [--runs <n>]
 
-import { fileURLToPath } from 'node:url';
+
+import { isMainModule } from '../src/infra/main-module.mjs';
 import { performance } from 'node:perf_hooks';
 import path from 'node:path';
 import { extractSignatures, collectExecutableFiles } from '../src/native/maintainability/extract.mjs';
@@ -20,10 +21,13 @@ import { spawnSync } from 'node:child_process';
 export async function measure({ tree = process.cwd(), runs = 3, classify = classifyFilePath } = {}) {
   const config = resolveConfig({ maxScanMs: 600000, maxScanFiles: 100000 });
   const collected = trackedFiles(tree, classify) ?? await collectExecutableFiles({ rootDir: tree, config, classify });
+  // One options value for the extractor: its three inputs travel together, and a budget change has
+  // one place to land in this script.
+  const scan = { rootDir: tree, paths: collected.paths, config };
   const samples = [];
   for (let run = 0; run < runs; run += 1) {
     const started = performance.now();
-    const extracted = await extractSignatures({ rootDir: tree, paths: collected.paths, config });
+    const extracted = await extractSignatures(scan);
     samples.push({
       elapsedMs: Math.round(performance.now() - started),
       filesRead: extracted.filesRead,
@@ -32,7 +36,7 @@ export async function measure({ tree = process.cwd(), runs = 3, classify = class
       byLanguage: Object.fromEntries(extracted.languages.map(entry => [entry.language, entry.filesParsed])),
     });
   }
-  const extracted = await extractSignatures({ rootDir: tree, paths: collected.paths, config });
+  const extracted = await extractSignatures(scan);
   const naive = naiveGroupCount(extracted.signatures);
   const grouped = groupClumps({
     signatures: extracted.signatures,
@@ -116,7 +120,7 @@ function parseArgs(argv) {
   return options;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   const options = parseArgs(process.argv.slice(2));
   const result = await measure(options);
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

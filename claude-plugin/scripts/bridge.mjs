@@ -3,7 +3,7 @@
 // the hook installer and the hook template all come from the OMP plugin, so
 // the git hook of a repository has exactly one owner (PluginInstallerService).
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,6 +22,25 @@ export const HEAL_BUDGET_MS = 5000;
 export const STDIN_TIMEOUT_MS = 1000;
 
 const SETUP_HINT = 'Run /omp-reviewer-kit:install-omp.';
+
+/**
+ * "Was this file started as a program?" — the Claude shell is installed on its own, so it cannot
+ * import the OMP plugin's helper. Compare real paths: the same logic as `src/infra/main-module.mjs`.
+ *
+ * @param {string} importMetaUrl
+ * @param {string|undefined} [argv1]
+ * @returns {boolean}
+ */
+function isMainModule(importMetaUrl, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  try {
+    const modulePath = path.resolve(fileURLToPath(importMetaUrl));
+    const entryPath = path.resolve(argv1);
+    return modulePath === entryPath || realpathSync.native(modulePath) === realpathSync.native(entryPath);
+  } catch {
+    return false;
+  }
+}
 
 export function shellVersion(root = SHELL_ROOT) {
   return JSON.parse(readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version;
@@ -484,6 +503,6 @@ async function dispatch(command, rest, env, cwd) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   process.exitCode = await main();
 }

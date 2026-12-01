@@ -3,7 +3,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+
+import { isMainModule } from '../src/infra/main-module.mjs';
 import { SuspicionMap } from '../src/domain/suspicion-map.mjs';
 
 function git(args, cwd = process.cwd()) {
@@ -226,7 +227,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     process.stderr.write(`Unexpected error: ${err.message}\n`);
     process.exit(1);

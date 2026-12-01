@@ -9,6 +9,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isMainModule } from '../src/infra/main-module.mjs';
+
 // A hook that names any release — not only this one — is the coupling this change removed, so the check
 // is a shape, never a comparison with the version being delivered.
 const RELEASE_MARKER = /^# omp-reviewer-kit hook v\d+\.\d+\.\d+ body-sha256:/m;
@@ -89,7 +91,7 @@ export function exitCodeFor(results) {
   return results.every(result => result.ok) ? 0 : 1;
 }
 
-const isCli = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isCli = isMainModule(import.meta.url);
 if (isCli) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));

@@ -4,6 +4,8 @@ import { access, chmod, copyFile, mkdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { isMainModule } from '../src/infra/main-module.mjs';
 import { isHookNewer } from '../src/domain/hook-template.mjs';
 import { isRunnerNewer } from '../src/domain/runner-version.mjs';
 import { PluginInstallerService } from '../src/application/installer-service.mjs';
@@ -87,4 +89,4 @@ async function main() {
   process.exitCode = drift ? 1 : 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (isMainModule(import.meta.url)) await main();

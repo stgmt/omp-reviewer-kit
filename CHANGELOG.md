@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.37.3] - 2026-12-01
+
+### Fixed
+- Every CLI entry point now uses the realpath-aware module guard: `audit-range`, `deliver`, `measure-maintainability`, `release-preflight`, `run-mutation-tests`, `sync-targets`, the native host and the Claude bridge. Reaching any of them through the installed plugin's junction no longer turns it into a silent no-op. The Claude shell carries the same guard locally because it ships without the OMP plugin's helper; the delivery-CLI test fixture now copies that helper into its isolated tree.
+
 ## [0.37.2] - 2026-12-01
 
 ### Fixed

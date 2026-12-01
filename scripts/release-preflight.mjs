@@ -9,7 +9,8 @@
 import { readFile as readFileFs, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+
+import { isMainModule } from '../src/infra/main-module.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
@@ -400,6 +401,6 @@ export async function runPreflight({
   return ok ? 0 : 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   process.exitCode = await runPreflight();
 }

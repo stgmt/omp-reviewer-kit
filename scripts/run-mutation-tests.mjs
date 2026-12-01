@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+
+import { isMainModule } from '../src/infra/main-module.mjs';
 import { runAsScript } from './mutation-runner.mjs';
 
 // Curated mutants of the native review. Each must be killed by a deciding assertion of its test file.
@@ -409,7 +410,7 @@ const MUTANTS = [
   {"id": "maintainability-triage-staged-declarations-ignored", "file": "src/native/maintainability/group.mjs", "testFile": "tests/maintainability-grouping.test.mjs", "original": "  if (inDiffDeclarations >= 2) return { forwardingOnly: false, preVerdict: 'staged-declarations' };", "replacement": "  if (false) return { forwardingOnly: false, preVerdict: 'staged-declarations' };", "description": "Both declarations inside the change read as a cross-file clump"},
   {"id": "maintainability-preverdicts-uncounted", "file": "src/native/maintainability/group.mjs", "testFile": "tests/maintainability-grouping.test.mjs", "original": "  for (const entry of delivered) preVerdicts[entry.preVerdict] += 1;", "replacement": "  for (const entry of delivered) void entry;", "description": "The artifact reports a zero split however many groups it delivers"},
 {"id": "maintainability-skip-never", "file": "src/native/maintainability/analyze.mjs", "testFile": "tests/maintainability-stage.test.mjs", "original": "  if (changedExecutable.length === 0) return { skipped: true, reason: 'no-executable-change' };", "replacement": "  if (false) return { skipped: true, reason: 'no-executable-change' };", "description": "A change without executable files still runs the analysis"},
-  {"id": "maintainability-file-size-cap-removed", "file": "src/native/maintainability/extract.mjs", "testFile": "tests/maintainability-extract.test.mjs", "original": "    if (size > config.maxFileBytes) {", "replacement": "    if (false) {", "description": "An oversized file is read and parsed instead of being reported"},
+  {"id": "maintainability-file-size-cap-removed", "file": "src/native/maintainability/extract.mjs", "testFile": "tests/maintainability-extract.test.mjs", "original": "    const read = await readBoundedSource(absolute, { maxFileBytes: config.maxFileBytes, tooLargeReason: 'too-large', rejectNul: true });", "replacement": "    const read = await readBoundedSource(absolute, { maxFileBytes: Infinity, tooLargeReason: 'too-large', rejectNul: true });", "description": "An oversized file is read and parsed instead of being reported"},
   {"id": "maintainability-object-pattern-dropped", "file": "src/native/maintainability/extract.mjs", "testFile": "tests/maintainability-extract.test.mjs", "original": "    case 'ObjectPattern':", "replacement": "    case 'ObjectPatternDisabled':", "description": "A destructured parameter hides the whole function from the analysis"},
   {"id": "maintainability-call-site-object-literal-ignored", "file": "src/native/maintainability/extract.mjs", "testFile": "tests/maintainability-extract.test.mjs", "original": "  if (argument?.type !== 'ObjectExpression') return [];", "replacement": "  if (true) return [];", "description": "Object-literal arguments stop contributing their keys to support"},
   {"id": "maintainability-assignment-default-not-unwrapped", "file": "src/native/maintainability/extract.mjs", "testFile": "tests/maintainability-extract.test.mjs", "original": "    case 'AssignmentPattern':\n      return collectParameterNames(parameter.left, names);", "replacement": "    case 'AssignmentPattern':\n      return false;", "description": "A defaulted parameter hides the whole signature"},
@@ -542,4 +543,4 @@ const MUTANTS = [
 
 export { MUTANTS };
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await runAsScript({ mutants: MUTANTS });
+if (isMainModule(import.meta.url)) await runAsScript({ mutants: MUTANTS });
