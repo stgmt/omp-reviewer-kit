@@ -4083,7 +4083,7 @@
       ],
       "ancestors": [],
       "mutantHash": "161da4ea59f5d419a2d75479cf7c2efe861439807cdc6420d7f0d78114bb4833",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "host-doctor-duplicate-mode-ignored": {
       "testFile": "tests/host-doctor.test.mjs",
@@ -4101,7 +4101,7 @@
       ],
       "ancestors": [],
       "mutantHash": "24b194281ba9e13de17a7df917867c3df8c1187909b1f7d450b08a2e231d5628",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "codex-hook-contract-not-selected": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4191,7 +4191,7 @@
       ],
       "ancestors": [],
       "mutantHash": "019194b81eb18ab8acb94fa051bd14274f0d7b2044fde21c1810dd0316c8b7e4",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "plugin-array-comment-brackets-counted": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4236,7 +4236,7 @@
       ],
       "ancestors": [],
       "mutantHash": "d6b2faf7230fcf3a0f603b51fe24b0fd67377e377d0e1976787c45ca0ef8f93e",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "mutation-copy-roots-host-dirs-dropped": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4263,7 +4263,7 @@
       ],
       "ancestors": [],
       "mutantHash": "f70c1d1fade686541e4005c50d9bead59506e11a04f3f3c35c3f6b307bfb9eff",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "host-install-remove-creates-config": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4299,7 +4299,7 @@
       ],
       "ancestors": [],
       "mutantHash": "244867a9f8e2826f2152893335a363c590c0e289d1b2f4fe4bdef7209142deba",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "install-record-unsorted-duplicates": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4335,7 +4335,7 @@
       ],
       "ancestors": [],
       "mutantHash": "759e0ce74bccdc77bfe1e87b6b0c40374eb175879966b69fc907e3ecbabd08af",
-      "testHash": "5419faa60401e588b1677438da9a143bed831507618777ce7071f5fe4f20ea6d"
+      "testHash": "9cfdb590e0bd09fbf2e824429782407bce990e1674ed3fa16ac0d79311b97990"
     },
     "opencode-hook-ignores-host-args": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4454,7 +4454,7 @@
       ],
       "ancestors": [],
       "mutantHash": "3668d87953f69db71096222838ec2bcbf62d00526660114ea61808238f437929",
-      "testHash": "780c83ae4a1ea00e15a2899fad9a295e4c2f814fa276ab6e1c453936cf1a8e41"
+      "testHash": "f3799bbc27f5531b78cbb5f65432ccd9b97c291425d5b18c9eef2942f484cda9"
     },
     "kit-tool-truncation-accepted": {
       "testFile": "tests/opencode-kit-tool.test.mjs",
@@ -4463,7 +4463,7 @@
       ],
       "ancestors": [],
       "mutantHash": "1a9fc2509aaa0957fe2ff3ca0ed59037b1d0f352c9f0035a8eed804875b77535",
-      "testHash": "780c83ae4a1ea00e15a2899fad9a295e4c2f814fa276ab6e1c453936cf1a8e41"
+      "testHash": "f3799bbc27f5531b78cbb5f65432ccd9b97c291425d5b18c9eef2942f484cda9"
     },
     "opencode-install-replaced-file-not-restored": {
       "testFile": "tests/host-install-plan.test.mjs",
