@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.38.0] - 2026-12-02
+### Added
+- Commit review context: when a staged change has no valid attachment, the pre-commit hook stops before Bun and any model with `review: CONTEXT_REQUIRED <id>` and the exact recovery command. `--context request|show|submit` prepares, recovers and attaches one bounded JSON summary of the task being completed: delivery scope, sourced requirements and prohibitions, the riskiest scenario and open questions. Partial and automatic commits recover the exact frozen diff after Git rolls back its temporary index.
+- The attachment is bound to the worktree, HEAD and effective staged tree. Changing only the answer misses the journal, and an attachment, HEAD or index change during the final audit I/O refuses the attempt with `CONTEXT_CHANGED`, including on journal reuse, without publishing a passing report or run record.
+- The verifier's advisory task observations reach a separate `### Commit context` section: a supported or contradicted claim needs a citation to an existing line of regular text in the frozen Git tree, otherwise it reads `not proven`, and the section never changes the code-review verdict. Malformed advisory observations cannot invalidate the verifier's otherwise valid code-review evidence.
+### Changed
+- The launcher resolves relative Git metadata and index paths before changing directory, and prints a recovery command that runs in the current checkout, including the kit source repository when the installed plugin is older.
+- A corrupt or dangling branch is a technical error instead of an unborn branch; a genuinely unborn branch keeps the empty-tree base.
+- A failed retention pass no longer reports the run record as unwritten.
+
 ## [0.37.3] - 2026-12-01
 
 ### Fixed

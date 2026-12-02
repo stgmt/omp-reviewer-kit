@@ -20,7 +20,7 @@ Native Oh My Pi plugin for multi-stage, evidence-first code review of staged Git
 `omp-reviewer-kit` provides a fail-closed Git pre-commit hook. The review runs four stages, one native OMP task per stage, driven by the kit host: the host decides what runs, what is reused from the journal, and in which order. OMP still resolves every model.
 
 ```
-Staged Diff (git diff --cached --binary --no-ext-diff --)
+Staged change (frozen Git base and index trees)
                     │
                     ▼
 [Stage 1: Context Scout] (review-context-scout)
@@ -48,6 +48,25 @@ The hook lets the commit proceed only when the native host exits 0 and prints `r
 
 A coverage gap blocks only when it carries `severity: "blocking"` with a concrete reachable `impact`, its file class is not `test`, its per-entry `test_harness` is `present`, and the scout reports a runnable harness. Advisory gaps, `test`-class files, harness-mismatched items and impact-free gaps are recorded under `### Notes` and never block. The verdict applies this filter deterministically from the staged file-class manifest, not only from the prompt.
 
+### Attach task context
+
+After staging, `node .omp/review-kit/run-review.mjs --context request` returns the request for the
+exact change. In the reviewer-kit source repository, use `node scripts/run-review.mjs` instead of
+the vendored runner. Submit a concise answer with `--context submit <id> <file-or->`, then run `git commit`.
+The JSON contains `delivery` (`complete`, `partial`, or `unknown`) and an `intent` object. Use
+`{"status":"known","checks":[{"kind":"requirement","text":"…","source":"…"}]}` for sourced decisions
+(`prohibition` for an explicit must-not), or `{"status":"unknown","reason":"…"}` when the original
+agreement is unavailable. Optional `focus` rows (`path`, `scenario`) and `unknowns` surface open risks.
+The submitting agent reads its available task context; the kit does not collect conversations.
+
+Without a valid attachment the hook reports `CONTEXT_REQUIRED` before starting the review.
+Recover the request with the command printed by the hook; add `--diff` to examine the exact rejected change,
+even for a partial commit. Attach the answer and repeat the same commit. A valid attachment is
+reused on an unchanged retry. It never grants approval or changes the review's file scope.
+If the staged tree, HEAD, or attachment changed before final admission, the hook reports
+`CONTEXT_CHANGED` instead of allowing the commit. The report treats a task check as unproven
+without a verifier citation to an existing line of text in the staged tree.
+
 ### Review Profiles & Risk Lanes
 
 - **`full` profile** (the diff contains executable code or tests): the complete 4-stage pipeline with test coverage mapping. Stage 2 runs the `correctness` lane by default; `OMP_REVIEW_KIT_LANES=correctness,security` adds the security lane.
@@ -56,7 +75,7 @@ A coverage gap blocks only when it carries `severity: "blocking"` with a concret
 
 ### Journal: reuse and resume
 
-Every review is journaled under `<home>/.omp/review-kit-journal/<key>/` (`OMP_REVIEW_KIT_JOURNAL_DIR` overrides). The key is the repository identity, the index tree (`git write-tree`), the diff hash, the kit version, a digest of `agents/*.md`, and the stage configuration. A staged ignored file changes the tree, so junk cannot hide behind an older verdict.
+Every review is journaled under `<home>/.omp/review-kit-journal/<key>/` (`OMP_REVIEW_KIT_JOURNAL_DIR` overrides). The key includes the repository identity, index tree (`git write-tree`), diff hash, kit version, digest of `agents/*.md`, stage configuration, and the bound request and context digest. A changed attachment cannot reuse an old verdict for the same code.
 
 - A finished verdict for the same key answers the next review in milliseconds: the model is not called and the stored report is reused.
 - Each finished stage is written the moment it exists. A review killed by the caller's timeout continues from the first stage without a valid entry instead of starting over; the hook log says `review: stage <id> reused (journal)`.

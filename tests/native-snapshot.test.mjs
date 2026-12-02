@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -257,7 +257,7 @@ test('Given a staged file whose index mode is 100755, When materialized, Then it
   }
 });
 
-test('Given a path with unmerged index records and no stage-0 entry, When materialized, Then its mode is not read from the conflict', async () => {
+test('Given an unmerged index, When materialized, Then it rejects before exporting a partial review tree', async () => {
   const repo = await newRepo();
   const parent = await mkdtemp(path.join(tmpdir(), 'snapshot-test-parent-'));
   try {
@@ -269,10 +269,8 @@ test('Given a path with unmerged index records and no stage-0 entry, When materi
     const sha = git(repo, ['hash-object', '-w', 'tools/run.dat']).toString('utf8').trim();
     // Stage 1 (base, 100644) and stage 2 (ours, 100755) with no stage-0 entry: the conflict has no mode of its own.
     git(repo, ['update-index', '--index-info'], `100644 ${sha} 1\ttools/run.dat\n100755 ${sha} 2\ttools/run.dat\n`);
-    // The export step is injected: git checkout-index does not export unmerged paths.
-    const snapshot = await materializeStagedSnapshot({ repo, parentDir: parent, env: {}, checkoutIndex: async () => {} });
-    assert.equal(snapshot.profile, 'spec-docs', 'the conflict record at mode 100755 must not make the change executable');
-    await removeSnapshot(snapshot.dir);
+    await assert.rejects(materializeStagedSnapshot({ repo, parentDir: parent, env: {} }), /unmerged|write-tree/i);
+    assert.deepEqual(await readdir(parent), []);
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(parent, { recursive: true, force: true });

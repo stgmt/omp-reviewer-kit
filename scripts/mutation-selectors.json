@@ -55,7 +55,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "3b8b9f13183f712947d9958a05016511c9185fc239e9f7c3af718470e0abef6b",
-      "testHash": "00e9ca8bee354b08faa355753bddb51ecff92928703530948566907e42b3fac6"
+      "testHash": "f1101e8cd4f3f40a52d77e1da1b6c4387463607d1b505a5831f9a24f0b6569a1"
     },
     "anti-parasitic-both-to-either": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -66,7 +66,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "b8607c1dd6f7ba93c3e0b7431e95eb44980c25c7b9974dd0fc887acbf309bb74",
-      "testHash": "00e9ca8bee354b08faa355753bddb51ecff92928703530948566907e42b3fac6"
+      "testHash": "f1101e8cd4f3f40a52d77e1da1b6c4387463607d1b505a5831f9a24f0b6569a1"
     },
     "anti-parasitic-port-protection-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -77,7 +77,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "7cb2ae5cc876247bae2a345f17644a022a04d18c3ed82d839556f279b8e7e2e7",
-      "testHash": "00e9ca8bee354b08faa355753bddb51ecff92928703530948566907e42b3fac6"
+      "testHash": "f1101e8cd4f3f40a52d77e1da1b6c4387463607d1b505a5831f9a24f0b6569a1"
     },
     "multi-stage-snapshot-boundary-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -88,7 +88,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "db7a8493b32121111624ef1add91a1b21b8c908d6e5da232df1a148e0af79373",
-      "testHash": "00e9ca8bee354b08faa355753bddb51ecff92928703530948566907e42b3fac6"
+      "testHash": "f1101e8cd4f3f40a52d77e1da1b6c4387463607d1b505a5831f9a24f0b6569a1"
     },
     "multi-stage-yagni-boundary-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -99,7 +99,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "465a5de25c5a83dda3e244302a6b7eab09c0169bb39c82b5688b001fb8d5560c",
-      "testHash": "00e9ca8bee354b08faa355753bddb51ecff92928703530948566907e42b3fac6"
+      "testHash": "f1101e8cd4f3f40a52d77e1da1b6c4387463607d1b505a5831f9a24f0b6569a1"
     },
     "sync-hook-newer-overwritten": {
       "testFile": "tests/sync-targets.test.mjs",
@@ -166,7 +166,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "ec31109e99d1fdb90e4b481cab9c38734f3857a530dd4a68f4327ef171a166d5",
-      "testHash": "00e9ca8bee354b08faa355753bddb51ecff92928703530948566907e42b3fac6"
+      "testHash": "f1101e8cd4f3f40a52d77e1da1b6c4387463607d1b505a5831f9a24f0b6569a1"
     },
     "hunter-red-proof-field-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -177,7 +177,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "61f3ac262a7e6643d183a03c1ffd0e7ebebf3d58d8cbaacaf70427b43ac14e8e",
-      "testHash": "00e9ca8bee354b08faa355753bddb51ecff92928703530948566907e42b3fac6"
+      "testHash": "f1101e8cd4f3f40a52d77e1da1b6c4387463607d1b505a5831f9a24f0b6569a1"
     },
     "verifier-triage-field-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -188,7 +188,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "e6356f58a6e2d47ec64b32c1f6f7664d120a06d1b1d697a3dac8517b2c7b5ea5",
-      "testHash": "00e9ca8bee354b08faa355753bddb51ecff92928703530948566907e42b3fac6"
+      "testHash": "f1101e8cd4f3f40a52d77e1da1b6c4387463607d1b505a5831f9a24f0b6569a1"
     },
     "modular-suspicion-assert-delta": {
       "testFile": "tests/suspicion-map.test.mjs",
@@ -2479,8 +2479,8 @@
         "Given a staged path under the reserved .review directory, When the snapshot is materialized, Then it fails before exporting"
       ],
       "ancestors": [],
-      "mutantHash": "de95df9b06c524aca43a874b9028fe253f5c750a5e6104801dd3d56bf4f03bd9",
-      "testHash": "c7d7f1d2a7e781791742235da10c55c9b67ea277714232309ce8aef43c04f7ea"
+      "mutantHash": "6f65b96fb655c10f46d3dffcc482cf3eb157bee02beb85cbce56d9435ea88f4c",
+      "testHash": "b6db4456ecc9be7a26a37f1a84ff62341ae635436461dfa98266f61314dbb678"
     },
     "native-snapshot-vendored-not-exempt": {
       "testFile": "tests/native-snapshot.test.mjs",
@@ -2488,8 +2488,8 @@
         "Given only the vendored kit hook is staged and byte-identical to the installed copy, When materialized, Then nothing is reviewed"
       ],
       "ancestors": [],
-      "mutantHash": "d8987314915806f13bf9588923c9f03ce7dd1fc00ef6f1f0dbe5fe63690cb8c7",
-      "testHash": "c7d7f1d2a7e781791742235da10c55c9b67ea277714232309ce8aef43c04f7ea"
+      "mutantHash": "51b875c9f3c18db6b8544c8637f785723f9405f135c6a3f439e9821436267069",
+      "testHash": "b6db4456ecc9be7a26a37f1a84ff62341ae635436461dfa98266f61314dbb678"
     },
     "native-snapshot-vendored-exempt-not-recorded": {
       "testFile": "tests/native-snapshot.test.mjs",
@@ -2498,7 +2498,7 @@
       ],
       "ancestors": [],
       "mutantHash": "f82815254e26bfca24a91152e947972914e2ec6d14b7a9af73459f4b0df4916a",
-      "testHash": "c7d7f1d2a7e781791742235da10c55c9b67ea277714232309ce8aef43c04f7ea"
+      "testHash": "b6db4456ecc9be7a26a37f1a84ff62341ae635436461dfa98266f61314dbb678"
     },
     "native-snapshot-pathspec-exclusion-dropped": {
       "testFile": "tests/native-snapshot.test.mjs",
@@ -2506,8 +2506,8 @@
         "Given only the vendored kit hook is staged and byte-identical to the installed copy, When materialized, Then nothing is reviewed"
       ],
       "ancestors": [],
-      "mutantHash": "d77a94da3ced353a047d2804923d7f90a468050c61bcec6198ac6932ca18b299",
-      "testHash": "c7d7f1d2a7e781791742235da10c55c9b67ea277714232309ce8aef43c04f7ea"
+      "mutantHash": "2abc4a06322f8af28f394556623e04f057ed67383292e9334f7bef7f1f55f6ce",
+      "testHash": "b6db4456ecc9be7a26a37f1a84ff62341ae635436461dfa98266f61314dbb678"
     },
     "native-snapshot-empty-stage-exports": {
       "testFile": "tests/native-snapshot.test.mjs",
@@ -2516,7 +2516,7 @@
       ],
       "ancestors": [],
       "mutantHash": "202444d606af245c713da7c23c4a5040a10a907cdb382c7e9b0f064e3caac907",
-      "testHash": "c7d7f1d2a7e781791742235da10c55c9b67ea277714232309ce8aef43c04f7ea"
+      "testHash": "b6db4456ecc9be7a26a37f1a84ff62341ae635436461dfa98266f61314dbb678"
     },
     "native-snapshot-diff-patch-emptied": {
       "testFile": "tests/native-snapshot.test.mjs",
@@ -2525,7 +2525,61 @@
       ],
       "ancestors": [],
       "mutantHash": "9a2dac26f772745a04804d6bc89430897d6e99fb36fdf6a7647bdec31a1eafb1",
-      "testHash": "c7d7f1d2a7e781791742235da10c55c9b67ea277714232309ce8aef43c04f7ea"
+      "testHash": "b6db4456ecc9be7a26a37f1a84ff62341ae635436461dfa98266f61314dbb678"
+    },
+    "commit-context-late-replacement-approved": {
+      "testFile": "tests/native-context-review.test.mjs",
+      "tests": [
+        "Changing the attachment during final audit I/O never publishes PASS"
+      ],
+      "ancestors": [],
+      "mutantHash": "c657e69316e1b5665a684aa7337bc231c4d1fda319fb9654d83d94cebb9c4de6",
+      "testHash": "fb32759e8ce71e4e11de234469cd0b417d0a1e01283d17f015685302a4691337"
+    },
+    "commit-context-invented-line-accepted": {
+      "testFile": "tests/native-context-review.test.mjs",
+      "tests": [
+        "Only real lines in frozen text can support an advisory task result"
+      ],
+      "ancestors": [],
+      "mutantHash": "746a0888b23326fad8871b789d78f247f8e7a7712b7dc5b8984e0d6be3849d19",
+      "testHash": "fb32759e8ce71e4e11de234469cd0b417d0a1e01283d17f015685302a4691337"
+    },
+    "commit-context-relative-git-path-lost": {
+      "testFile": "tests/native-context-review.test.mjs",
+      "tests": [
+        "Direct review from a subdirectory keeps the relative effective index through terminal admission"
+      ],
+      "ancestors": [],
+      "mutantHash": "fdc4441875b052bb67eafb3edf4dadadfc9828a35148333732971c51ec015f4a",
+      "testHash": "fb32759e8ce71e4e11de234469cd0b417d0a1e01283d17f015685302a4691337"
+    },
+    "commit-context-source-recovery-uses-installed-runner": {
+      "testFile": "tests/e2e-native-hook.test.mjs",
+      "tests": [
+        "A source checkout prints a working recovery command even when its installed plugin is older"
+      ],
+      "ancestors": [],
+      "mutantHash": "bdd0f8c954350918a17f8088266464b4c94e09d259427d96c4e1d28cff2e2376",
+      "testHash": "365c26677567ba1b70fdc2e29b55d93160e024b99b3e9c6b83eb20f77ea85e74"
+    },
+    "commit-context-broken-branch-treated-as-unborn": {
+      "testFile": "tests/staged-scope.test.mjs",
+      "tests": [
+        "a broken branch ref is not treated as an unborn branch"
+      ],
+      "ancestors": [],
+      "mutantHash": "6f76d27345024db7898f9c58b06b05e76460d5037f93e62449e27e825938fb7a",
+      "testHash": "71393c119557eff23686bfcebc5527cf5425c73fbfb5f0dfdf9c1cd650d9595f"
+    },
+    "commit-context-advice-invalidates-code-review": {
+      "testFile": "tests/review-runtime-real-resolution.test.mjs",
+      "tests": [
+        "Malformed task observations cannot invalidate the native verifier’s otherwise valid code-review evidence"
+      ],
+      "ancestors": [],
+      "mutantHash": "6f5a225ae8dfc220b320b390b5fd689aa01ff7b57f01dfa25c7f853165b39fbf",
+      "testHash": "4c7add5fbca0e69bea7373741437584e5063126bf4bc13fa754f5b99f2498fcf"
     },
     "native-assignment-lanes-dropped": {
       "testFile": "tests/native-assignment.test.mjs",
@@ -2543,7 +2597,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2e16fe10b56f1404960199cdcc157803da71f87a1db3c1e65d2220ac71b30465",
-      "testHash": "89efc4bf2ff408befd3ab151a7258bf500d0f226d75a04227597e20862dde3d8"
+      "testHash": "365c26677567ba1b70fdc2e29b55d93160e024b99b3e9c6b83eb20f77ea85e74"
     },
     "native-extension-block-status-ignored": {
       "testFile": "tests/extension.test.mjs",
@@ -2581,11 +2635,11 @@
     "native-launcher-bun-probe-ignored": {
       "testFile": "tests/native-launcher.test.mjs",
       "tests": [
-        "Given Bun cannot be started, When the launcher runs, Then it blocks with the Bun diagnostic and no review"
+        "Given a staged commit with context and no Bun, the launcher refuses it with the Bun diagnostic"
       ],
       "ancestors": [],
       "mutantHash": "cfddc99f396535520a4dc4d36df4dd6c29c4067721f6e7df898722f180927074",
-      "testHash": "1ed02533fab039e7375e12abe532218c9b95c39283b68a4b153d88daea6df898"
+      "testHash": "947cf435e712c5b9ae57dd20d176654d4d5a3a886aef019a56f5c9b1d915183f"
     },
     "native-launcher-library-check-ignored": {
       "testFile": "tests/native-launcher.test.mjs",
@@ -2594,7 +2648,7 @@
       ],
       "ancestors": [],
       "mutantHash": "87aa17171ea7b87881645b811ce28abab947aa81bcb2a9de03f7f2cf6382e2b7",
-      "testHash": "1ed02533fab039e7375e12abe532218c9b95c39283b68a4b153d88daea6df898"
+      "testHash": "947cf435e712c5b9ae57dd20d176654d4d5a3a886aef019a56f5c9b1d915183f"
     },
     "native-stub-missing-plugin-passes": {
       "testFile": "tests/runner-stub.test.mjs",
@@ -2641,7 +2695,7 @@
       ],
       "ancestors": [],
       "mutantHash": "012d5e67db111a0db36a17af1ccb0df32fa0e073849004c2b52d54d43734d022",
-      "testHash": "c7d7f1d2a7e781791742235da10c55c9b67ea277714232309ce8aef43c04f7ea"
+      "testHash": "b6db4456ecc9be7a26a37f1a84ff62341ae635436461dfa98266f61314dbb678"
     },
     "native-assignment-profile-fixed": {
       "testFile": "tests/native-assignment.test.mjs",
@@ -2931,7 +2985,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c4284c4cad6402294f726a5a40e13c379794fc35b71ab263a96d890aed0f6c4a",
-      "testHash": "c7d7f1d2a7e781791742235da10c55c9b67ea277714232309ce8aef43c04f7ea"
+      "testHash": "b6db4456ecc9be7a26a37f1a84ff62341ae635436461dfa98266f61314dbb678"
     },
     "native-host-host-error-passes": {
       "testFile": "tests/e2e-native-hook.test.mjs",
@@ -2940,7 +2994,7 @@
       ],
       "ancestors": [],
       "mutantHash": "e240bf2b3f2d9c856c7df98d588fb2d582e1107a4a4e328d8dc8b9aa5b15bed9",
-      "testHash": "89efc4bf2ff408befd3ab151a7258bf500d0f226d75a04227597e20862dde3d8"
+      "testHash": "365c26677567ba1b70fdc2e29b55d93160e024b99b3e9c6b83eb20f77ea85e74"
     },
     "maintainability-call-site-object-literal-ignored": {
       "testFile": "tests/maintainability-extract.test.mjs",
@@ -3624,7 +3678,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b272139d5e427e1f962064043638e290098968f6e94f352fe230882fcafa9046",
-      "testHash": "1ed02533fab039e7375e12abe532218c9b95c39283b68a4b153d88daea6df898"
+      "testHash": "947cf435e712c5b9ae57dd20d176654d4d5a3a886aef019a56f5c9b1d915183f"
     },
     "contract-probe-cap-removed": {
       "testFile": "tests/contract-stage.test.mjs",
@@ -3795,7 +3849,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ce3b822b417f8ea12223d3232b294c825464b922890bf13260b9aee50eb6d737",
-      "testHash": "1ed02533fab039e7375e12abe532218c9b95c39283b68a4b153d88daea6df898"
+      "testHash": "947cf435e712c5b9ae57dd20d176654d4d5a3a886aef019a56f5c9b1d915183f"
     },
     "layout-contract-probe-not-required": {
       "testFile": "tests/layout-required.test.mjs",
@@ -4029,7 +4083,7 @@
       ],
       "ancestors": [],
       "mutantHash": "161da4ea59f5d419a2d75479cf7c2efe861439807cdc6420d7f0d78114bb4833",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "host-doctor-duplicate-mode-ignored": {
       "testFile": "tests/host-doctor.test.mjs",
@@ -4047,7 +4101,7 @@
       ],
       "ancestors": [],
       "mutantHash": "24b194281ba9e13de17a7df917867c3df8c1187909b1f7d450b08a2e231d5628",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "codex-hook-contract-not-selected": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4137,7 +4191,7 @@
       ],
       "ancestors": [],
       "mutantHash": "019194b81eb18ab8acb94fa051bd14274f0d7b2044fde21c1810dd0316c8b7e4",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "plugin-array-comment-brackets-counted": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4182,7 +4236,7 @@
       ],
       "ancestors": [],
       "mutantHash": "d6b2faf7230fcf3a0f603b51fe24b0fd67377e377d0e1976787c45ca0ef8f93e",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "mutation-copy-roots-host-dirs-dropped": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4209,7 +4263,7 @@
       ],
       "ancestors": [],
       "mutantHash": "f70c1d1fade686541e4005c50d9bead59506e11a04f3f3c35c3f6b307bfb9eff",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "host-install-remove-creates-config": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4245,7 +4299,7 @@
       ],
       "ancestors": [],
       "mutantHash": "244867a9f8e2826f2152893335a363c590c0e289d1b2f4fe4bdef7209142deba",
-      "testHash": "28d764779c9130956a7ca2a990b00b383026e229d90f6f3cd0e65642c3d509fb"
+      "testHash": "9fb815811aa776da7f7b867de2f2050246c07da0d38e213dc4ecea0a98f2916e"
     },
     "install-record-unsorted-duplicates": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4281,7 +4335,7 @@
       ],
       "ancestors": [],
       "mutantHash": "759e0ce74bccdc77bfe1e87b6b0c40374eb175879966b69fc907e3ecbabd08af",
-      "testHash": "5419faa60401e588b1677438da9a143bed831507618777ce7071f5fe4f20ea6d"
+      "testHash": "9cfdb590e0bd09fbf2e824429782407bce990e1674ed3fa16ac0d79311b97990"
     },
     "opencode-hook-ignores-host-args": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4308,7 +4362,7 @@
       ],
       "ancestors": [],
       "mutantHash": "264c94d469ad032be3220bf138b38babf4318390ca2696f821d23a1e354cd15e",
-      "testHash": "1ed02533fab039e7375e12abe532218c9b95c39283b68a4b153d88daea6df898"
+      "testHash": "947cf435e712c5b9ae57dd20d176654d4d5a3a886aef019a56f5c9b1d915183f"
     },
     "native-launcher-wrong-version-accepted": {
       "testFile": "tests/native-launcher.test.mjs",
@@ -4317,7 +4371,7 @@
       ],
       "ancestors": [],
       "mutantHash": "e48018003733fa8e1b519289ab61bba2c48b19c1203a17051e5d05dbcedb56a7",
-      "testHash": "1ed02533fab039e7375e12abe532218c9b95c39283b68a4b153d88daea6df898"
+      "testHash": "947cf435e712c5b9ae57dd20d176654d4d5a3a886aef019a56f5c9b1d915183f"
     },
     "native-bridge-library-wrong-name-accepted": {
       "testFile": "tests/claude-bridge.test.mjs",
@@ -4400,7 +4454,7 @@
       ],
       "ancestors": [],
       "mutantHash": "3668d87953f69db71096222838ec2bcbf62d00526660114ea61808238f437929",
-      "testHash": "780c83ae4a1ea00e15a2899fad9a295e4c2f814fa276ab6e1c453936cf1a8e41"
+      "testHash": "f3799bbc27f5531b78cbb5f65432ccd9b97c291425d5b18c9eef2942f484cda9"
     },
     "kit-tool-truncation-accepted": {
       "testFile": "tests/opencode-kit-tool.test.mjs",
@@ -4409,7 +4463,7 @@
       ],
       "ancestors": [],
       "mutantHash": "1a9fc2509aaa0957fe2ff3ca0ed59037b1d0f352c9f0035a8eed804875b77535",
-      "testHash": "780c83ae4a1ea00e15a2899fad9a295e4c2f814fa276ab6e1c453936cf1a8e41"
+      "testHash": "f3799bbc27f5531b78cbb5f65432ccd9b97c291425d5b18c9eef2942f484cda9"
     },
     "opencode-install-replaced-file-not-restored": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4996,6 +5050,24 @@
       ],
       "mutantHash": "f4098ce7faf5e7f3fd44eb8d15ccc591953dafe63389cf84b76a17b043fad740",
       "testHash": "cee3bf7b03971c3ff01fcbcc063eda7151da8c029c4ca5766fd420c6f58e1e1b"
+    },
+    "commit-context-lexical-containment": {
+      "testFile": "tests/commit-context-store.test.mjs",
+      "tests": [
+        "a context directory inside a differently spelled repository alias is refused"
+      ],
+      "ancestors": [],
+      "mutantHash": "e370ec88aca2b2b141ef7f8963d220ec2a86fbe7804378ea15ee7821af53ff96",
+      "testHash": "e5db67c9adae26857d111d7562111a40f49f390972532340c2da63b891a0be6a"
+    },
+    "commit-context-canonical-resolution-dropped": {
+      "testFile": "tests/commit-context-store.test.mjs",
+      "tests": [
+        "a context directory inside a differently spelled repository alias is refused"
+      ],
+      "ancestors": [],
+      "mutantHash": "bd0e6c2eaf752605633800e927d3ccb25880456e879149e73533ec2100db6740",
+      "testHash": "e5db67c9adae26857d111d7562111a40f49f390972532340c2da63b891a0be6a"
     }
   }
 }

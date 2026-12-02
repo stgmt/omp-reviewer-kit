@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 
 import { RUN_SCHEMA, normalizeRunRecord, isTerminalRun } from '../domain/review-run-summary.mjs';
-import { writeJsonAtomic } from './atomic-json-file.mjs';
+import { prepareAtomicFile } from './atomic-json-file.mjs';
 import { pruneFolder } from './retained-folder.mjs';
 import { sameRepositoryPredicate } from './repo-identity.mjs';
 
@@ -56,11 +56,16 @@ export function runRecordFile(dir, runId) {
  * @returns {Promise<string>} the record file
  */
 export async function writeRunRecord(record, options = {}) {
+  const pending = await prepareRunRecord(record, options);
+  return pending.publishWithRetry(options.renameFile);
+}
+
+/** Prepare a record that must not become visible before terminal commit admission. */
+export function prepareRunRecord(record, options = {}) {
   const dir = options.dir ?? runsRootDir(options);
   const normalized = normalizeRunRecord(record);
-  // The guard lives in `runRecordFile`: one rule for the reader and the writer, so a run id can never
-  // escape the runs folder through the write path.
-  return writeJsonAtomic(dir, path.basename(runRecordFile(dir, normalized.runId)), normalized, options);
+  const name = path.basename(runRecordFile(dir, normalized.runId));
+  return prepareAtomicFile(dir, name, `${JSON.stringify(normalized, null, 2)}\n`);
 }
 
 /**

@@ -2,6 +2,7 @@
 // half-written file. The rename is retried because on Windows an antivirus or the indexer can hold
 // the target for a few milliseconds; a failed write removes its temporary file and rethrows.
 
+import { renameSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -28,6 +29,35 @@ async function renameWithRetry(from, to, renameFile) {
   }
 }
 
+/** Stage a file without making it visible under its final name. */
+export async function prepareAtomicFile(dir, name, text) {
+  const file = path.join(dir, name);
+  await mkdir(dir, { recursive: true });
+  tempSequence = (tempSequence + 1) % 1_000_000;
+  const temp = path.join(dir, `.${name}.${process.pid}.${Date.now().toString(36)}.${tempSequence.toString(36)}.tmp`);
+  const discard = () => rm(temp, { force: true }).catch(() => {});
+  try {
+    await writeFile(temp, text, 'utf8');
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+  return {
+    file,
+    discard,
+    publish: () => renameSync(temp, file),
+    publishWithRetry: async (renameFile = rename) => {
+      try {
+        await renameWithRetry(temp, file, renameFile);
+      } catch (error) {
+        await discard();
+        throw error;
+      }
+      return file;
+    },
+  };
+}
+
 /**
  * Writes `value` as JSON to `<dir>/<name>` atomically and returns the file.
  *
@@ -38,17 +68,6 @@ async function renameWithRetry(from, to, renameFile) {
  * @returns {Promise<string>} the written file
  */
 export async function writeJsonAtomic(dir, name, value, options = {}) {
-  const renameFile = typeof options.renameFile === 'function' ? options.renameFile : rename;
-  const file = path.join(dir, name);
-  await mkdir(dir, { recursive: true });
-  tempSequence = (tempSequence + 1) % 1_000_000;
-  const temp = path.join(dir, `.${name}.${process.pid}.${Date.now().toString(36)}.${tempSequence.toString(36)}.tmp`);
-  try {
-    await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-    await renameWithRetry(temp, file, renameFile);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => {});
-    throw error;
-  }
-  return file;
+  const pending = await prepareAtomicFile(dir, name, `${JSON.stringify(value, null, 2)}\n`);
+  return pending.publishWithRetry(options.renameFile);
 }

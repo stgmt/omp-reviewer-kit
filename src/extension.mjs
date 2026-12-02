@@ -66,6 +66,9 @@ function setReviewStatus(ctx, text) {
  * @returns {string}
  */
 function finalReviewStatus(output, isError) {
+  if (/^review: CONTEXT_REQUIRED\b/m.test(output)) return 'reviewer-kit: commit stopped · task context required; review not started';
+  if (/^review: CONTEXT_CHANGED\b/m.test(output)) return 'reviewer-kit: commit stopped · staged change or context no longer matches';
+  if (/^review: CONTEXT_ERROR\b/m.test(output)) return 'reviewer-kit: commit stopped · context error';
   // BLOCK is checked first: a stale PASS line never outranks a BLOCK verdict in the same output.
   if (/^review: BLOCK/m.test(output)) return 'reviewer-kit: native review · BLOCK · commit stopped; report saved';
   if (/^review: PASS$/m.test(output)) return 'reviewer-kit: native review · PASS · commit may continue';

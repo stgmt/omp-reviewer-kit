@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { asksForHelp, commandOf, decideGuard, denyContract, isCommitCommand, stripShellComment, substitutions } from '../scripts/hook-guard.mjs';
 import { isMainModule } from '../src/infra/main-module.mjs';
+import { attachContext } from './support/launcher-context-fixture.mjs';
 
 test('Given the payload shapes the hosts use, When the command is read, Then every shape is recognised', () => {
   assert.equal(commandOf({ tool_input: { command: 'git commit -m x' } }), 'git commit -m x');
@@ -196,9 +197,18 @@ test('Given nested repositories with only the inner index staged, When the guard
   writeFileSync(path.join(nested, 'two.txt'), 'two');
   git(nested, 'add', 'one.txt', 'two.txt');
   const guard = fileURLToPath(new URL('../scripts/hook-guard.mjs', import.meta.url));
+  const guardEnv = {
+    ...env,
+    OMP_REVIEW_KIT_ROOT: kit,
+    OMP_REVIEW_KIT_MAX_DIFF: '1',
+    OMP_REVIEW_KIT_RUNS_DIR: path.join(root, 'runs'),
+    OMP_REVIEW_KIT_REPORTS_DIR: path.join(root, 'reports'),
+    OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context'),
+  };
+  attachContext(nested, guardEnv, { launcher: path.join(kit, 'scripts', 'run-review.mjs') });
   const run = command => spawnSync(process.execPath, [guard], {
     cwd: parent,
-    env: { ...env, OMP_REVIEW_KIT_ROOT: kit, OMP_REVIEW_KIT_MAX_DIFF: '1', OMP_REVIEW_KIT_RUNS_DIR: path.join(root, 'runs'), OMP_REVIEW_KIT_REPORTS_DIR: path.join(root, 'reports') },
+    env: guardEnv,
     input: JSON.stringify({ command }),
     encoding: 'utf8',
   });

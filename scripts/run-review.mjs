@@ -1,15 +1,20 @@
-// omp-reviewer-kit runner v0.37.3
+// omp-reviewer-kit runner v0.38.0
 // omp-reviewer-kit runner: the Node launcher of the native review. The review runs under Bun in
 // src/native/native-host.mjs because OMP's library is a Bun package. The launcher checks Bun and
 // prepares the pinned library outside the repository when a host install does not include it.
 // Usage (the hook passes nothing): node scripts/run-review.mjs [repository]
+// Context commands: node scripts/run-review.mjs [repository] --context request|show|submit …
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from '../src/infra/main-module.mjs';
 import { ensureReviewRuntime } from '../src/infra/ensure-review-runtime.mjs';
+import { MAX_COMMIT_CONTEXT_BYTES, requestCommitContext, showCommitContexts, submitCommitContext } from '../src/application/commit-context.mjs';
+import { captureStagedScope, readFrozenChange } from '../src/native/snapshot.mjs';
+import { pinGitInvocationPaths, resolveRepositoryRoot } from '../src/infra/git-index-identity.mjs';
+import { sameRepository } from '../src/infra/repo-identity.mjs';
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const host = path.join(kitRoot, 'src', 'native', 'native-host.mjs');
@@ -104,6 +109,7 @@ function block(message) {
  *   host: string,
  *   repo: string,
  *   env: NodeJS.ProcessEnv,
+ *   prepared?: { id: string, requestDigest: string, contextDigest: string }|null,
  *   spawnImpl?: typeof spawn,
  *   proc?: { on: Function, off: Function, exitCode?: number, platform?: string },
  *   stderr?: { write: (text: string) => void },
@@ -114,11 +120,15 @@ export function runHost({
   host,
   repo,
   env,
+  prepared = null,
   spawnImpl = spawn,
   proc = process,
   stderr = process.stderr,
 }) {
-  const child = spawnImpl(bun, [host, repo], { stdio: 'inherit', env, windowsHide: true, cwd: repo });
+  const args = prepared
+    ? [host, repo, prepared.id, prepared.requestDigest, prepared.contextDigest]
+    : [host, repo];
+  const child = spawnImpl(bun, args, { stdio: 'inherit', env, windowsHide: true, cwd: repo });
   const platform = proc.platform ?? process.platform;
   const signals = platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
   const handlers = new Map();
@@ -148,7 +158,102 @@ export function runHost({
   return child;
 }
 
-function main(argv) {
+function contextSummary({ state, id, scope, reason }) {
+  return { state, id, scope, reason };
+}
+
+function contextRequired({ id, reason, scope }) {
+  const stub = '.omp/review-kit/run-review.mjs';
+  const launcher = sameRepository(scope.repo, kitRoot)
+    ? 'node scripts/run-review.mjs'
+    : existsSync(path.join(scope.repo, stub)) ? `node ${stub}` : 'the same launcher with';
+  process.stderr.write([
+    `review: CONTEXT_REQUIRED ${id} (${reason}); review has not started`,
+    `From the repo root, read the exact request: ${launcher} --context show ${id}`,
+    `To inspect the frozen diff, add --diff to that command. Do not use the index after a refused partial commit.`,
+    'Collect only the task decisions you can source and the riskiest scenario in this change. Separate requirements and prohibitions; name their source. Say intent is unknown if the agreement is unavailable. Do not include transcripts, secrets, or claims of approval.',
+    'JSON fields: delivery (complete|partial|unknown), intent, optional focus [{path,scenario}], optional unknowns [string].',
+    'For sourced intent: {"status":"known","checks":[{"kind":"requirement","text":"…","source":"…"}]}. Use kind "prohibition" for must-not behavior.',
+    'If intent is unavailable: {"delivery":"unknown","intent":{"status":"unknown","reason":"Explain what source was unavailable"}}. Unknown intent does not skip review.',
+    `Attach JSON: ${launcher} --context submit ${id} <file-or->`,
+    'Then repeat the same git commit command. No review finding or verdict exists yet.',
+    '',
+  ].join('\n'));
+}
+
+async function authorContextInput(file) {
+  const input = file === '-' ? process.stdin : createReadStream(path.resolve(file));
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of input) {
+    bytes += chunk.length;
+    if (bytes > MAX_COMMIT_CONTEXT_BYTES) throw new Error(`context exceeds ${MAX_COMMIT_CONTEXT_BYTES} bytes`);
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes)));
+  } catch {
+    throw new Error('context input is not valid UTF-8 JSON');
+  }
+}
+
+async function contextCommand({ repo, args, env }) {
+  const [action, id, extra] = args;
+  if (action === 'request' && args.length === 1) {
+    const scope = await captureStagedScope({ repo, env });
+    const result = await requestCommitContext({ scope, env });
+    process.stdout.write(`${JSON.stringify(contextSummary(result))}\n`);
+    return;
+  }
+  if (action === 'show' && (args.length <= 2 || (id && extra === '--diff' && args.length === 3))) {
+    const root = await resolveRepositoryRoot({ repo, env });
+    const rows = await showCommitContexts({ repo: root, id: id ?? null, env });
+    if (extra === '--diff') {
+      const { diff } = await readFrozenChange(rows[0].scope, env);
+      process.stdout.write(diff);
+    } else {
+      process.stdout.write(`${JSON.stringify(rows.map(contextSummary))}\n`);
+    }
+    return;
+  }
+  if (action === 'submit' && id && extra && args.length === 3) {
+    const root = await resolveRepositoryRoot({ repo, env });
+    const context = await authorContextInput(extra);
+    const result = await submitCommitContext({ repo: root, id, context, env });
+    process.stdout.write(`review: CONTEXT_READY ${result.id}; normal review still required\n`);
+    return;
+  }
+  throw new Error('usage: --context request | show [id [--diff]] | submit <id> <file-or->');
+}
+
+async function main(argv) {
+  const atRoot = argv[0] === '--context';
+  const repo = path.resolve(atRoot ? process.cwd() : (argv[0] ?? process.cwd()));
+  const args = argv.slice(atRoot ? 0 : 1);
+  let env = { ...process.env };
+  delete env.OMP_REVIEW_KIT_RUNTIME_ROOT;
+  if (env.OMP_REVIEW_KIT_CONTEXT_DIR) env.OMP_REVIEW_KIT_CONTEXT_DIR = path.resolve(env.OMP_REVIEW_KIT_CONTEXT_DIR);
+  let prepared;
+  try {
+    env = await pinGitInvocationPaths(repo, env);
+    if (args[0] === '--context') return await contextCommand({ repo, args: args.slice(1), env });
+    if (args.length !== 0) throw new Error('usage: node run-review.mjs [repository] [--context command]');
+    const scope = await captureStagedScope({ repo, env });
+    prepared = await requestCommitContext({ scope, env });
+    if (prepared.state === 'skipped') {
+      process.stderr.write('review: SKIPPED (no staged changes)\n');
+      return;
+    }
+    if (prepared.state === 'required') {
+      contextRequired(prepared);
+      process.exitCode = 1;
+      return;
+    }
+  } catch (error) {
+    process.stderr.write(`review: CONTEXT_ERROR (${error instanceof Error ? error.message : String(error)})\n`);
+    process.exitCode = 1;
+    return;
+  }
   let bun = process.env.OMP_REVIEW_KIT_BUN || 'bun';
   let probe = spawnSync(bun, ['--version'], { encoding: 'utf8', windowsHide: true });
   if (!process.env.OMP_REVIEW_KIT_BUN && process.platform === 'win32' &&
@@ -159,26 +264,19 @@ function main(argv) {
   if (probe.error || probe.status !== 0) {
     return block(`bun is required for the native review (set OMP_REVIEW_KIT_BUN or install https://bun.sh): ${probe.error?.message ?? `exit ${probe.status}`}`);
   }
-  const repo = path.resolve(argv[0] ?? process.cwd());
-  const env = { ...process.env };
-  delete env.OMP_REVIEW_KIT_RUNTIME_ROOT;
   if (!findLibrary()) {
     try {
-      const root = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo, encoding: 'utf8', windowsHide: true });
-      if (root.error || root.status !== 0 || !String(root.stdout ?? '').trim()) {
-        throw new Error('cannot determine the reviewed repository root');
-      }
       process.stderr.write('review: preparing the pinned OMP runtime outside the repository\n');
-      const runtime = ensureReviewRuntime({ kitRoot, repoRoot: String(root.stdout).trim(), bun, bunVersion: String(probe.stdout).trim() });
+      const runtime = ensureReviewRuntime({ kitRoot, repoRoot: prepared.scope.repo, bun, bunVersion: String(probe.stdout).trim() });
       env.OMP_REVIEW_KIT_RUNTIME_ROOT = runtime;
       env.NODE_PATH = [path.join(runtime, 'node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
     } catch (error) {
       return block(`the OMP library (@oh-my-pi/pi-coding-agent) is not installed and its runtime could not be prepared: ${error.message}`);
     }
   }
-  runHost({ bun, host, repo, env });
+  runHost({ bun, host, repo: prepared.scope.repo, env, prepared });
 }
 
 if (isMainModule(import.meta.url)) {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 }

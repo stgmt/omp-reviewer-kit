@@ -195,7 +195,6 @@ describe('Feature: Multi-Stage Plugin Layout & Protocol Contracts', () => {
     assert.match(assignment, /^File-class manifest .*: \/tmp\/snap\/\.review\/file-classes\.json$/m);
     const snapshotSrc = await readFile('src/native/snapshot.mjs', 'utf8');
     assert.match(snapshotSrc, /file-classes\.json/);
-    assert.match(snapshotSrc, /'--binary', '--no-ext-diff'/);
   });
   it('coverage gate pins the impact floor, the test-class exemption, and per-item harness scoping', () => {
     const scout = JSON.parse(parseFrontmatter(scoutAgent).output);

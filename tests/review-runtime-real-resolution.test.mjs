@@ -24,3 +24,27 @@ test('Given the installed OMP library and no runtime override, When the native e
   }
   assert.equal(typeof actual.MAIN_AGENT_ID, 'string');
 });
+
+test('Malformed task observations cannot invalidate the native verifier’s otherwise valid code-review evidence', () => {
+  const agentFile = path.resolve('agents', 'review-finding-verifier.md');
+  const code = `
+    import { parseAgent } from '@oh-my-pi/pi-coding-agent/task/agents';
+    import { buildOutputValidator } from '@oh-my-pi/pi-coding-agent/tools/output-schema-validator';
+    const file = process.argv[1];
+    const agent = parseAgent(file, await Bun.file(file).text(), 'extension');
+    const { validator, error } = buildOutputValidator(agent.output);
+    if (!validator) throw new Error(error);
+    const valid = {
+      coverage_summary: 'No candidates', decisions: [], confirmed_findings: [],
+      confirmed_coverage_gaps: [], rejected_coverage_gaps: [],
+    };
+    console.log(JSON.stringify([
+      validator.validate({ ...valid, intent_checks: 'not an array' }).success,
+      validator.validate({ ...valid, intent_checks: [{ id: 'C1', status: 'met', evidence: 'no location' }] }).success,
+      validator.validate({ ...valid, decisions: 'not an array' }).success,
+    ]));
+  `;
+  const child = spawnSync('bun', ['-e', code, agentFile], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), [true, true, false]);
+});
