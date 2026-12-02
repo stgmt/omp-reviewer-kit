@@ -1,49 +1,38 @@
-// Staged snapshot: the exact index content of the repository, exported to a temporary directory,
-// with the review inputs under `.review/`. Every stage reads source from this directory, never
-// from the working tree. Git runs with line-ending conversion off, so the files equal the blobs.
+// Staged snapshot: a recorded index tree exported to a temporary directory, with review inputs
+// under `.review/`. Every stage reads source from this directory, never from the live index or
+// working tree.
 
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { classifyChangedPaths, reviewProfileFor, riskLanesFor } from '../domain/file-class.mjs';
 import { sanitizePromptToken } from '../domain/prompt-token.mjs';
 import { isTestPath } from '../domain/suspicion-map.mjs';
+import { captureStagedIdentity, runStagedGit } from '../infra/git-index-identity.mjs';
 import { loadCanonicalVendoredFiles } from '../infra/vendored-kit-files.mjs';
 
-const execFileAsync = promisify(execFile);
-const GIT_BUFFER = 512 * 1024 * 1024;
 const RESERVED_DIR = '.review/';
+const MAX_EVIDENCE_BLOB_BYTES = 4 * 1024 * 1024;
 
-/**
- * @param {string} repo
- * @param {string[]} args
- * @returns {Promise<Buffer>}
- */
-async function git(repo, args) {
-  const { stdout } = await execFileAsync('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], {
-    cwd: repo,
-    encoding: 'buffer',
-    maxBuffer: GIT_BUFFER,
-  });
-  return stdout;
+function isReserved(file) {
+  const name = process.platform === 'win32' ? file.toLowerCase() : file;
+  return name === '.review' || name.startsWith(RESERVED_DIR);
 }
 
-/**
- * Staged modes by path (stage 0 entries of the index).
- *
- * @param {string} repo
- * @returns {Promise<Map<string, string>>}
- */
-async function stagedModes(repo) {
-  const out = await git(repo, ['ls-files', '-s', '-z']);
+function rejectReserved(file) {
+  throw new Error(`staged path ${file} collides with the reserved .review/ directory`);
+}
+
+/** Recorded tree modes and the reserved path check, including paths unchanged by this commit. */
+async function stagedModes({ repo, treeOid }, env) {
+  const out = await runStagedGit(repo, env, ['ls-tree', '-r', '-t', '-z', treeOid]);
   const modes = new Map();
   for (const record of out.toString('utf8').split('\0')) {
     const tab = record.indexOf('\t');
     if (tab < 0) continue;
-    const [mode, , stage] = record.slice(0, tab).split(' ');
-    if (stage === '0') modes.set(record.slice(tab + 1), mode);
+    const file = record.slice(tab + 1);
+    if (isReserved(file)) rejectReserved(file);
+    if (record.startsWith('100755 ')) modes.set(file, '100755');
   }
   return modes;
 }
@@ -53,23 +42,92 @@ async function stagedModes(repo) {
  * plugin's canonical copy are the review plugin itself, not the committer's work, so they are
  * left out of the review. Any problem reading the canonical copy exempts nothing.
  *
- * @param {string} repo
+ * @param {{ repo: string, treeOid: string }} identity
  * @param {NodeJS.ProcessEnv} env
  * @returns {Promise<string[]>}
  */
-async function vendoredExemptions(repo, env) {
+async function vendoredExemptions({ repo, treeOid }, env) {
   const canonical = await loadCanonicalVendoredFiles({ env });
   const exempt = [];
   for (const [target, content] of canonical) {
     let staged;
     try {
-      staged = (await git(repo, ['show', `:${target}`])).toString('utf8');
+      staged = (await runStagedGit(repo, env, ['show', `${treeOid}:${target}`])).toString('utf8');
     } catch {
       continue;
     }
     if (staged.replace(/\r\n/g, '\n') === content.replace(/\r\n/g, '\n')) exempt.push(target);
   }
   return exempt;
+}
+
+/**
+ * @typedef {{
+ *   repo: string, headOid: string|null, baseTreeOid: string, treeOid: string,
+ *   paths: readonly string[], excludedPaths: readonly string[],
+ * }} StagedScope
+ */
+
+function diffArgs({ baseTreeOid, treeOid, excludedPaths }) {
+  return [
+    '--no-ext-diff', '--no-textconv', baseTreeOid, treeOid, '--', '.',
+    ...excludedPaths.map(file => `:(exclude,literal)${file}`),
+  ];
+}
+
+function frozenAttributes(env, treeOid) {
+  return { ...env, GIT_ATTR_SOURCE: treeOid };
+}
+
+/** @returns {Promise<StagedScope>} */
+export async function captureStagedScope({ repo, env = process.env }) {
+  const identity = await captureStagedIdentity({ repo, env });
+  const excludedPaths = Object.freeze(await vendoredExemptions(identity, env));
+  const names = await runStagedGit(identity.repo, frozenAttributes(env, identity.treeOid), [
+    'diff', '--name-only', '--no-renames', '-z', ...diffArgs({ ...identity, excludedPaths }),
+  ]);
+  const paths = Object.freeze(names.toString('utf8').split('\0').filter(Boolean));
+  return Object.freeze({ ...identity, paths, excludedPaths });
+}
+
+/** @param {StagedScope} scope */
+export async function readFrozenChange(scope, env = process.env) {
+  const diff = scope.paths.length === 0 ? Buffer.alloc(0) : await runStagedGit(
+    scope.repo, frozenAttributes(env, scope.treeOid), ['diff', '--binary', ...diffArgs(scope)],
+  );
+  return { diff, paths: scope.paths };
+}
+
+/** Count lines in regular UTF-8 blobs from the frozen tree, never the worktree or review artifacts. */
+export async function snapshotLineCounts({ repo, treeOid }, paths, env) {
+  const counts = new Map();
+  if (paths.size === 0) return counts;
+  let entries;
+  try {
+    entries = await runStagedGit(repo, env, ['--literal-pathspecs', 'ls-tree', '-t', '-z', treeOid, '--', ...paths]);
+  } catch {
+    return counts; // Unreadable evidence cannot support an advisory conclusion.
+  }
+  const blobs = new Map();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const entry of entries.toString('utf8').split('\0')) {
+    const match = /^(100644|100755) blob ([a-f0-9]+)\t([\s\S]+)$/u.exec(entry);
+    if (!match || !paths.has(match[3])) continue;
+    const [, , oid, file] = match;
+    if (!blobs.has(oid)) {
+      try {
+        const bytes = await runStagedGit(repo, env, ['cat-file', 'blob', oid], MAX_EVIDENCE_BLOB_BYTES);
+        const text = bytes.includes(0) ? '' : decoder.decode(bytes);
+        let lines = text.length && !text.endsWith('\n') ? 1 : 0;
+        for (let offset = text.indexOf('\n'); offset >= 0; offset = text.indexOf('\n', offset + 1)) lines++;
+        blobs.set(oid, lines);
+      } catch {
+        blobs.set(oid, 0);
+      }
+    }
+    counts.set(file, blobs.get(oid));
+  }
+  return counts;
 }
 
 /**
@@ -80,13 +138,8 @@ async function vendoredExemptions(repo, env) {
  * @returns {Promise<{ diff: Buffer, paths: string[] }>}
  */
 export async function readStagedChange(repo, env = process.env) {
-  const exempt = await vendoredExemptions(repo, env);
-  const pathspec = ['--', '.', ...exempt.map(file => `:(exclude,literal)${file}`)];
-  const diff = await git(repo, ['diff', '--cached', '--binary', '--no-ext-diff', ...pathspec]);
-  if (diff.length === 0) return { diff, paths: [] };
-  const names = await git(repo, ['diff', '--cached', '--name-only', '--no-renames', '--no-ext-diff', '-z', ...pathspec]);
-  const paths = names.toString('utf8').split('\0').filter(Boolean);
-  return { diff, paths };
+  const { diff, paths } = await readFrozenChange(await captureStagedScope({ repo, env }), env);
+  return { diff, paths: [...paths] };
 }
 
 /**
@@ -96,10 +149,12 @@ export async function readStagedChange(repo, env = process.env) {
  *   repo: string,
  *   parentDir: string,
  *   env?: NodeJS.ProcessEnv,
- *   checkoutIndex?: (repo: string, dir: string) => Promise<void>,
+ *   checkoutIndex?: (repo: string, dir: string, env: NodeJS.ProcessEnv) => Promise<void>,
+ *   scope?: StagedScope,
  * }} input `checkoutIndex` is the export step; it defaults to `git checkout-index` into `dir`.
  * @returns {Promise<null|{
  *   dir: string,
+ *   treeOid: string,
  *   diffHash: string,
  *   profile: 'full'|'spec-docs',
  *   lanes: string[],
@@ -108,17 +163,28 @@ export async function readStagedChange(repo, env = process.env) {
  *   fileClasses: Array<{ path: string, fileClass: string }>,
  * }>} null when nothing is staged
  */
-export async function materializeStagedSnapshot({ repo, parentDir, env = process.env, checkoutIndex = exportIndex }) {
-  const { diff, paths } = await readStagedChange(repo, env);
+export async function materializeStagedSnapshot({ repo, parentDir, env = process.env, checkoutIndex = exportIndex, scope }) {
+  scope ??= await captureStagedScope({ repo, env });
+  const { diff, paths } = await readFrozenChange(scope, env);
   if (diff.length === 0) return null;
-  const reserved = paths.find(file => file === '.review' || file.startsWith(RESERVED_DIR));
-  if (reserved) throw new Error(`staged path ${reserved} collides with the reserved .review/ directory`);
+  const reserved = paths.find(isReserved);
+  if (reserved) rejectReserved(reserved);
 
-  const dir = await mkdtemp(path.join(parentDir, 'staged-'));
+  const modes = await stagedModes(scope, env);
+  const dir = await mkdtemp(path.resolve(parentDir, 'staged-'));
   try {
-    await checkoutIndex(repo, dir);
+    const indexDir = await mkdtemp(path.resolve(parentDir, 'staged-index-'));
+    try {
+      const checkoutEnv = {
+        ...frozenAttributes(env, scope.treeOid),
+        GIT_INDEX_FILE: path.join(indexDir, 'index'),
+      };
+      await runStagedGit(scope.repo, checkoutEnv, ['read-tree', scope.treeOid]);
+      await checkoutIndex(scope.repo, dir, checkoutEnv);
+    } finally {
+      await rm(indexDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    }
 
-    const modes = await stagedModes(repo);
     const entries = classifyChangedPaths(paths, file => isTestPath(file), modes);
     const profile = reviewProfileFor(entries);
     const lanes = riskLanesFor(profile, env);
@@ -136,15 +202,16 @@ export async function materializeStagedSnapshot({ repo, parentDir, env = process
     );
     return {
       dir,
+      treeOid: scope.treeOid,
       diffHash,
       profile,
       lanes,
-      changedPaths: paths,
+      changedPaths: [...paths],
       patchBytes: diff.length,
       fileClasses: entries.map(entry => ({ path: entry.path, fileClass: entry.fileClass })),
     };
   } catch (error) {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
     throw error;
   }
 }
@@ -154,9 +221,10 @@ export async function materializeStagedSnapshot({ repo, parentDir, env = process
  *
  * @param {string} repo
  * @param {string} dir
+ * @param {NodeJS.ProcessEnv} env
  */
-async function exportIndex(repo, dir) {
-  await git(repo, ['checkout-index', '-a', `--prefix=${toGitPrefix(dir)}/`]);
+async function exportIndex(repo, dir, env) {
+  await runStagedGit(repo, { ...env, GIT_WORK_TREE: dir }, ['checkout-index', '-a', `--prefix=${toGitPrefix(dir)}/`]);
 }
 
 /** Git accepts forward slashes on every platform, including Windows drive paths. */
@@ -168,5 +236,5 @@ function toGitPrefix(dir) {
  * @param {string} dir
  */
 export async function removeSnapshot(dir) {
-  await rm(dir, { recursive: true, force: true });
+  await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 }

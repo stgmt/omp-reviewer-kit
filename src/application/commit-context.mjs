@@ -1,0 +1,247 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { writeJsonAtomic } from '../infra/atomic-json-file.mjs';
+import { repoIdentity } from '../infra/repo-identity.mjs';
+
+export const MAX_COMMIT_CONTEXT_BYTES = 16 * 1024;
+
+const PROTOCOL = 'omp-reviewer-kit/commit-context';
+const REQUEST_FILE = 'request.json';
+const CONTEXT_FILE = 'context.json';
+// Allow for the envelope and the two-space indentation used by writeJsonAtomic.
+const MAX_PACK_BYTES = MAX_COMMIT_CONTEXT_BYTES * 13 + 512;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+const sha256 = value => createHash('sha256').update(value, 'utf8').digest('hex');
+const isHex = value => typeof value === 'string' && !/[^0-9a-f]/u.test(value);
+const isDigest = value => isHex(value) && value.length === 64;
+const isOid = value => isHex(value) && (value.length === 40 || value.length === 64);
+const isHead = value => value === null || isOid(value);
+const isText = value => typeof value === 'string' && value.trim().length > 0 && !value.includes('\0');
+
+function hasFields(value, required, optional = []) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && required.every(key => Object.hasOwn(value, key))
+    && Object.keys(value).every(key => required.includes(key) || optional.includes(key));
+}
+
+function isPathList(value) {
+  if (!Array.isArray(value)) return false;
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.length === 0 || entry.includes('\0')) return false;
+  }
+  return true;
+}
+
+function canonicalScope(scope, repo = null) {
+  if (!hasFields(scope, ['repo', 'headOid', 'baseTreeOid', 'treeOid', 'paths', 'excludedPaths'])
+    || typeof scope.repo !== 'string' || !path.isAbsolute(scope.repo)
+    || !isHead(scope.headOid) || !isOid(scope.baseTreeOid) || !isOid(scope.treeOid)
+    || scope.baseTreeOid.length !== scope.treeOid.length
+    || (scope.headOid !== null && scope.headOid.length !== scope.treeOid.length)
+    || !isPathList(scope.paths) || !isPathList(scope.excludedPaths)) return null;
+  return {
+    repo: repo ?? repoIdentity(scope.repo),
+    headOid: scope.headOid,
+    baseTreeOid: scope.baseTreeOid,
+    treeOid: scope.treeOid,
+    paths: [...scope.paths],
+    excludedPaths: [...scope.excludedPaths],
+  };
+}
+
+export function sameCommitContextScope(scope, identity) {
+  if (!isHead(scope?.headOid) || !isOid(scope?.treeOid)
+    || scope.headOid !== identity?.headOid || scope.treeOid !== identity?.treeOid) return false;
+  const repo = repoIdentity(scope.repo);
+  return repo !== null && (scope.repo === identity.repo || repo === repoIdentity(identity.repo));
+}
+
+function isFocusPath(value) {
+  return typeof value === 'string' && !/[\\:\u0000-\u001f\u007f]/u.test(value)
+    && value.split('/').every(part => part.length > 0 && !/[. ]$/u.test(part));
+}
+
+function canonicalList(rows, normalize) {
+  if (!Array.isArray(rows)) return null;
+  const result = [];
+  for (const row of rows) {
+    const normalized = normalize(row);
+    if (normalized === null) return null;
+    result.push(normalized);
+  }
+  return result;
+}
+
+function canonicalIntent(value) {
+  if (value?.status === 'unknown') {
+    return hasFields(value, ['status', 'reason']) && isText(value.reason)
+      ? { status: value.status, reason: value.reason } : null;
+  }
+  if (value?.status !== 'known' || !hasFields(value, ['status', 'checks'])) return null;
+  const checks = canonicalList(value.checks, row => (
+    hasFields(row, ['kind', 'text', 'source']) && (row.kind === 'requirement' || row.kind === 'prohibition')
+    && isText(row.text) && isText(row.source) ? { kind: row.kind, text: row.text, source: row.source } : null
+  ));
+  return checks?.length ? { status: value.status, checks } : null;
+}
+
+function contextPayload(value) {
+  if (!hasFields(value, ['delivery', 'intent'], ['focus', 'unknowns'])
+    || !['complete', 'partial', 'unknown'].includes(value.delivery)) return null;
+  const intent = canonicalIntent(value.intent);
+  if (!intent) return null;
+  const context = { delivery: value.delivery, intent };
+  if (Object.hasOwn(value, 'focus')) {
+    const focus = canonicalList(value.focus, row => (
+      hasFields(row, ['path', 'scenario']) && isFocusPath(row.path) && isText(row.scenario)
+        ? { path: row.path, scenario: row.scenario } : null
+    ));
+    if (!focus) return null;
+    context.focus = focus;
+  }
+  if (Object.hasOwn(value, 'unknowns')) {
+    const unknowns = canonicalList(value.unknowns, text => isText(text) ? text : null);
+    if (!unknowns) return null;
+    context.unknowns = unknowns;
+  }
+  const json = JSON.stringify(context);
+  if (Buffer.byteLength(json, 'utf8') > MAX_COMMIT_CONTEXT_BYTES) return null;
+  return { contextDigest: sha256(json), context };
+}
+
+function storeDir(repo, env) {
+  const root = path.resolve(env.OMP_REVIEW_KIT_CONTEXT_DIR || path.join(homedir(), '.omp', 'review-kit-context'));
+  const relative = path.relative(repo, repoIdentity(root));
+  if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)) {
+    throw new Error('Commit context state must be stored outside the repository.');
+  }
+  return path.join(root, sha256(repo));
+}
+
+function target(repo, id, env) {
+  const key = repoIdentity(repo);
+  if (!key || !isDigest(id)) throw new Error('Invalid repository or commit context request ID.');
+  return { key, dir: path.join(storeDir(key, env), id) };
+}
+
+function makeRequest(scope) {
+  const id = sha256(JSON.stringify([PROTOCOL, scope.repo, scope.headOid, scope.treeOid]));
+  const request = { protocol: PROTOCOL, id, scope };
+  return { ...request, requestDigest: sha256(JSON.stringify(request)) };
+}
+
+// Undefined means absent; null means malformed. Other filesystem errors are not misses.
+function readJson(file, maxBytes = Infinity) {
+  let bytes;
+  try {
+    bytes = readFileSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+  if (bytes.length > maxBytes) return null;
+  try {
+    return JSON.parse(utf8.decode(bytes));
+  } catch (error) {
+    if (error instanceof SyntaxError || error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') return null;
+    throw error;
+  }
+}
+
+function loadRequest(dir, id, repo) {
+  const value = readJson(path.join(dir, REQUEST_FILE));
+  if (value === undefined) return undefined;
+  if (!hasFields(value, ['protocol', 'id', 'scope', 'requestDigest']) || value.protocol !== PROTOCOL
+    || value.id !== id || value.scope?.repo !== repo) return null;
+  const scope = canonicalScope(value.scope, repo);
+  if (!scope?.paths.length) return null;
+  const request = makeRequest(scope);
+  return request.id === id && request.requestDigest === value.requestDigest ? request : null;
+}
+
+function requireStoredRequest(dir, id, key) {
+  const request = loadRequest(dir, id, key);
+  if (!request) throw new Error('Commit context request is missing or invalid for this worktree.');
+  return request;
+}
+
+function required({ id, scope }, reason) {
+  return { state: 'required', id, scope, reason };
+}
+
+function ready({ id, scope, requestDigest }, payload) {
+  return { state: 'ready', id, scope, requestDigest, ...payload };
+}
+
+function readState(dir, request) {
+  const value = readJson(path.join(dir, CONTEXT_FILE), MAX_PACK_BYTES);
+  if (value === undefined) return required(request, 'missing');
+  if (hasFields(value, ['protocol', 'id', 'requestDigest', 'contextDigest', 'context'])
+    && value.protocol === PROTOCOL && value.id === request.id && value.requestDigest === request.requestDigest) {
+    const payload = contextPayload(value.context);
+    if (payload && payload.contextDigest === value.contextDigest) return ready(request, payload);
+  }
+  return required(request, 'invalid');
+}
+
+export async function requestCommitContext({ scope, env = process.env }) {
+  const canonical = canonicalScope(scope);
+  if (!canonical?.repo) throw new Error('Invalid frozen commit context scope.');
+  if (canonical.paths.length === 0) return { state: 'skipped' };
+  const request = makeRequest(canonical);
+  const dir = path.join(storeDir(canonical.repo, env), request.id);
+  const stored = loadRequest(dir, request.id, canonical.repo);
+  if (stored?.requestDigest === request.requestDigest) return readState(dir, request);
+  await writeJsonAtomic(dir, REQUEST_FILE, request);
+  return required(request, stored === undefined ? 'missing' : 'invalid');
+}
+
+export async function submitCommitContext({ repo, id, context, env = process.env }) {
+  const payload = contextPayload(context);
+  if (!payload) throw new Error(`Invalid commit context: expected the author schema within ${MAX_COMMIT_CONTEXT_BYTES} UTF-8 bytes.`);
+  const { dir, key } = target(repo, id, env);
+  const request = requireStoredRequest(dir, id, key);
+  await writeJsonAtomic(dir, CONTEXT_FILE, { protocol: PROTOCOL, id, requestDigest: request.requestDigest, ...payload });
+  return ready(request, payload);
+}
+
+/** Both local files are checked without yielding at the native host's admission boundary. */
+export function readPreparedCommitContext({ repo, id, requestDigest, contextDigest, env = process.env }) {
+  if (!isDigest(requestDigest) || !isDigest(contextDigest)) throw new Error('Invalid prepared commit context digests.');
+  const { dir, key } = target(repo, id, env);
+  const request = requireStoredRequest(dir, id, key);
+  if (request.requestDigest === requestDigest) {
+    const state = readState(dir, request);
+    if (state.state === 'ready' && state.contextDigest === contextDigest) return state;
+  }
+  throw new Error('Prepared commit context is missing, invalid, or changed.');
+}
+
+export async function showCommitContexts({ repo, id = null, env = process.env }) {
+  if (id !== null) {
+    const { dir, key } = target(repo, id, env);
+    return [readState(dir, requireStoredRequest(dir, id, key))];
+  }
+  const key = repoIdentity(repo);
+  if (!key) throw new Error('Invalid repository for commit context.');
+  const root = storeDir(key, env);
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const results = [];
+  for (const name of entries.filter(entry => entry.isDirectory() && isDigest(entry.name)).map(entry => entry.name).sort()) {
+    const dir = path.join(root, name);
+    const request = loadRequest(dir, name, key);
+    if (request === null) throw new Error('Commit context request is invalid for this worktree.');
+    if (request) results.push(readState(dir, request));
+  }
+  return results;
+}

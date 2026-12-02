@@ -12,6 +12,7 @@ import { test } from 'node:test';
 
 import { PluginInstallerService } from '../src/index.mjs';
 import { main as runNativeHost } from '../src/native/native-host.mjs';
+import { attachContext, contextCli, copyReviewLauncher } from './support/launcher-context-fixture.mjs';
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const isLive = process.env.OMP_REVIEW_KIT_LIVE_E2E === '1';
@@ -25,7 +26,15 @@ async function hookRepo(env = {}) {
   const repo = path.join(base, 'repo');
   const reports = path.join(base, 'reports');
   const runs = path.join(base, 'runs');
-  const envWith = { ...process.env, OMP_REVIEW_KIT_PLUGIN_DIR: kitRoot, OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs, ...env };
+  const envWith = {
+    ...process.env,
+    OMP_REVIEW_KIT_PLUGIN_DIR: kitRoot,
+    OMP_REVIEW_KIT_REPORTS_DIR: reports,
+    OMP_REVIEW_KIT_RUNS_DIR: runs,
+    OMP_REVIEW_KIT_CONTEXT_DIR: path.join(base, 'context'),
+    OMP_REVIEW_KIT_JOURNAL_DIR: path.join(base, 'journal'),
+    ...env,
+  };
   await mkdir(repo, { recursive: true });
   assert.equal(git(repo, ['init', '-q']).status, 0);
   git(repo, ['config', 'user.name', 'E2E']);
@@ -44,6 +53,11 @@ test('Given the hook is installed and nothing is staged, When git runs the hook,
     const run = git(fx.repo, ['hook', 'run', '--ignore-missing', 'pre-commit'], fx.envWith);
     assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
     assert.match(run.stderr, /^review: SKIPPED \(no staged changes\)$/m);
+    const hostOutput = [];
+    assert.equal(await runNativeHost([fx.repo], {
+      env: fx.envWith, stdout: { write: () => {} }, stderr: { write: text => hostOutput.push(text) },
+    }), 0, hostOutput.join(''));
+    assert.match(hostOutput.join(''), /^review: SKIPPED \(no staged changes\)$/m);
   } finally {
     await fx.cleanup();
   }
@@ -64,28 +78,115 @@ test('Given the directory is not a Git repository, When the native host runs, Th
   }
 });
 
-test('Given the hook is installed and Bun cannot start, When a real git commit stages a change, Then git refuses the commit with a BLOCK and HEAD does not move', async () => {
+test('Given a context attached before the first real commit, Git starts the normal review without requesting context', async () => {
   const fx = await hookRepo({ OMP_REVIEW_KIT_BUN: path.join(tmpdir(), 'omp-e2e-no-such-bun', 'bun') });
   try {
     const headBefore = git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim();
     await writeFile(path.join(fx.repo, 'feature.mjs'), 'export const value = 1;\n');
     assert.equal(git(fx.repo, ['add', 'feature.mjs']).status, 0);
+    attachContext(fx.repo, fx.envWith);
     const commit = git(fx.repo, ['commit', '-q', '-m', 'add feature'], fx.envWith);
     assert.notEqual(commit.status, 0, `${commit.stdout}${commit.stderr}`);
     assert.match(`${commit.stdout}${commit.stderr}`, /^review: BLOCK \(bun is required/m);
+    assert.doesNotMatch(commit.stderr, /CONTEXT_REQUIRED/);
     assert.equal(git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim(), headBefore, 'a blocked review never creates a commit');
   } finally {
     await fx.cleanup();
   }
 });
 
-test('Given the live OMP configuration, When a real git commit stages a change, Then the review passes and the commit is created', { skip: isLive ? false : 'set OMP_REVIEW_KIT_LIVE_E2E=1 to run the native review on live OMP' }, async () => {
+test('Given no context for a real partial commit, Git requests its exact tree and the same retry uses the recovered context', async () => {
+  const fx = await hookRepo({ OMP_REVIEW_KIT_BUN: path.join(tmpdir(), 'omp-e2e-no-such-bun', 'bun') });
+  try {
+    const head = git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim();
+    await writeFile(path.join(fx.repo, 'README.md'), '# selected change\n');
+    await writeFile(path.join(fx.repo, 'unrelated.md'), '# unrelated staged change\n');
+    assert.equal(git(fx.repo, ['add', '--', 'unrelated.md']).status, 0);
+    const args = ['commit', '-q', '--only', '-m', 'partial change', '--', 'README.md'];
+    const first = git(fx.repo, args, fx.envWith);
+    assert.notEqual(first.status, 0);
+    const id = first.stderr.match(/^review: CONTEXT_REQUIRED ([0-9a-f]{64})/m)?.[1];
+    assert.ok(id, first.stderr);
+    assert.doesNotMatch(first.stderr, /bun is required|^review: run /m);
+    const request = contextCli(fx.repo, fx.envWith, ['show', id, '--diff']);
+    assert.equal(request.status, 0, request.stderr);
+    assert.match(request.stdout, /^\+# selected change\r?$/m);
+    assert.doesNotMatch(request.stdout, /unrelated/);
+    attachContext(fx.repo, fx.envWith, { id });
+    const retry = git(fx.repo, args, fx.envWith);
+    assert.notEqual(retry.status, 0);
+    assert.match(retry.stderr, /^review: BLOCK \(bun is required/m);
+    assert.doesNotMatch(retry.stderr, /CONTEXT_REQUIRED/);
+    assert.equal(git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim(), head);
+    assert.equal(git(fx.repo, ['diff', '--cached', '--name-only']).stdout.trim(), 'unrelated.md');
+    await writeFile(path.join(fx.repo, 'README.md'), '# changed after submitting context\n');
+    const changed = git(fx.repo, args, fx.envWith);
+    assert.notEqual(changed.status, 0);
+    assert.match(changed.stderr, /^review: CONTEXT_REQUIRED /m);
+    assert.doesNotMatch(changed.stderr, new RegExp(id));
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test('A source checkout prints a working recovery command even when its installed plugin is older', async () => {
+  const fx = await hookRepo();
+  try {
+    const stale = path.join(fx.base, 'older-plugin');
+    await mkdir(path.join(stale, 'scripts'), { recursive: true });
+    await writeFile(path.join(stale, 'scripts', 'run-review.mjs'), 'process.exitCode = 2;\n');
+    const env = {
+      ...fx.envWith, OMP_REVIEW_KIT_PLUGIN_DIR: stale,
+      OMP_REVIEW_KIT_BUN: path.join(fx.base, 'no-such-bun'),
+    };
+    await copyReviewLauncher(fx.repo);
+    await writeFile(path.join(fx.repo, 'feature.md'), '# Recover the staged change\n');
+    assert.equal(git(fx.repo, ['add', 'feature.md']).status, 0);
+    const args = ['commit', '-q', '-m', 'review from source'];
+    const first = git(fx.repo, args, env);
+    assert.equal(first.status, 1, first.stderr);
+    const command = first.stderr.match(/^From the repo root, read the exact request: node (\S+) --context show ([0-9a-f]{64})\r?$/m);
+    assert.ok(command, first.stderr);
+    const [, runner, id] = command;
+    const launcher = path.join(fx.repo, runner);
+    const shown = contextCli(fx.repo, env, ['show', id, '--diff'], { launcher });
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stdout, /^\+# Recover the staged change\r?$/m);
+    attachContext(fx.repo, env, { id, launcher });
+    const retry = git(fx.repo, args, env);
+    assert.equal(retry.status, 1, retry.stderr);
+    assert.match(retry.stderr, /^review: BLOCK \(bun is required/m);
+    assert.doesNotMatch(retry.stderr, /CONTEXT_REQUIRED/);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+for (const flow of ['proactive', 'requested']) test(`Given a live OMP review and ${flow} context, real Git creates the commit`, { skip: isLive ? false : 'requires OMP_REVIEW_KIT_LIVE_E2E=1' }, async () => {
   const fx = await hookRepo();
   try {
     const headBefore = git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim();
     await writeFile(path.join(fx.repo, 'greeting.mjs'), "export function greet(name) {\n  return `hello, ${name}`;\n}\n");
     assert.equal(git(fx.repo, ['add', 'greeting.mjs']).status, 0);
-    const commit = git(fx.repo, ['commit', '-q', '-m', 'add greeting'], fx.envWith);
+    const args = ['commit', '-q', '-m', 'add greeting'];
+    let id;
+    if (flow === 'requested') {
+      const first = git(fx.repo, args, fx.envWith);
+      assert.notEqual(first.status, 0);
+      id = first.stderr.match(/^review: CONTEXT_REQUIRED ([0-9a-f]{64})/m)?.[1];
+      assert.ok(id, first.stderr);
+      assert.equal(git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim(), headBefore);
+    }
+    attachContext(fx.repo, fx.envWith, {
+      id,
+      context: {
+        delivery: 'complete',
+        intent: { status: 'known', checks: [
+          { kind: 'requirement', text: 'greet places the provided name after hello', source: 'Live hook acceptance scenario' },
+        ] },
+      },
+    });
+    const commit = git(fx.repo, args, fx.envWith);
     assert.equal(commit.status, 0, `${commit.stdout}${commit.stderr}`);
     assert.match(`${commit.stdout}${commit.stderr}`, /^review: PASS$/m);
     assert.notEqual(git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim(), headBefore, 'a PASS review lets the commit through');

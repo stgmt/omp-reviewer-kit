@@ -19,6 +19,8 @@
 export function reviewInstructions({ skill = true } = {}) {
   const lines = [
     'omp-reviewer-kit is active in this repository: `git commit` runs a multi-stage AI review inside the pre-commit hook, and the review can outlast a tool timeout.',
+    '- Optionally prepare context for the staged change first: `node .omp/review-kit/run-review.mjs --context request` (use `node scripts/run-review.mjs --context request` in the reviewer-kit source repository). Use the caller’s accessible task decisions, not a reconstruction from the diff. `--context submit <id> <file-or->` attaches the answer; it is not review approval.',
+    '- `review: CONTEXT_REQUIRED` means the review did not start. Follow the printed request, attach the context, and repeat the same commit. If the output is missing, `--context show` on the same runner recovers the request; do not retry an unanswered request in a loop.',
     '- Give the commit room to finish: start it in the tool\'s background mode, or with a timeout above the review\'s per-stage deadline (20 minutes by default). The verdict is the commit\'s own output.',
     '- If the commit call is killed or returns no output, never guess PASS or BLOCK and never use `--no-verify`. The review may still be running or already finished: read the newest record in `~/.omp/review-kit-runs/` (`state`, `verdict`, `reasons`, `reportPath`) and open the report.',
     '- No finished verdict? Commit again: finished stages are reused, so the review continues from the first unfinished stage instead of starting over.',

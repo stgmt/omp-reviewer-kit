@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { z } from 'zod';
 import { createReviewKitTool } from '../opencode/kit-tool.mjs';
+import { attachContext } from './support/launcher-context-fixture.mjs';
 
 const REMOVE = { recursive: true, force: true, maxRetries: 20, retryDelay: 250 };
 const ROOT = realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -22,12 +23,13 @@ function git(cwd, ...args) {
 test('Given native OpenCode commands, When a real project is reviewed, Then empty changes skip and an over-budget change blocks without modifying the project', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opencode-review-command-'));
   t.after(() => rm(root, REMOVE));
-  const previous = new Map(['HOME', 'USERPROFILE', 'OMP_REVIEW_KIT_RUNS_DIR', 'OMP_REVIEW_KIT_REPORTS_DIR', 'OMP_REVIEW_KIT_MAX_DIFF'].map(key => [key, process.env[key]]));
+  const previous = new Map(['HOME', 'USERPROFILE', 'OMP_REVIEW_KIT_RUNS_DIR', 'OMP_REVIEW_KIT_REPORTS_DIR', 'OMP_REVIEW_KIT_CONTEXT_DIR', 'OMP_REVIEW_KIT_MAX_DIFF'].map(key => [key, process.env[key]]));
   t.after(() => { for (const [key, value] of previous) value === undefined ? delete process.env[key] : process.env[key] = value; });
   process.env.HOME = root;
   process.env.USERPROFILE = root;
   process.env.OMP_REVIEW_KIT_RUNS_DIR = path.join(root, 'runs');
   process.env.OMP_REVIEW_KIT_REPORTS_DIR = path.join(root, 'reports');
+  process.env.OMP_REVIEW_KIT_CONTEXT_DIR = path.join(root, 'context');
   process.env.OMP_REVIEW_KIT_MAX_DIFF = '1';
   const project = path.join(root, 'project');
   await (await import('node:fs/promises')).mkdir(project);
@@ -42,6 +44,7 @@ test('Given native OpenCode commands, When a real project is reviewed, Then empt
   await writeFile(path.join(project, 'one.js'), 'export const one = 1;\n');
   await writeFile(path.join(project, 'two.js'), 'export const two = 2;\n');
   git(project, 'add', 'one.js', 'two.js');
+  attachContext(project, process.env);
   const before = git(project, 'diff', '--cached', '--binary');
   await assert.rejects(
     tool.execute({ operation: 'review' }, { directory: project }),

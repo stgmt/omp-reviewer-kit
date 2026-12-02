@@ -6,26 +6,16 @@ import { spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { actualLauncher as launcher, attachContext, copyReviewLauncher as copyLauncher, stageLauncherFixture } from './support/launcher-context-fixture.mjs';
 
-const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const launcher = path.join(kitRoot, 'scripts', 'run-review.mjs');
-
-async function copyLauncher(root) {
-  await mkdir(path.join(root, 'scripts'), { recursive: true });
-  await mkdir(path.join(root, 'src', 'infra'), { recursive: true });
-  await copyFile(launcher, path.join(root, 'scripts', 'run-review.mjs'));
-  await copyFile(path.join(kitRoot, 'src', 'infra', 'main-module.mjs'), path.join(root, 'src', 'infra', 'main-module.mjs'));
-  await copyFile(path.join(kitRoot, 'src', 'infra', 'ensure-review-runtime.mjs'), path.join(root, 'src', 'infra', 'ensure-review-runtime.mjs'));
-  await writeFile(path.join(root, 'package.json'), JSON.stringify({ dependencies: { '@oh-my-pi/pi-coding-agent': '18.12.5' } }));
-}
-
-test('Given Bun cannot be started, When the launcher runs, Then it blocks with the Bun diagnostic and no review', () => {
-  const result = spawnSync(process.execPath, [launcher], {
-    cwd: kitRoot,
-    encoding: 'utf8',
-    env: { ...process.env, OMP_REVIEW_KIT_BUN: path.join(kitRoot, 'no-such-bun-binary') },
-  });
+test('Given a staged commit with context and no Bun, the launcher refuses it with the Bun diagnostic', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'launcher-test-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const repo = path.join(root, 'repo');
+  await stageLauncherFixture(repo);
+  const env = { ...process.env, OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context'), OMP_REVIEW_KIT_BUN: path.join(root, 'no-such-bun') };
+  attachContext(repo, env);
+  const result = spawnSync(process.execPath, [launcher], { cwd: repo, env, encoding: 'utf8' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /review: BLOCK \(bun is required for the native review/);
 });
@@ -35,11 +25,13 @@ test('Given the OMP library is missing and its runtime cannot be prepared, When 
   try {
     await copyLauncher(root);
     const repo = path.join(root, 'repo');
-    await mkdir(repo);
+    await stageLauncherFixture(repo);
+    const env = { ...process.env, HOME: root, USERPROFILE: root, OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context'), OMP_REVIEW_KIT_BUN: process.execPath };
+    attachContext(repo, env);
     const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs')], {
       cwd: repo,
       encoding: 'utf8',
-      env: process.env,
+      env,
     });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /the OMP library \(@oh-my-pi\/pi-coding-agent\) is not installed/);
@@ -67,18 +59,24 @@ test('Given Bun is outside PATH in the standard Windows location, the launcher r
   await copyFile(process.execPath, path.join(bin, 'bun.exe'));
   await mkdir(path.join(root, 'src', 'native'), { recursive: true });
   await writeFile(path.join(root, 'src', 'native', 'native-host.mjs'), "console.error('review host reached'); process.exit(7);\n");
-  const env = { ...process.env, USERPROFILE: root };
+  const repo = path.join(root, 'repo');
+  await stageLauncherFixture(repo);
+  const gitLocation = spawnSync('where.exe', ['git'], { encoding: 'utf8' });
+  assert.equal(gitLocation.status, 0, gitLocation.stderr);
+  const gitDir = path.dirname(gitLocation.stdout.trim().split(/\r?\n/)[0]);
+  const env = { ...process.env, USERPROFILE: root, OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context') };
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === 'path') delete env[key];
   }
-  env.Path = path.join(process.env.SystemRoot, 'System32');
+  env.Path = [gitDir, path.join(process.env.SystemRoot, 'System32')].join(path.delimiter);
   delete env.OMP_REVIEW_KIT_BUN;
-  const args = [path.join(root, 'scripts', 'run-review.mjs'), root];
-  const found = spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', env, windowsHide: true });
+  const args = [path.join(root, 'scripts', 'run-review.mjs'), repo];
+  attachContext(repo, env, { launcher: args[0] });
+  const found = spawnSync(process.execPath, args, { cwd: repo, encoding: 'utf8', env, windowsHide: true });
   assert.equal(found.status, 7, found.stderr);
   assert.match(found.stderr, /review host reached/);
   const overridden = spawnSync(process.execPath, args, {
-    cwd: root, encoding: 'utf8', env: { ...env, OMP_REVIEW_KIT_BUN: path.join(root, 'missing-bun.exe') }, windowsHide: true,
+    cwd: repo, encoding: 'utf8', env: { ...env, OMP_REVIEW_KIT_BUN: path.join(root, 'missing-bun.exe') }, windowsHide: true,
   });
   assert.equal(overridden.status, 1);
   assert.match(overridden.stderr, /review: BLOCK \(bun is required/);
@@ -89,9 +87,9 @@ test('Given an installed library with the wrong identity or version, When the lo
   const root = await launcherRoot();
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
   const repo = path.join(root, 'repo');
-  await mkdir(repo);
-  const initialized = spawnSync('git', ['init', '-q'], { cwd: repo, encoding: 'utf8', windowsHide: true });
-  assert.equal(initialized.status, 0, initialized.stderr);
+  await stageLauncherFixture(repo);
+  const env = { ...process.env, HOME: root, USERPROFILE: root, OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context'), OMP_REVIEW_KIT_BUN: process.execPath };
+  attachContext(repo, env);
   const library = path.join(root, 'node_modules', '@oh-my-pi', 'pi-coding-agent', 'package.json');
   for (const installed of [
     { name: '@oh-my-pi/pi-coding-agent', version: '0.0.0' },
@@ -100,14 +98,14 @@ test('Given an installed library with the wrong identity or version, When the lo
     await writeFile(library, JSON.stringify(installed));
     const child = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs'), repo], {
       cwd: repo, encoding: 'utf8', windowsHide: true,
-      env: { ...process.env, HOME: root, USERPROFILE: root, OMP_REVIEW_KIT_BUN: process.execPath },
+      env,
     });
     assert.equal(child.status, 1);
     assert.match(child.stderr, /runtime could not be prepared/);
   }
 });
 
-test('Given the repository directory does not exist, When the launcher runs, Then it blocks naming the host that could not start', async () => {
+test('Given a missing repository, the launcher refuses it before starting the runtime', async () => {
   const root = await launcherRoot();
   try {
     const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs'), path.join(root, 'missing-repo')], {
@@ -116,7 +114,7 @@ test('Given the repository directory does not exist, When the launcher runs, The
       env: { ...process.env, OMP_REVIEW_KIT_BUN: process.execPath },
     });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /review: BLOCK \(cannot start the native review host: /);
+    assert.match(result.stderr, /^review: CONTEXT_ERROR /m);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -126,15 +124,18 @@ test('Given the review host is ended by a signal, When the launcher runs, Then t
   const root = await launcherRoot();
   try {
     await mkdir(path.join(root, 'src', 'native'), { recursive: true });
-    await writeFile(path.join(root, 'src', 'native', 'native-host.mjs'), "process.kill(process.pid, 'SIGTERM');\n");
+    await writeFile(path.join(root, 'src', 'native', 'native-host.mjs'), "console.error('review host reached'); process.kill(process.pid, 'SIGTERM');\n");
     const repo = path.join(root, 'repo');
-    await mkdir(repo);
+    await stageLauncherFixture(repo);
+    const env = { ...process.env, OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context'), OMP_REVIEW_KIT_BUN: process.execPath };
+    attachContext(repo, env);
     const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs'), repo], {
       cwd: repo,
       encoding: 'utf8',
-      env: { ...process.env, OMP_REVIEW_KIT_BUN: process.execPath },
+      env,
     });
     assert.equal(result.status, 1, 'a host that ends without a status is a failed review');
+    assert.match(result.stderr, /review host reached/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

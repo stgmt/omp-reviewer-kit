@@ -14,7 +14,7 @@ import {
   runStateFor,
   stageCounts,
 } from '../domain/review-run-summary.mjs';
-import { pruneRuns, reconcileRuns, runRecordFile, runsRootDir, writeRunRecord } from '../infra/review-run-store.mjs';
+import { prepareRunRecord, pruneRuns, reconcileRuns, runRecordFile, runsRootDir, writeRunRecord } from '../infra/review-run-store.mjs';
 import { formatDiffSize } from '../domain/diff-budget.mjs';
 
 /** Minimum gap between two live rewrites of the same record, so a chatty reviewer cannot spin the disk. */
@@ -157,6 +157,7 @@ export function buildRunRecord({ runId, record, result, reportPath = null, repor
  *   pid?: number,
  *   now?: () => number,
  *   write?: typeof writeRunRecord,
+ *   prepareWrite?: typeof prepareRunRecord,
  *   prune?: typeof pruneRuns,
  *   reconcile?: typeof reconcileRuns,
  * }} options
@@ -169,6 +170,7 @@ export function createRunRecorder({
   pid = process.pid,
   now = () => Date.now(),
   write = writeRunRecord,
+  prepareWrite = prepareRunRecord,
   prune = pruneRuns,
   reconcile = reconcileRuns,
 } = {}) {
@@ -189,18 +191,29 @@ export function createRunRecorder({
     runnerPid: pid,
   });
 
-  const attempt = async (work, label) => {
+  const noteWriteFailure = error => {
+    failure ??= `write: ${error instanceof Error ? error.message : String(error)}`;
+  };
+  const attemptWrite = async work => {
     if (failure) return null;
     try {
       return await work();
     } catch (error) {
-      failure = `${label}: ${error instanceof Error ? error.message : String(error)}`;
+      noteWriteFailure(error);
       return null;
+    }
+  };
+  const pruneOldRuns = async () => {
+    if (failure) return;
+    try {
+      await prune({ dir });
+    } catch {
+      // A failed retention pass must not prevent or hide a later write.
     }
   };
 
   const writeOnce = async () => {
-    const written = await attempt(() => write(record, { dir }), 'write');
+    const written = await attemptWrite(() => write(record, { dir }));
     if (written) file = written;
     lastWriteAt = now();
     return written;
@@ -213,6 +226,14 @@ export function createRunRecorder({
     const next = writeChain ? writeChain.then(writeOnce) : writeOnce();
     writeChain = next.then(() => undefined, () => undefined);
     return next;
+  };
+  const completion = (input) => {
+    const finishedMs = now();
+    return buildRunRecord({
+      ...input, runId, record,
+      finishedAt: new Date(finishedMs).toISOString(),
+      durationMs: finishedMs - startedMs,
+    });
   };
 
   return {
@@ -274,20 +295,39 @@ export function createRunRecorder({
       // A signal may have written `interrupted` while the review was finishing. The terminal record
       // is evidence about how the run ended and must not be overwritten by a late completion.
       if (isTerminalRun(record)) return file;
-      const finishedMs = now();
-      const final = buildRunRecord({
-        runId,
-        record,
-        result,
-        reportPath,
-        reportMs,
-        finishedAt: new Date(finishedMs).toISOString(),
-        durationMs: finishedMs - startedMs,
-      });
-      Object.assign(record, final);
+      Object.assign(record, completion({ result, reportPath, reportMs }));
       await persist();
-      await attempt(() => prune({ dir }), 'prune');
+      await pruneOldRuns();
       return file;
+    },
+    /**
+     * Finish slow audit I/O before the hook checks its binding. Until publication the observed run
+     * remains running; discarding the draft still allows the host to record a failed admission.
+     */
+    async prepareCompletion(input) {
+      await writeChain;
+      if (isTerminalRun(record)) return null;
+      const final = completion(input);
+      const pending = await attemptWrite(() => prepareWrite(final, { dir }));
+      await pruneOldRuns();
+      return {
+        discard: () => pending?.discard(),
+        publish() {
+          if (isTerminalRun(record)) {
+            void pending?.discard();
+            return;
+          }
+          Object.assign(record, final);
+          if (!pending) return;
+          try {
+            pending.publish();
+            file = pending.file;
+          } catch (error) {
+            noteWriteFailure(error);
+            void pending.discard();
+          }
+        },
+      };
     },
     /** A run that threw before a verdict: recorded as failed, so the log never hides a crash. */
     async fail(error) {

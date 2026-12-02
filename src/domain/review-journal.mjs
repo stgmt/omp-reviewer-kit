@@ -57,6 +57,7 @@ function digest(parts) {
  *   compatMaxLines?: number|null,
  *   maintainabilityConfig?: object|null,
  *   stageTimeoutMs?: number|null,
+ *   contextFingerprint?: string|null,
  * }} [input]
  * @returns {string}
  */
@@ -71,6 +72,7 @@ export function configFingerprint({
   compatMaxLines = null,
   maintainabilityConfig = null,
   stageTimeoutMs = null,
+  contextFingerprint = null,
 } = {}) {
   const normalized = {
     profile: typeof profile === 'string' ? profile : null,
@@ -87,6 +89,7 @@ export function configFingerprint({
     // The stage deadline decides whether a stage produces evidence at all, so a verdict refused
     // because a stage was stopped must not answer a review the owner re-runs under another deadline.
     stageTimeoutMs: typeof stageTimeoutMs === 'number' && Number.isFinite(stageTimeoutMs) && stageTimeoutMs >= 0 ? Math.floor(stageTimeoutMs) : null,
+    ...(contextFingerprint ? { contextFingerprint } : {}),
   };
   return digest([JSON.stringify(normalized)]);
 }

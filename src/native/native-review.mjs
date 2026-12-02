@@ -6,7 +6,7 @@ import path from 'node:path';
 import { stageCounts } from '../domain/review-run-summary.mjs';
 import { removeSnapshot, materializeStagedSnapshot } from './snapshot.mjs';
 import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolveStageTimeout, reviewerTranscript, reviewerYield } from './task-engine.mjs';
-import { hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from './stage-tasks.mjs';
+import { appendContextReport, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from './stage-tasks.mjs';
 import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
 import { readFallbackEvidence } from './fallback-evidence.mjs';
 import { BUDGET_REASONS, assessDiff, readDiffBudget } from '../domain/diff-budget.mjs';
@@ -34,7 +34,7 @@ import {
   verdictReusable,
 } from '../domain/review-journal.mjs';
 import { journalRootDir, pruneJournals, readJournal, readStageEntry, writeJournal, writeStageEntry } from '../infra/review-journal-store.mjs';
-import { readIndexTreeOid, stagedIgnoredPaths } from '../infra/git-index-identity.mjs';
+import { stagedIgnoredPaths } from '../infra/git-index-identity.mjs';
 import { readAgentsDigest, readKitVersion } from '../infra/kit-fingerprint.mjs';
 import { repoIdentity } from '../infra/repo-identity.mjs';
 import { resolveConfig as resolveMaintainabilityConfig, resolvePolicy as resolveMaintainabilityPolicy } from './maintainability/config.mjs';
@@ -50,6 +50,7 @@ const clock = () => Date.now();
  *   kitRoot: string,
  *   parentDir: string,
  *   env?: NodeJS.ProcessEnv,
+ *   preparedContext?: { id: string, contextDigest: string, scope: object, context: object }|null,
  *   onProgress?: (line: string) => void,
  *   onEvent?: (event: object) => void,
  *   stageRunner?: { run: (agent: string, name: string, task: string) => Promise<{ result: object|undefined, evidence: object }> } | null,
@@ -79,6 +80,7 @@ export async function runNativeReview({
   kitRoot,
   parentDir,
   env = process.env,
+  preparedContext = null,
   onProgress = () => {},
   onEvent = () => {},
   stageRunner = null,
@@ -95,7 +97,7 @@ export async function runNativeReview({
 }) {
   const startedMs = now();
   const snapshotStarted = now();
-  const snapshot = await materializeStagedSnapshot({ repo, parentDir, env });
+  const snapshot = await materializeStagedSnapshot({ repo, parentDir, env, scope: preparedContext?.scope });
   const snapshotMs = now() - snapshotStarted;
   if (!snapshot) {
     return {
@@ -133,7 +135,7 @@ export async function runNativeReview({
     const stageDeadlineMs = stageTimeoutMs ?? resolveStageTimeout(env);
     const identity = {
       repoIdentity: repoIdentity(repo),
-      treeOid: await readIndexTreeOid(repo),
+      treeOid: snapshot.treeOid,
       diffHash,
       kitVersion: await readKitVersion(kitRoot),
       agentsDigest: await readAgentsDigest(kitRoot),
@@ -148,6 +150,7 @@ export async function runNativeReview({
         compatMaxLines,
         maintainabilityConfig: analysisConfig ?? resolveMaintainabilityConfig(),
         stageTimeoutMs: stageDeadlineMs,
+        contextFingerprint: preparedContext ? `${preparedContext.id}:${preparedContext.contextDigest}` : null,
       }),
     };
     const key = reviewKey(identity);
@@ -295,7 +298,7 @@ export async function runNativeReview({
     const runner = stageRunner ?? (runTask ? wholeRunAdapter(runTask) : await createStageRunner({ cwd: dir, kitRoot, onProgress, onEvent, stageTimeoutMs: stageDeadlineMs, loadEngine }));
     const duplicates = reuse.skipped ? [] : (reuse.analysis?.candidates ?? []);
     const reuseCandidateIds = duplicates.map((_, index) => `reuse-${index + 1}`);
-    const steps = planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates });
+    const steps = planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates, authorContext: preparedContext?.context });
     const { stages, evidence: stageEvidenceById } = await runStagePipeline({ runner, steps, journal: stageJournal, onProgress });
     const hunters = laneResults(lanes, stageEvidenceById);
     const synthesis = await runner.run('reviewer-kit', 'Synthesis', synthesisTask({
@@ -390,6 +393,13 @@ export async function runNativeReview({
       });
       verdictMs += now() - secondStarted;
     }
+    const verifierStage = stageEvidenceById.get(VERIFIER_STAGE);
+    const text = await appendContextReport(
+      reviewerView?.text ?? '',
+      preparedContext,
+      verifierStage && stageCompleted(verifierStage) ? verifierStage.data?.intent_checks : null,
+      env,
+    );
     const finishedMs = now();
     const stageSummaries = stages.map(stage => ({
       agent: stage.agent,
@@ -436,7 +446,7 @@ export async function runNativeReview({
         budget: { paths: budget.paths, bytes: budget.bytes, maxPaths: budget.maxPaths, maxBytes: budget.maxBytes },
         ignoredStagedPaths,
         verdict,
-        text: reviewerView?.text ?? '',
+        text,
         provenance: reviewer ? provenanceOf(reviewer) : { role: null, model: null },
         fallback,
         reviewer: {
@@ -467,7 +477,7 @@ export async function runNativeReview({
       stages: stageSummaries,
       journal,
       ignoredStagedPaths,
-      text: reviewerView?.text ?? '',
+      text,
       verdict,
       maintainability,
       contract,
@@ -538,7 +548,7 @@ function wholeRunAdapter(runWhole) {
  * }} input
  * @returns {Array<object>}
  */
-function planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates = [] }) {
+function planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates = [], authorContext }) {
   const snapshotPaths = assignmentInput.context.snapshot.changedPaths;
   const steps = [
     { id: SCOUT_STAGE, agent: SCOUT_AGENT, name: 'ContextScout', task: scoutTask(assignmentInput) },
@@ -552,6 +562,7 @@ function planSteps({ assignmentInput, dir, profile, lanes, maintainability, anal
         input: assignmentInput,
         scout: evidence.get(SCOUT_STAGE)?.data ?? null,
         lane,
+        authorContext: lane === 'correctness' || lane === 'content-risk' ? authorContext : null,
         budget: hunterBudget({
           changedPaths: snapshotPaths.length,
           consumers: (evidence.get(SCOUT_STAGE)?.data?.relevant_consumers ?? []).length,
@@ -587,6 +598,7 @@ function planSteps({ assignmentInput, dir, profile, lanes, maintainability, anal
         .flatMap(result => (Array.isArray(result.data?.coverage_gaps) ? result.data.coverage_gaps : [])),
       duplicates,
       profile,
+      authorContext,
     }),
   });
   return steps;

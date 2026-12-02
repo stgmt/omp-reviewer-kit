@@ -6,6 +6,7 @@ import { copyFile, cp, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { attachContext } from './support/launcher-context-fixture.mjs';
 
 const REMOVE = { recursive: true, force: true, maxRetries: 20, retryDelay: 250 };
 const version = '91.83.17';
@@ -193,9 +194,11 @@ test('Given a fresh host install, When dependencies are provisioned concurrently
     BUN_INSTALL_CACHE_DIR: path.join(root, 'bun-cache-launcher-offline'),
     OMP_REVIEW_KIT_RUNS_DIR: path.join(root, 'runs'),
     OMP_REVIEW_KIT_REPORTS_DIR: path.join(root, 'reports'),
+    OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context'),
   };
   delete launcherEnv.NODE_PATH;
   delete launcherEnv.OMP_REVIEW_KIT_RUNTIME_ROOT;
+  attachContext(project, launcherEnv, { launcher: path.join(kit, 'scripts', 'run-review.mjs') });
   const reviewed = await run(process.execPath, [path.join(kit, 'scripts', 'run-review.mjs'), project], { cwd: project, env: launcherEnv });
   assert.notEqual(reviewed.status, 0);
   assert.match(reviewed.stderr, /preparing the pinned OMP runtime/);

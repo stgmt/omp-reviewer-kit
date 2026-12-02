@@ -1,20 +1,23 @@
 #!/usr/bin/env bun
 // Entry point of the native review. Run by the Node launcher (`scripts/run-review.mjs`) under Bun,
-// because OMP's library runs on Bun. Usage: bun native-host.mjs <repository>
+// because OMP's library runs on Bun. The launcher passes the staged-context identifiers.
 // Exit 0 only when the reviewer's single verdict marker is PASS; any other outcome exits 1.
 // The run record and the live stage lines are observations: neither can change that exit code.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { isMainModule } from '../infra/main-module.mjs';
 import { repoReportsDir } from '../infra/filesystem-report-store-adapter.mjs';
+import { prepareAtomicFile } from '../infra/atomic-json-file.mjs';
 import { formatDuration } from '../domain/review-run-summary.mjs';
 import { createRunRecorder, formatStageEvent } from './review-telemetry.mjs';
 import { formatDiffSize } from '../domain/diff-budget.mjs';
 import { runNativeReview } from './native-review.mjs';
+import { readPreparedCommitContext, sameCommitContextScope } from '../application/commit-context.mjs';
+import { captureStagedIdentity } from '../infra/git-index-identity.mjs';
 
 const KIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -22,7 +25,7 @@ const KIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
  * @param {string[]} argv
  * @returns {Promise<number>} exit code
  */
-export async function main(argv, { env = process.env, stderr = process.stderr, stdout = process.stdout, runReview = runNativeReview, recorder = null, interrupts = false } = {}) {
+export async function main(argv, { env = process.env, stderr = process.stderr, stdout = process.stdout, runReview = runNativeReview, recorder = null, interrupts = false, requirePreparedContext = false } = {}) {
   const repo = path.resolve(argv[0] ?? process.cwd());
   let lastProgress = '';
   const log = line => {
@@ -36,7 +39,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
   const run = recorder ?? createRunRecorder({ repo, env, kitVersion: await kitVersion() });
   const observe = async work => {
     try {
-      await work();
+      return await work();
     } catch {
       // Observation is fail-open by construction: a record that cannot be written, or a recorder
       // that throws, must never reach the verdict or the exit code.
@@ -55,13 +58,31 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
   // still leave a terminal record behind, and the remover runs when main returns.
   const releaseSignals = interrupts ? interruptOnSignals(run) : null;
   await observe(() => run.start());
+  const contextChanged = async error => {
+    await observe(() => run.fail(error));
+    log(`review: CONTEXT_CHANGED (${error instanceof Error ? error.message : String(error)}); repeat the commit for the current context`);
+    logRunRecord(log, run);
+    return 1;
+  };
+  let reportDraft;
+  let recordDraft;
   log(`review: run ${run.runId} started`);
   try {
+    const binding = { repo, id: argv[1], requestDigest: argv[2], contextDigest: argv[3], env };
+    let preparedContext = null;
+    if (requirePreparedContext || argv.length > 1) {
+      try {
+        preparedContext = readPreparedCommitContext(binding);
+      } catch (error) {
+        return await contextChanged(error);
+      }
+    }
     const result = await runReview({
       repo,
       kitRoot: KIT_ROOT,
       parentDir: tmpdir(),
       env,
+      ...(preparedContext ? { preparedContext } : {}),
       onProgress: log,
       onEvent: event => {
         if (!event || !event.agent) return;
@@ -75,6 +96,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       },
     });
     if (!result.staged) {
+      if (preparedContext) return await contextChanged(new Error('the prepared staged diff is no longer available'));
       log('review: SKIPPED (no staged changes)');
       await observe(() => run.complete({ result }));
       logRunRecord(log, run);
@@ -100,9 +122,29 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       log(`review: stage ${stage.agent} role=${stage.role ?? 'none'} model=${stage.model ?? 'none'} exit=${stage.exitCode} structured=${stage.structuredStatus ?? 'none'}`);
     }
     const reportStarted = Date.now();
-    const reportPath = await saveReport(repo, result, env);
+    reportDraft = await prepareReport(repo, result, env);
+    const reportPath = reportDraft.file;
     const reportMs = Date.now() - reportStarted;
-    await observe(() => run.complete({ result, reportPath, reportMs }));
+    if (verdict.pass && preparedContext) {
+      recordDraft = await observe(() => run.prepareCompletion({ result, reportPath, reportMs }));
+      // The final context read is the admission point. Slow report and record writes happen
+      // before it; publish the prepared artifacts and emit the decision without yielding.
+      try {
+        const identity = await captureStagedIdentity({ repo, env });
+        if (!sameCommitContextScope(preparedContext.scope, identity)) throw new Error('the staged tree or HEAD changed during review');
+        readPreparedCommitContext(binding);
+      } catch (error) {
+        return await contextChanged(error);
+      }
+      reportDraft.publish();
+      reportDraft = null;
+      recordDraft?.publish();
+      recordDraft = null;
+    } else {
+      await reportDraft.publishWithRetry();
+      reportDraft = null;
+      await observe(() => run.complete({ result, reportPath, reportMs }));
+    }
     stdout.write(result.text ? `${result.text}\n` : '');
     // The verdict line stays byte-identical for every consumer that parses it (`^review: PASS$`,
     // `^review: BLOCK`); a note is an observation of the run and gets its own line.
@@ -126,6 +168,8 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     return 1;
   } finally {
     releaseSignals?.();
+    if (reportDraft) await reportDraft.discard();
+    if (recordDraft) await recordDraft.discard();
   }
 }
 
@@ -170,11 +214,10 @@ async function kitVersion() {
  * @param {Awaited<ReturnType<typeof runNativeReview>>} result
  * @param {NodeJS.ProcessEnv} env
  */
-async function saveReport(repo, result, env) {
+function prepareReport(repo, result, env) {
   const dir = repoReportsDir(repo, { env });
-  await mkdir(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const file = path.join(dir, `${stamp}-${result.diffHash.slice(0, 12)}.md`);
+  const name = `${stamp}-${result.diffHash.slice(0, 12)}.md`;
   const lines = [
     `# reviewer-kit review: ${result.verdict.verdict}`,
     '',
@@ -208,8 +251,7 @@ async function saveReport(repo, result, env) {
     result.text,
     '',
   ];
-  await writeFile(file, lines.join('\n'), 'utf8');
-  return file;
+  return prepareAtomicFile(dir, name, lines.join('\n'));
 }
 
 /**
@@ -307,5 +349,5 @@ export function interruptOnSignals(run, options = {}) {
 }
 
 if (isMainModule(import.meta.url)) {
-  process.exitCode = await main(process.argv.slice(2), { interrupts: true });
+  process.exitCode = await main(process.argv.slice(2), { interrupts: true, requirePreparedContext: true });
 }

@@ -12,6 +12,16 @@ review step in the normal flow: the hook either lets the commit through (`review
 it (`review: BLOCK (<reasons>)`). Do not pre-run a review as a substitute for the commit — the commit
 is the trigger, and its output is the verdict.
 
+After staging, optionally prepare the task context with `node .omp/review-kit/run-review.mjs --context request`.
+In the reviewer-kit source repository, use `node scripts/run-review.mjs` instead of the vendored runner.
+Attach concise JSON using `--context submit <id> <file-or->`. Name the source of each known requirement
+or prohibition; when no agreement is accessible, set `intent.status` to `unknown` and explain why.
+Context is not approval. The hook still runs normal review.
+
+`review: CONTEXT_REQUIRED` means the review did not start. Run the printed `--context show <id>`
+command to recover the request; add `--diff` for the frozen diff (important for partial commits).
+Attach the response and repeat the same commit. Do not retry an unanswered request in a loop.
+
 The review is model work. Every stage has a wall-clock deadline (20 minutes by default,
 `OMP_REVIEW_KIT_STAGE_TIMEOUT_MS` overrides it) and there is no total cap, so one review can take
 several stage deadlines. A tool timeout shorter than the review kills the call and takes the hook's
@@ -28,6 +38,7 @@ output with it.
 
 Silence is not a verdict. Treat a killed, timed-out or output-less commit as "unknown", never as
 PASS and never as "the hook hung" without evidence.
+If an unanswered context request is possible, run `--context show` first; this stop has no review report.
 
 1. The review may still be running, or it may have finished before the kill. The durable record
    answers which: the newest file in `~/.omp/review-kit-runs/` carries `state` (`running`, `passed`,
