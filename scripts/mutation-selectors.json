@@ -5050,6 +5050,24 @@
       ],
       "mutantHash": "f4098ce7faf5e7f3fd44eb8d15ccc591953dafe63389cf84b76a17b043fad740",
       "testHash": "cee3bf7b03971c3ff01fcbcc063eda7151da8c029c4ca5766fd420c6f58e1e1b"
+    },
+    "commit-context-lexical-containment": {
+      "testFile": "tests/commit-context-store.test.mjs",
+      "tests": [
+        "a context directory inside a differently spelled repository alias is refused"
+      ],
+      "ancestors": [],
+      "mutantHash": "e370ec88aca2b2b141ef7f8963d220ec2a86fbe7804378ea15ee7821af53ff96",
+      "testHash": "e5db67c9adae26857d111d7562111a40f49f390972532340c2da63b891a0be6a"
+    },
+    "commit-context-canonical-resolution-dropped": {
+      "testFile": "tests/commit-context-store.test.mjs",
+      "tests": [
+        "a context directory inside a differently spelled repository alias is refused"
+      ],
+      "ancestors": [],
+      "mutantHash": "bd0e6c2eaf752605633800e927d3ccb25880456e879149e73533ec2100db6740",
+      "testHash": "e5db67c9adae26857d111d7562111a40f49f390972532340c2da63b891a0be6a"
     }
   }
 }

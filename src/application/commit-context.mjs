@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -113,9 +113,33 @@ function contextPayload(value) {
   return { contextDigest: sha256(json), context };
 }
 
+/**
+ * The real spelling of a path whose tail may not exist yet: the existing ancestor is resolved, the
+ * missing segments are appended. Windows 8.3 short names make a lexical comparison disagree with a
+ * real path even when both name the same directory, so the containment check must not compare them.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function canonicalPath(value) {
+  const resolved = path.resolve(value);
+  let current = resolved;
+  const missing = [];
+  for (;;) {
+    try {
+      return path.join(realpathSync.native(current), ...missing.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function storeDir(repo, env) {
   const root = path.resolve(env.OMP_REVIEW_KIT_CONTEXT_DIR || path.join(homedir(), '.omp', 'review-kit-context'));
-  const relative = path.relative(repo, repoIdentity(root));
+  const relative = path.relative(canonicalPath(repo), canonicalPath(root));
   if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)) {
     throw new Error('Commit context state must be stored outside the repository.');
   }

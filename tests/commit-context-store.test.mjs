@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -47,6 +47,16 @@ test('an empty review scope neither creates nor consults the context state', asy
   assert.deepEqual(await showCommitContexts({ repo, env }), []);
   await assert.rejects(stat(env.OMP_REVIEW_KIT_CONTEXT_DIR), { code: 'ENOENT' });
   await assert.rejects(requestCommitContext({ scope, env: { OMP_REVIEW_KIT_CONTEXT_DIR: path.join(repo, 'state') } }));
+});
+
+test('a context directory inside a differently spelled repository alias is refused', async t => {
+  const { scope, repo } = await fixture(t);
+  const alias = path.join(path.dirname(repo), 'worktree-alias');
+  await symlink(repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(
+    requestCommitContext({ scope, env: { OMP_REVIEW_KIT_CONTEXT_DIR: path.join(alias, 'state') } }),
+    /must be stored outside the repository/,
+  );
 });
 
 test('attaches by request ID and independently rechecks both digests before reuse', async t => {
