@@ -176,7 +176,7 @@ test('Given the reviewer fell back after a provider error and still produced a v
     assert.equal(code, 0);
     const reportPath = stderr.text().match(/^review: report (.+)$/m)[1];
     const body = await readFile(reportPath, 'utf8');
-    assert.match(body, /^- Reviewer provider error \(requested model only; fallback produced the verdict\): 403 /m);
+    assert.match(body, /^- Requested model error \(recovered; fallback produced the verdict\): 403 /m);
     assert.match(body, /^# reviewer-kit review: PASS$/m);
   });
 });

@@ -2841,7 +2841,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ac5d7f589327d34127a38e934dffc79978a22553dc170edb7a6bffb31c9992aa",
-      "testHash": "978a31852b1e81fc674e7027bd48ab53142e522dd6a49f01119ff06475da24ec"
+      "testHash": "95ae4c657476053b4d76fa3f8c43a338509c93235b6a9ad40e3bee3805cd9bd0"
     },
     "run-record-newest-pruned": {
       "testFile": "tests/mutation-certificate-store.test.mjs",
@@ -4589,7 +4589,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bdc9c5d7b6d3d41d6fe222bbc4e349f3e8ea0c0d4d93f53d46f05f50527b203c",
-      "testHash": "978a31852b1e81fc674e7027bd48ab53142e522dd6a49f01119ff06475da24ec"
+      "testHash": "95ae4c657476053b4d76fa3f8c43a338509c93235b6a9ad40e3bee3805cd9bd0"
     },
     "native-verdict-still-present-ignored": {
       "testFile": "tests/native-verdict.test.mjs",
@@ -5072,11 +5072,11 @@
     "provider-error-scope-always-fatal": {
       "testFile": "tests/native-host.test.mjs",
       "tests": [
-        "Given the reviewer fell back after a provider error and still produced a verdict, When the report is saved, Then the error is scoped to the requested model, not the review"
+        "Given the reviewer never left its requested model and the task ended on a provider error, When the host saves the report, Then it records the reason, the candidate count and the error"
       ],
       "ancestors": [],
-      "mutantHash": "25b68cd8e26cbeea1771b164177a2b7ff9c48b3b443970f50e55daf199123052",
-      "testHash": "978a31852b1e81fc674e7027bd48ab53142e522dd6a49f01119ff06475da24ec"
+      "mutantHash": "6c18ef846a06c659c9a7fc3bef5ff2a34e0c7ff190c7114995da646976c3426d",
+      "testHash": "95ae4c657476053b4d76fa3f8c43a338509c93235b6a9ad40e3bee3805cd9bd0"
     },
     "agent-tool-error-unknown-rule-removed": {
       "testFile": "tests/agent-contract.test.mjs",

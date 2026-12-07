@@ -305,8 +305,8 @@ function runLines(result) {
 
 /**
  * Fallback evidence for the report header: whether OMP moved the reviewer off its requested model,
- * how long the chain OMP installed was, and the provider error when the task ended without a
- * switch. Read from the reviewer transcript; no owner configuration is read.
+ * how long the chain OMP installed was, and the provider error that ended a turn. Read from the
+ * reviewer transcript; no owner configuration is read.
  *
  * @param {{ applied: boolean, requested: string|null, chainLength?: number|null, error?: string|null }|undefined} fallback
  * @param {{ verdictProduced?: boolean }} [context]
@@ -327,15 +327,15 @@ function fallbackLines(fallback, { verdictProduced = false } = {}) {
     lines.push(`- Reviewer fallback candidates: ${fallback.chainLength}`);
   }
   if (fallback?.error) {
-    // A provider error that OMP retried past is not the review's outcome. The scope says which
-    // request it belonged to and whether a verdict exists at all, so `provider error` can no
-    // longer be read as `the provider is down` or as the reason for a BLOCK.
-    const scope = !verdictProduced
-      ? 'review fatal; no verdict produced'
-      : applied
-        ? 'requested model only; fallback produced the verdict'
-        : 'requested model only; the review produced a verdict';
-    lines.push(`- Reviewer provider error (${scope}): ${fallback.error}`);
+    // An error OMP retried past is evidence about the requested model, not the review's outcome.
+    // The recovered case never uses the `Reviewer provider error` label, so one line cannot be
+    // quoted as proof that the review, or the whole provider family, failed.
+    if (!verdictProduced) {
+      lines.push(`- Reviewer provider error (review fatal; no verdict produced): ${fallback.error}`);
+    } else {
+      const how = applied ? 'fallback produced the verdict' : 'the review produced a verdict';
+      lines.push(`- Requested model error (recovered; ${how}): ${fallback.error}`);
+    }
   }
   return lines;
 }
