@@ -101,7 +101,7 @@ REVIEW_RESULT=BLOCK
 ```
 
 when at least one confirmed P1 or P2 finding exists, when at least one `severity: "blocking"` coverage
-gap with concrete impact exists and the scout reported `test_harness: present`, when a maintainability candidate carries a confirmed decision, a non-empty `stated_cost`, priority `P2` and `forwarding_only: false` under the `block` policy, or when any stage result is missing or invalid. A coverage gap never blocks on its own when it lacks concrete impact, when its file is `test`-class, when
+gap with concrete impact exists and the scout reported `test_harness: present`, when a maintainability candidate carries a confirmed decision, a non-empty `stated_cost`, priority `P2` and `forwarding_only: false` under the `block` policy, or when any planned stage result is missing or invalid. A `spec-docs` review with no hunter candidate does not plan the verifier; its null is expected and is not a missing stage. A coverage gap never blocks on its own when it lacks concrete impact, when its file is `test`-class, when
 its per-entry `test_harness` is `absent`, or when it is `severity: "advisory"`. A maintainability
 candidate never blocks on its own when any of its four machine fields disagrees.
 

@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.38.1] - 2026-12-07
+### Fixed
+- A `spec-docs` review with no hunter candidate no longer blocks because the verifier stage is intentionally not planned. Synthesis now receives an explicit `not planned ... not a missing stage result` note, and the reviewer contract blocks only when a **planned** stage result is missing or invalid. The verifier is still omitted for that profile, preserving the existing stage-order contract.
+
 ## [0.38.0] - 2026-12-02
 ### Added
 - Commit review context: when a staged change has no valid attachment, the pre-commit hook stops before Bun and any model with `review: CONTEXT_REQUIRED <id>` and the exact recovery command. `--context request|show|submit` prepares, recovers and attaches one bounded JSON summary of the task being completed: delivery scope, sourced requirements and prohibitions, the riskiest scenario and open questions. Partial and automatic commits recover the exact frozen diff after Git rolls back its temporary index.
