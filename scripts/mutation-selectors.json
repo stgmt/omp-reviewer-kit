@@ -4616,7 +4616,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8695789ea3eb9eeb2f60c6389a9b2d601e9caa012a825df547e4f309c198f60f",
-      "testHash": "e614395c977fb8e89f06c9dca65ed7b3a6738d4b0e193918b8cc90c02f83db55"
+      "testHash": "8a4935115ea9ec3bf74c72f5d1a9227ea56b93d3d3bcf117b197a582090a41d4"
     },
     "compat-imported-constant-unresolved": {
       "testFile": "tests/compat-extract.test.mjs",
