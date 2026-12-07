@@ -3,6 +3,7 @@
 // role, effort or fallback: those belong to OMP and the owner's configuration.
 
 import { formatDuration } from '../domain/review-run-summary.mjs';
+import { readEnvironmentClaims } from '../domain/claim-ledger.mjs';
 
 export const PASS_MARKER = 'REVIEW_RESULT=PASS';
 export const BLOCK_MARKER = 'REVIEW_RESULT=BLOCK';
@@ -10,6 +11,25 @@ export const SCOUT_AGENT = 'review-context-scout';
 export const HUNTER_AGENT = 'review-risk-hunter';
 export const VERIFIER_AGENT = 'review-finding-verifier';
 export const MAINTAINABILITY_AGENT = 'review-maintainability';
+
+/** The kinds of block, in the order a report names the dominant one. */
+export const BLOCK_KINDS = Object.freeze([
+  'infrastructure',
+  'stage-missing',
+  'stage-invalid',
+  'finding',
+  'coverage',
+  'maintainability',
+]);
+
+/**
+ * The first kind present wins. Infrastructure and missing stages outrank a finding because the
+ * evidence behind that finding is then incomplete; a confirmed finding outranks coverage and
+ * maintainability, which are narrower product risks.
+ */
+function dominantBlockKind(kinds) {
+  return BLOCK_KINDS.find(kind => kinds.includes(kind)) ?? null;
+}
 
 /**
  * Reads the single verdict marker of a reviewer's Markdown. The marker must be the only line
@@ -228,7 +248,7 @@ export function reportFindings(text) {
  *   maintainability?: { policy: 'off'|'advisory'|'block', status: string|null, coverage: string|null, planned: boolean }|null,
  *   recheck?: { verdict: 'confirmed'|'rejected'|'unsettled'|'failed', findings: number, confirmed?: number }|null,
  * }} input
- * @returns {{ pass: boolean, verdict: 'PASS'|'BLOCK', reasons: string[], notes: string[], recheckNeeded: boolean }}
+ * @returns {{ pass: boolean, verdict: 'PASS'|'BLOCK', reasons: string[], notes: string[], recheckNeeded: boolean, blockKind: string|null, markerVerdict: 'PASS'|'BLOCK'|null }}
  *
  * `recheck` is the host's report of a stage it ran over the report's own claims; the function never
  * invents one. A `rejected` recheck may pass the review only when every claim was decided, and the
@@ -237,12 +257,17 @@ export function reportFindings(text) {
 export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses = [], planned = [], maintainability = null, contract = null, maintainabilityCentralization = new Set(), reuseCandidateIds = [], recheck = null }) {
   const reasons = [];
   const notes = [];
+  const kinds = [];
+  const add = (kind, reason) => {
+    reasons.push(reason);
+    kinds.push(kind);
+  };
   if (!reviewer) {
-    reasons.push('reviewer task result missing');
+    add('infrastructure', 'reviewer task result missing');
   } else {
-    if (reviewer.aborted) reasons.push('reviewer task aborted');
-    if (reviewer.exitCode !== 0) reasons.push(`reviewer task exit ${reviewer.exitCode}`);
-    if (reviewer.yieldStatus !== 'success') reasons.push(`reviewer yield ${reviewer.yieldStatus ?? 'missing'}`);
+    if (reviewer.aborted) add('infrastructure', 'reviewer task aborted');
+    if (reviewer.exitCode !== 0) add('infrastructure', `reviewer task exit ${reviewer.exitCode}`);
+    if (reviewer.yieldStatus !== 'success') add('infrastructure', `reviewer yield ${reviewer.yieldStatus ?? 'missing'}`);
   }
 
   const marker = reviewer?.text == null
@@ -250,15 +275,15 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
     : readVerdictMarker(reviewer.text);
   if (reviewer && reviewer.text == null) {
     const payload = Array.isArray(reviewer.yieldPayload) && reviewer.yieldPayload.length > 0 ? ` (payload: ${reviewer.yieldPayload.join(', ')})` : '';
-    reasons.push(`reviewer yield carries no Markdown report${payload}`);
+    add('infrastructure', `reviewer yield carries no Markdown report${payload}`);
   }
-  if (marker.reason) reasons.push(marker.reason);
+  if (marker.reason) add('stage-invalid', marker.reason);
 
   // A re-verification is evidence about the report, never a substitute for a planned stage: it is
   // excluded from the mandatory-stage checks and still feeds the confirmed-evidence calculation.
   const completed = agent => stages.filter(stage => stage.recheck !== true && stage.agent === agent && stageCompleted(stage));
   const scouts = completed(SCOUT_AGENT);
-  if (scouts.length < 1) reasons.push(`no completed stage evidence for ${SCOUT_AGENT}`);
+  if (scouts.length < 1) add('stage-missing', `no completed stage evidence for ${SCOUT_AGENT}`);
 
   const hunters = completed(HUNTER_AGENT);
   // A lane is an identifier, not a sentence: case and surrounding spaces must not decide whether a
@@ -269,30 +294,30 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
   const missingLanes = lanes.filter(lane => !coveredLanes.has(normalizeLane(lane)));
   if (missingLanes.length > 0) {
     const observed = observedLanes.length > 0 ? ` (observed: ${observedLanes.join(', ')})` : ' (observed: none)';
-    reasons.push(`no completed ${HUNTER_AGENT} task for planned lane(s): ${missingLanes.join(', ')}${observed}`);
+    add('stage-missing', `no completed ${HUNTER_AGENT} task for planned lane(s): ${missingLanes.join(', ')}${observed}`);
   }
 
   const verifiers = completed(VERIFIER_AGENT);
   const verifierEvidence = stages.filter(stage => stage.agent === VERIFIER_AGENT && stageCompleted(stage));
-  if (profile === 'full' && verifiers.length < 1) reasons.push(`no completed stage evidence for ${VERIFIER_AGENT}`);
+  if (profile === 'full' && verifiers.length < 1) add('stage-missing', `no completed stage evidence for ${VERIFIER_AGENT}`);
 
   // A stage the host stopped at its deadline did not answer: the reason says so, because a stall
   // of the review is not a finding about the change and must never read as one.
   for (const stage of stages.filter(entry => entry?.timedOut === true)) {
-    reasons.push(`${stage.agent ?? 'review'} stage did not finish within ${formatDuration(Number(stage.timeoutMs) || 0)} and was stopped`);
+    add('infrastructure', `${stage.agent ?? 'review'} stage did not finish within ${formatDuration(Number(stage.timeoutMs) || 0)} and was stopped`);
   }
 
   if (Array.isArray(planned) && planned.length > 0) {
     const missing = planned.filter(name => completed(name).length === 0);
-    if (missing.length > 0) reasons.push(`no completed stage evidence for planned agent(s): ${missing.join(', ')}`);
+    if (missing.length > 0) add('stage-missing', `no completed stage evidence for planned agent(s): ${missing.join(', ')}`);
   }
 
   const maintainabilitySummary = maintainability && typeof maintainability === 'object' ? maintainability : null;
   const maintainabilityStages = completed(MAINTAINABILITY_AGENT);
   if (maintainabilitySummary && maintainabilitySummary.policy !== 'off') {
-    if (maintainabilitySummary.status === 'failed') reasons.push('maintainability analysis failed');
+    if (maintainabilitySummary.status === 'failed') add('maintainability', 'maintainability analysis failed');
     if (maintainabilitySummary.planned === true && maintainabilityStages.length === 0) {
-      reasons.push(`no completed stage evidence for ${MAINTAINABILITY_AGENT}`);
+      add('stage-missing', `no completed stage evidence for ${MAINTAINABILITY_AGENT}`);
     }
   }
 
@@ -306,18 +331,23 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
     maintainabilityCentralization,
   });
   const findings = reportFindings(reviewer?.text);
+  // An environment claim is not evidence. Without a probe with its output it is recorded as unknown
+  // and can never become a finding or a blocking reason; the header and the notes then say so.
+  for (const diagnostic of readEnvironmentClaims(reviewer?.text).diagnostics) {
+    notes.push(`${diagnostic} - recorded as unknown; it cannot block`);
+  }
   const recheckState = recheck && typeof recheck === 'object' ? recheck : null;
   // A PASS may not stand against the stages' own confirmed results.
   if (marker.verdict === 'PASS') {
-    if (evidence.confirmedFindings > 0) reasons.push(`verifier confirmed ${evidence.confirmedFindings} finding(s) but the reviewer passed`);
+    if (evidence.confirmedFindings > 0) add('finding', `verifier confirmed ${evidence.confirmedFindings} finding(s) but the reviewer passed`);
     if (evidence.blockingGaps > 0) {
-      reasons.push(`verifier confirmed ${evidence.blockingGaps} blocking coverage gap(s) with a test harness but the reviewer passed`);
+      add('coverage', `verifier confirmed ${evidence.blockingGaps} blocking coverage gap(s) with a test harness but the reviewer passed`);
     }
     if (evidence.blockingMaintainability > 0) {
-      reasons.push(`${MAINTAINABILITY_AGENT} confirmed ${evidence.blockingMaintainability} maintainability item(s) with a stated cost but the reviewer passed`);
+      add('maintainability', `${MAINTAINABILITY_AGENT} confirmed ${evidence.blockingMaintainability} maintainability item(s) with a stated cost but the reviewer passed`);
     }
     if (findings.structured > 0) {
-      reasons.push(`report lists ${findings.structured} finding(s) with a priority but the reviewer passed`);
+      add('finding', `report lists ${findings.structured} finding(s) with a priority but the reviewer passed`);
     }
   }
 
@@ -325,9 +355,9 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
   if (marker.verdict === 'BLOCK') {
     const stageConfirmed = evidence.confirmedFindings + evidence.blockingGaps + evidence.blockingMaintainability;
     if (stageConfirmed > 0) {
-      reasons.push('reviewer verdict BLOCK');
+      add('finding', 'reviewer verdict BLOCK');
       if (recheckState?.verdict === 'confirmed') {
-        reasons.push(`re-verification confirmed ${recheckState.confirmed ?? 0} finding(s) the report raised`);
+        add('finding', `re-verification confirmed ${recheckState.confirmed ?? 0} finding(s) the report raised`);
       }
     } else if (recheckState?.verdict === 'rejected') {
       // The narrator named findings no stage confirmed, and a verifier was asked to settle exactly
@@ -335,17 +365,17 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
       // contradiction was adjudicated, so the block is the report's, not the change's.
       notes.push(`re-verification rejected ${recheckState.findings ?? 0} finding(s) the report raised; the stages confirmed none`);
     } else if (recheckState?.verdict === 'failed') {
-      reasons.push('reviewer verdict BLOCK without stage confirmation');
-      reasons.push('re-verification did not settle the finding(s) the report raised');
+      add('stage-invalid', 'reviewer verdict BLOCK without stage confirmation');
+      add('stage-invalid', 're-verification did not settle the finding(s) the report raised');
     } else if (recheckState?.verdict === 'unsettled') {
-      reasons.push('reviewer verdict BLOCK without stage confirmation');
-      reasons.push('re-verification left the finding(s) the report raised unproven');
+      add('stage-invalid', 'reviewer verdict BLOCK without stage confirmation');
+      add('stage-invalid', 're-verification left the finding(s) the report raised unproven');
     } else {
       // Fail-closed is unchanged: the commit is still blocked. The reason says what actually
       // happened, so a block no stage supported cannot be read as a defect of the change.
-      reasons.push('reviewer verdict BLOCK without stage confirmation');
+      add('stage-invalid', 'reviewer verdict BLOCK without stage confirmation');
       if (findings.bullets > 0) {
-        reasons.push(`report lists ${findings.bullets} confirmed finding(s) that no stage confirmed`);
+        add('stage-invalid', `report lists ${findings.bullets} confirmed finding(s) that no stage confirmed`);
       }
     }
   }
@@ -354,10 +384,10 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
   // writer produces or throws. That answer needs no model and no interpretation.
   const contractSummary = contract && typeof contract === 'object' ? contract : null;
   if (contractSummary && contractSummary.policy !== 'off') {
-    if (contractSummary.status === 'failed') reasons.push(`contract analysis failed: ${contractSummary.note ?? 'no reason recorded'}`);
+    if (contractSummary.status === 'failed') add('infrastructure', `contract analysis failed: ${contractSummary.note ?? 'no reason recorded'}`);
     if (contractSummary.status === 'contract-violated' && contractSummary.policy === 'block') {
       for (const rejection of contractSummary.rejected ?? []) {
-        reasons.push(`contract violated: ${rejection.file} ${rejection.writer} produces a record ${rejection.reader} rejects (${rejection.error})`);
+        add('finding', `contract violated: ${rejection.file} ${rejection.writer} produces a record ${rejection.reader} rejects (${rejection.error})`);
       }
     }
   }
@@ -370,7 +400,8 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
     && reasons.length === reasonsAddedByBlock;
   const adjudicated = marker.verdict === 'BLOCK' && recheckState?.verdict === 'rejected';
   const pass = reasons.length === 0 && (marker.verdict === 'PASS' || adjudicated);
-  return { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, recheckNeeded };
+  const blockKind = pass ? null : dominantBlockKind(kinds);
+  return { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, recheckNeeded, blockKind, markerVerdict: marker.verdict };
 }
 
 function listLength(value) {

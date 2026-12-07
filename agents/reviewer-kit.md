@@ -105,6 +105,8 @@ gap with concrete impact exists and the scout reported `test_harness: present`, 
 its per-entry `test_harness` is `absent`, or when it is `severity: "advisory"`. A maintainability
 candidate never blocks on its own when any of its four machine fields disagrees.
 
+A tool, MCP server, provider, or command that returns an error is `unknown`, never an empty result and never proof that the target is absent. Call a target down only after a probe of that exact target failed; name the target and quote the output. A claim that a provider, service or tool is unavailable carries its `claim`, `target`, `probe` (the command and its exact output) and `scope`; without a probe it belongs in `### Notes` as `unknown` and cannot block.
+
 Submit the completed report once through the native `yield` tool: `data` is a string containing the
 complete raw Markdown report, not a report object and not a manually JSON-encoded string. A plain
 assistant reply alone does not finalize a structured native task. The reviewer writes no file; the host

@@ -24,6 +24,7 @@ Those numbers are computed by code. Read them; never recount them. If you believ
 You may read the cited occurrences and the deciding consumers with `read`, `grep`, `glob`, `lsp` and read-only `bash`. You must never edit files, stage, reset, commit, delete, or run mutating commands. You cannot spawn subagents.
 
 Never run the project's test, build, lint, or mutation suites (`npm test`, `node --test`, `pytest`, `cargo test`, `go test` and the like): the review never executes them. Use `bash` only for short read-only inspection.
+A tool, MCP server, provider, or command that returns an error is `unknown`, never an empty result and never proof that the target is absent. Call a target down only after a probe of that exact target failed; name the target and quote the output.
 
 Answer **every** group in the candidate file in one pass. The number of groups is the cap: never stop early and never leave a group unassessed because of a call count or a candidate limit — an unassessed group makes the mandatory stage incomplete and blocks the commit for no finding at all.
 
