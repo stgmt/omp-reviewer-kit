@@ -101,9 +101,11 @@ REVIEW_RESULT=BLOCK
 ```
 
 when at least one confirmed P1 or P2 finding exists, when at least one `severity: "blocking"` coverage
-gap with concrete impact exists and the scout reported `test_harness: present`, when a maintainability candidate carries a confirmed decision, a non-empty `stated_cost`, priority `P2` and `forwarding_only: false` under the `block` policy, or when any stage result is missing or invalid. A coverage gap never blocks on its own when it lacks concrete impact, when its file is `test`-class, when
+gap with concrete impact exists and the scout reported `test_harness: present`, when a maintainability candidate carries a confirmed decision, a non-empty `stated_cost`, priority `P2` and `forwarding_only: false` under the `block` policy, or when any planned stage result is missing or invalid. A `spec-docs` review with no hunter candidate does not plan the verifier; its null is expected and is not a missing stage. A coverage gap never blocks on its own when it lacks concrete impact, when its file is `test`-class, when
 its per-entry `test_harness` is `absent`, or when it is `severity: "advisory"`. A maintainability
 candidate never blocks on its own when any of its four machine fields disagrees.
+
+A tool, MCP server, provider, or command that returns an error is `unknown`, never an empty result and never proof that the target is absent. Call a target down only after a probe of that exact target failed; name the target and quote the output. A claim that a provider, service or tool is unavailable carries its `claim`, `target`, `probe` (the command and its exact output) and `scope`; without a probe it belongs in `### Notes` as `unknown` and cannot block.
 
 Submit the completed report once through the native `yield` tool: `data` is a string containing the
 complete raw Markdown report, not a report object and not a manually JSON-encoded string. A plain

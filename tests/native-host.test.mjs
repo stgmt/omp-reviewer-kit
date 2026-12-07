@@ -18,6 +18,7 @@ function sink() {
 }
 
 function reviewed({ pass, reasons = [], notes = [], text, fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
+  const marker = typeof text === 'string' && /^REVIEW_RESULT=(?:PASS|BLOCK)$/m.test(text) ? (pass ? 'PASS' : 'BLOCK') : null;
   return {
     staged: true,
     diffHash: DIFF_HASH,
@@ -28,7 +29,7 @@ function reviewed({ pass, reasons = [], notes = [], text, fallback = { applied: 
     fallback,
     stages: [{ agent: 'review-context-scout', exitCode: 0, aborted: false, structuredStatus: 'valid', role: 'task', model: 'resolved-model' }],
     text,
-    verdict: { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes },
+    verdict: { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, blockKind: pass ? null : 'finding', markerVerdict: marker },
   };
 }
 
@@ -154,8 +155,63 @@ test('Given the reviewer never left its requested model and the task ended on a 
     const body = await readFile(reportPath, 'utf8');
     assert.match(body, /^- Reviewer fallback: not applied \(requested anthropic\/claude-haiku-5-5:medium\)$/m);
     assert.match(body, /^- Reviewer fallback candidates: 6$/m);
-    assert.match(body, /^- Reviewer provider error: 403 permission_error: OAuth authentication is currently not allowed for this organization\.$/m);
+    assert.match(body, /^- Reviewer provider error \(review fatal; no verdict produced\): 403 permission_error: OAuth authentication is currently not allowed for this organization\.$/m);
     assert.match(stderr.text(), /^review: reviewer fallback=not-applied candidates=6$/m);
+  });
+});
+
+test('Given the reviewer fell back after a provider error and still produced a verdict, When the report is saved, Then the error is scoped to the requested model, not the review', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const code = await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({
+        pass: true,
+        text: '## Review\n\nREVIEW_RESULT=PASS',
+        fallback: { applied: true, requested: 'ripple-deepseek/deepseek-v4.1-flash:low', chainLength: 5, error: '403 The OpenCode Go subscription for this API key\'s workspace has ended.' },
+      }),
+    });
+    assert.equal(code, 0);
+    const reportPath = stderr.text().match(/^review: report (.+)$/m)[1];
+    const body = await readFile(reportPath, 'utf8');
+    assert.match(body, /^- Requested model error \(recovered; fallback produced the verdict\): 403 /m);
+    assert.match(body, /^# reviewer-kit review: PASS$/m);
+  });
+});
+
+test('Given a BLOCK, When the host saves the report, Then the header says which kind of block it is', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({ pass: false, reasons: ['reviewer verdict BLOCK'], text: '## Review\n\nREVIEW_RESULT=BLOCK' }),
+    });
+    const reportPath = stderr.text().match(/^review: report (.+)$/m)[1];
+    const body = await readFile(reportPath, 'utf8');
+    assert.match(body, /^- Block kind: finding$/m);
+  });
+});
+
+test('Given an unprobed environment claim in the report, When the host saves it, Then the claim is recorded as unknown', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({
+        pass: true,
+        text: '### Notes\n\nThe provider opencode-go is down; no probe was run.\n\nREVIEW_RESULT=PASS',
+      }),
+    });
+    const reportPath = stderr.text().match(/^review: report (.+)$/m)[1];
+    const body = await readFile(reportPath, 'utf8');
+    assert.match(body, /^## Environment claims$/m);
+    assert.match(body, /^- unknown - environment claim without probe: The provider opencode-go is down/m);
   });
 });
 

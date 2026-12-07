@@ -264,6 +264,9 @@ export function recheckTask({ snapshotDir, findings }) {
 export function synthesisTask({ input, scout, hunters, maintainability, verifier, profile, lanes }) {
   const verifierEvidence = verifier ? { ...verifier } : null;
   if (verifierEvidence) delete verifierEvidence.intent_checks;
+  const hasCandidate = (Array.isArray(hunters) ? hunters : [])
+    .some(hunter => (Array.isArray(hunter?.data?.candidates) ? hunter.data.candidates : []).length > 0);
+  const verifierPlanned = profile === 'full' || hasCandidate;
   return stagedInputs(
     input,
     [
@@ -286,9 +289,9 @@ export function synthesisTask({ input, scout, hunters, maintainability, verifier
       '```',
       '',
       'Verifier result:',
-      '```json',
-      JSON.stringify(verifierEvidence, null, 2),
-      '```',
+      ...(verifierPlanned || verifierEvidence
+        ? ['```json', JSON.stringify(verifierEvidence, null, 2), '```']
+        : ['null — the verifier stage was not planned for this spec-docs review because no hunter emitted a candidate. This is not a missing stage result; do not block for it.']),
       '',
       'A confirmed finding must come from the verifier result. Write the report exactly as your agent contract defines, and end it with the single verdict marker.',
     ].join('\n'),

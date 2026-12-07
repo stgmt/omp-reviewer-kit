@@ -104,6 +104,20 @@ test('Given every stage result, When the synthesis task is built, Then the facts
   assert.doesNotMatch(text, /\bmodel\b/i);
 });
 
+test('Given a spec-docs review with no hunter candidate, When the synthesis task is built, Then a null verifier is described as not planned, not missing', () => {
+  const text = synthesisTask({
+    input,
+    scout,
+    hunters: [{ lane: 'content-risk', data: { candidates: [], coverage_gaps: [] } }],
+    maintainability: null,
+    verifier: null,
+    profile: 'spec-docs',
+    lanes: ['content-risk'],
+  });
+  assert.match(text, /not planned for this spec-docs review/);
+  assert.match(text, /not a missing stage result/);
+});
+
 test('Given the claims a report made, When the recheck task is built, Then every claim is carried verbatim against the snapshot', () => {
   const text = recheckTask({ snapshotDir: '/tmp/staged-abc', findings: ['R1 (blocking): a conflict', 'R2: a second claim'] });
   assert.match(text, /Staged snapshot directory: \/tmp\/staged-abc/);

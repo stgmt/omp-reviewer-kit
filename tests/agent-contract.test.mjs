@@ -14,7 +14,18 @@ const SUBAGENTS = [
   'agents/review-context-scout.md',
   'agents/review-risk-hunter.md',
   'agents/review-finding-verifier.md',
+  'agents/review-maintainability.md',
 ];
+
+const AGENT_FILES = ['agents/reviewer-kit.md', ...SUBAGENTS];
+
+test('all review agents treat a tool, MCP server, provider or command error as unknown, not as zero', async () => {
+  for (const file of AGENT_FILES) {
+    const text = await readFile(file, 'utf8');
+    assert.match(text, /A tool, MCP server, provider, or command that returns an error is `unknown`/, file);
+    assert.match(text, /Call a target down only after a probe of that exact target failed; name the target and quote the output\./, file);
+  }
+});
 
 for (const file of SUBAGENTS) {
   test(`${file}: forbids running project test, build, lint or mutation suites`, async () => {

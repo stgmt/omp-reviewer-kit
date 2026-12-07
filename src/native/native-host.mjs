@@ -18,6 +18,7 @@ import { formatDiffSize } from '../domain/diff-budget.mjs';
 import { runNativeReview } from './native-review.mjs';
 import { readPreparedCommitContext, sameCommitContextScope } from '../application/commit-context.mjs';
 import { captureStagedIdentity } from '../infra/git-index-identity.mjs';
+import { readEnvironmentClaims } from '../domain/claim-ledger.mjs';
 
 const KIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -218,13 +219,15 @@ function prepareReport(repo, result, env) {
   const dir = repoReportsDir(repo, { env });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const name = `${stamp}-${result.diffHash.slice(0, 12)}.md`;
+  const claims = readEnvironmentClaims(result.text);
   const lines = [
     `# reviewer-kit review: ${result.verdict.verdict}`,
     '',
     `- Diff SHA-256: ${result.diffHash}`,
     `- Profile: ${result.profile}; lanes: ${result.lanes.join(', ')}`,
+    ...(result.verdict.blockKind ? [`- Block kind: ${result.verdict.blockKind}`] : []),
     `- Reviewer role/model (OMP resolved): ${result.provenance.role ?? 'none'} / ${result.provenance.model ?? 'none'}`,
-    ...fallbackLines(result.fallback),
+    ...fallbackLines(result.fallback, { verdictProduced: result.verdict.markerVerdict != null }),
     `- Staged paths: ${result.changedPaths.length}`,
     `- Journal: ${result.journal?.hit ? 'hit' : 'miss'} ${result.journal?.key ?? 'unavailable'}`,
     ...(Array.isArray(result.ignoredStagedPaths) && result.ignoredStagedPaths.length > 0
@@ -250,6 +253,15 @@ function prepareReport(repo, result, env) {
     '',
     result.text,
     '',
+    ...(claims.claims.length > 0 || claims.diagnostics.length > 0
+      ? [
+        '## Environment claims',
+        '',
+        ...claims.claims.map(claim => `- ${claim.claim} (target: ${claim.target}; scope: ${claim.scope}; probe: ${claim.probe})`),
+        ...claims.diagnostics.map(diagnostic => `- unknown - ${diagnostic}`),
+        '',
+      ]
+      : []),
   ];
   return prepareAtomicFile(dir, name, lines.join('\n'));
 }
@@ -293,13 +305,14 @@ function runLines(result) {
 
 /**
  * Fallback evidence for the report header: whether OMP moved the reviewer off its requested model,
- * how long the chain OMP installed was, and the provider error when the task ended without a
- * switch. Read from the reviewer transcript; no owner configuration is read.
+ * how long the chain OMP installed was, and the provider error that ended a turn. Read from the
+ * reviewer transcript; no owner configuration is read.
  *
  * @param {{ applied: boolean, requested: string|null, chainLength?: number|null, error?: string|null }|undefined} fallback
+ * @param {{ verdictProduced?: boolean }} [context]
  * @returns {string[]}
  */
-function fallbackLines(fallback) {
+function fallbackLines(fallback, { verdictProduced = false } = {}) {
   const applied = fallback?.applied === true;
   const requested = fallback?.requested;
   const state = fallback
@@ -313,7 +326,17 @@ function fallbackLines(fallback) {
   if (fallback && fallback.chainLength !== null && fallback.chainLength !== undefined) {
     lines.push(`- Reviewer fallback candidates: ${fallback.chainLength}`);
   }
-  if (fallback?.error) lines.push(`- Reviewer provider error: ${fallback.error}`);
+  if (fallback?.error) {
+    // An error OMP retried past is evidence about the requested model, not the review's outcome.
+    // The recovered case never uses the `Reviewer provider error` label, so one line cannot be
+    // quoted as proof that the review, or the whole provider family, failed.
+    if (!verdictProduced) {
+      lines.push(`- Reviewer provider error (review fatal; no verdict produced): ${fallback.error}`);
+    } else {
+      const how = applied ? 'fallback produced the verdict' : 'the review produced a verdict';
+      lines.push(`- Requested model error (recovered; ${how}): ${fallback.error}`);
+    }
+  }
   return lines;
 }
 
