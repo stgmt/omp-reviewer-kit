@@ -10,7 +10,7 @@ Feature: Mandatory evidence gate — use cases
     Success: review: EVIDENCE_REQUIRED is printed before any model and the commit is refused
     Step: request | the agent runs git commit
     Step: refuse | the hook prints EVIDENCE_REQUIRED and exits non-zero
-    @id:SCEN-uc-1 @AC1
+    @id:SCEN-uc-1 @AC-1.1
     Scenario: No manifest blocks the commit
       Given a repository whose base revision has no evidence/manifest.json
       When a code or documentation change is committed
@@ -18,7 +18,7 @@ Feature: Mandatory evidence gate — use cases
       And no model starts
       And the exit code is non-zero
 
-    @id:SCEN-uc-2 @AC2
+    @id:SCEN-uc-2 @AC-2.1
     Scenario: Documentation-only changes also block
       Given the same repository
       When only a documentation file is committed
@@ -33,7 +33,7 @@ Feature: Mandatory evidence gate — use cases
     Success: the evidence stage reports conflict and the review blocks with evidence contradicted: E1
     Step: request | the agent runs git commit
     Step: reconcile | the evidence stage compares the staged test with the records
-    @id:SCEN-uc-3 @AC3
+    @id:SCEN-uc-3 @AC-5.1
     Scenario: A conflicting test blocks with its evidence id
       Given a base revision with a valid evidence manifest
       When a conflicting test is committed
@@ -49,7 +49,7 @@ Feature: Mandatory evidence gate — use cases
     Success: the review proceeds without the evidence stage and records the waiver
     Step: request | the caller runs git commit
     Step: accept | the review records the waiver and continues
-    @id:SCEN-uc-4 @AC4
+    @id:SCEN-uc-4 @AC-6.1
     Scenario: The waiver is recorded
       Given a base revision with an owner-approved waiver
       When a change is committed
@@ -65,7 +65,7 @@ Feature: Mandatory evidence gate — use cases
     Success: the review blocks with the staged-evidence reason
     Step: request | the agent runs git commit
     Step: reject | the host adds the staged-evidence block
-    @id:SCEN-uc-5 @AC5
+    @id:SCEN-uc-5 @AC-4.1
     Scenario: A staged manifest cannot enable the review
       Given a staged evidence/manifest.json
       When the commit is attempted
@@ -80,7 +80,7 @@ Feature: Mandatory evidence gate — use cases
     Success: review: EVIDENCE_REQUIRED names the uncovered path
     Step: request | the agent runs git commit
     Step: check | the gate compares the changed paths with the scope
-    @id:SCEN-uc-6 @AC6
+    @id:SCEN-uc-6 @AC-7.1
     Scenario: An uncovered path is refused
       Given a valid manifest whose scope does not cover the changed path
       When the commit is attempted
@@ -97,7 +97,7 @@ Feature: Mandatory evidence gate — use cases
     Step: measure | the agent fills measured records
     Step: commit | the agent commits only the evidence into a base commit
     Step: retry | the agent repeats the original commit
-    @id:SCEN-uc-7 @AC7
+    @id:SCEN-uc-7 @AC-8.1
     Scenario: Bootstrap and retry
       Given a repository without evidence
       When the agent runs --evidence init, fills measured records, commits only the evidence into a base commit and repeats the original commit
@@ -113,7 +113,7 @@ Feature: Mandatory evidence gate — use cases
     Success: the review blocks as not_proven with the exact reason
     Step: request | the agent runs git commit
     Step: reject | the gate reports not_proven
-    @id:SCEN-uc-8 @AC8
+    @id:SCEN-uc-8 @AC-5.2
     Scenario: Broken evidence is not trusted
       Given a malformed manifest or a hash mismatch
       When the commit is attempted
@@ -128,7 +128,7 @@ Feature: Mandatory evidence gate — use cases
     Success: every repository has a valid manifest or an owner waiver
     Step: audit | the owner lists the registered repositories
     Step: migrate | each repository receives a manifest or a waiver
-    @id:SCEN-uc-9 @AC10
+    @id:SCEN-uc-9 @AC-10.1
     Scenario: No silent opt-in remains
       Given the 12 registered repositories
       When the mandatory release is delivered
@@ -143,7 +143,7 @@ Feature: Mandatory evidence gate — use cases
     Success: the journal key differs and the evidence stage appears in the stage table and token accounting
     Step: request | the review runs over the two evidence sets
     Step: compare | the journal keys and the stage table are compared
-    @id:SCEN-uc-10 @AC9
+    @id:SCEN-uc-10 @AC-9.1
     Scenario: The evidence stage is accounted
       Given two base evidence sets and one tree
       When the review runs
