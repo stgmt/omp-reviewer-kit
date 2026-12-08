@@ -10,7 +10,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import { runNativeReview } from '../src/native/native-review.mjs';
-import { completed } from './support/stage-fixtures.mjs';
+import { completed, seedEvidenceWaiver } from './support/stage-fixtures.mjs';
 
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
@@ -20,6 +20,7 @@ const stagedRepo = async (files) => {
   git(dir, ['config', 'user.email', 'test@example.com']);
   git(dir, ['config', 'user.name', 'test']);
   await writeFile(path.join(dir, 'README.md'), '# fixture\n');
+  await seedEvidenceWaiver(dir);
   git(dir, ['add', '-A']);
   git(dir, ['commit', '-q', '-m', 'base']);
   for (const [name, source] of Object.entries(files)) {

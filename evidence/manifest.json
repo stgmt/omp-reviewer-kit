@@ -1,0 +1,11 @@
+{
+  "schema": "review-evidence@1",
+  "scope": ["**"],
+  "source": "owner-waived",
+  "waiver": {
+    "owner": "stgmt",
+    "reason": "mandatory evidence gate bootstrap for the kit repository; measured records land with the releases they prove",
+    "scope": ["**"],
+    "expiry": "2027-03-31"
+  }
+}

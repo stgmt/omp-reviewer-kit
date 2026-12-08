@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runNativeReview } from '../src/native/native-review.mjs';
 import { readJournal } from '../src/infra/review-journal-store.mjs';
-import { completed, createStubEngine } from './support/stage-fixtures.mjs';
+import { completed, createStubEngine, seedEvidenceWaiver } from './support/stage-fixtures.mjs';
 
 function git(cwd, args) {
   return execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], { cwd, encoding: 'utf8' });
@@ -21,7 +21,8 @@ async function stagedRepo(featurePath = 'feature.mjs') {
   git(repo, ['config', 'user.name', 'native review test']);
   git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
   await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-  git(repo, ['add', 'base.mjs']);
+  await seedEvidenceWaiver(repo);
+  git(repo, ['add', '-A']);
   git(repo, ['commit', '-q', '-m', 'base']);
   await writeFile(path.join(repo, featurePath), 'export const feature = 2;\n');
   git(repo, ['add', featurePath]);
@@ -46,7 +47,8 @@ test('Given the native task returns no reviewer, When the review runs, Then it b
     assert.equal(result.staged, true);
     assert.equal(result.verdict.pass, false);
     assert.match(result.verdict.reasons.join(' '), /reviewer task result missing/);
-    assert.equal(result.text, '');
+    assert.match(result.text, /^### Evidence\n\n- Status: waived; source: owner-waived;/);
+    assert.doesNotMatch(result.text, /REVIEW_RESULT=PASS/);
     assert.deepEqual(result.provenance, { role: null, model: null });
     assert.deepEqual(await snapshotsLeft(parent), []);
   } finally {
@@ -68,7 +70,8 @@ test('Given the reviewer completed without a yield, When the review runs, Then i
     });
     assert.equal(result.verdict.pass, false);
     assert.match(result.verdict.reasons.join(' '), /reviewer yield missing/);
-    assert.equal(result.text, '');
+    assert.match(result.text, /^### Evidence\n\n- Status: waived; source: owner-waived;/);
+    assert.doesNotMatch(result.text, /REVIEW_RESULT=PASS/);
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(parent, { recursive: true, force: true });
@@ -137,7 +140,9 @@ test('Given the reviewer passes with every stage completed, When the review runs
       { agent: 'review-risk-hunter', lane: null, exitCode: 0, aborted: false, structuredStatus: 'valid', role: 'task', model: 'm', ...timing, counts: {} },
       { agent: 'review-finding-verifier', lane: null, exitCode: 0, aborted: false, structuredStatus: 'valid', role: 'task', model: 'm', ...timing, counts: { confirmed_coverage_gaps: 0, confirmed_findings: 0 } },
     ]);
-    assert.equal(result.text, PASS_REPORT);
+    assert.ok(result.text.startsWith('## Review'));
+    assert.match(result.text, /### Evidence/);
+    assert.match(result.text, /REVIEW_RESULT=PASS$/);
     assert.deepEqual(result.fileClasses, [{ path: 'feature.mjs', fileClass: 'executable' }]);
     assert.deepEqual(await snapshotsLeft(parent), []);
   } finally {
@@ -187,7 +192,8 @@ test('Given the yield carries more than the report field, When the review runs, 
     });
     assert.equal(result.verdict.pass, false);
     assert.match(result.verdict.reasons.join(' '), /reviewer yield carries no Markdown report/);
-    assert.equal(result.text, '');
+    assert.match(result.text, /^### Evidence\n\n- Status: waived; source: owner-waived;/);
+    assert.doesNotMatch(result.text, /REVIEW_RESULT=PASS/);
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(parent, { recursive: true, force: true });
@@ -228,7 +234,8 @@ test('Given nothing is staged, When the review runs, Then only the snapshot timi
     git(repo, ['config', 'user.email', 'test@example.invalid']);
     git(repo, ['config', 'user.name', 'native review test']);
     await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-    git(repo, ['add', 'base.mjs']);
+    await seedEvidenceWaiver(repo);
+    git(repo, ['add', '-A']);
     git(repo, ['commit', '-q', '-m', 'base']);
     const result = await runNativeReview({ repo, kitRoot: repo, parentDir: parent, env: {}, now: () => 7 });
     assert.equal(result.staged, false);
@@ -246,7 +253,8 @@ async function stagedRepoWith(files) {
   git(repo, ['config', 'user.name', 'native review test']);
   git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
   await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-  git(repo, ['add', 'base.mjs']);
+  await seedEvidenceWaiver(repo);
+  git(repo, ['add', '-A']);
   git(repo, ['commit', '-q', '-m', 'base']);
   for (const file of files) {
     await writeFile(path.join(repo, file), `export const value = '${file}';\n`);
@@ -352,7 +360,9 @@ test('Given a synthesis BLOCK whose finding no stage confirmed and a re-verifica
     assert.equal(result.verdict.verdict, 'PASS');
     assert.deepEqual(result.verdict.reasons, []);
     assert.deepEqual(result.verdict.notes, ['re-verification rejected 1 finding(s) the report raised; the stages confirmed none']);
-    assert.equal(result.text, blockReport, 'the report text is preserved verbatim');
+    assert.ok(result.text.startsWith(blockReport.replace(/REVIEW_RESULT=BLOCK$/, '').trimEnd()), 'the report body is preserved before the host-owned section');
+    assert.match(result.text, /### Evidence/);
+    assert.match(result.text, /REVIEW_RESULT=BLOCK$/);
     const verifierRows = result.stages.filter(stage => stage.agent === 'review-finding-verifier');
     assert.equal(verifierRows.length, 2);
     assert.deepEqual(await snapshotsLeft(parent), []);
@@ -612,7 +622,8 @@ test('Given a changed function that repeats an existing one, When the review run
     git(repo, ['config', 'user.name', 'native review test']);
     git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
     await writeFile(path.join(repo, 'base.mjs'), body({ fn: 'collectVisible', out: 'out', item: 'item', seen: 'seen', unique: 'unique', entry: 'entry' }));
-    git(repo, ['add', 'base.mjs']);
+    await seedEvidenceWaiver(repo);
+    git(repo, ['add', '-A']);
     git(repo, ['commit', '-q', '-m', 'base']);
     await writeFile(path.join(repo, 'feature.mjs'), body({ fn: 'gatherShown', out: 'result', item: 'row', seen: 'met', unique: 'kept', entry: 'candidate' }));
     git(repo, ['add', 'feature.mjs']);
@@ -696,7 +707,8 @@ test('Given journaling off and a verifier that confirms a reuse lead, When the r
     git(repo, ['config', 'user.name', 'native review test']);
     git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
     await writeFile(path.join(repo, 'base.mjs'), body({ fn: 'collectVisible', out: 'out', item: 'item', seen: 'seen', unique: 'unique', entry: 'entry' }));
-    git(repo, ['add', 'base.mjs']);
+    await seedEvidenceWaiver(repo);
+    git(repo, ['add', '-A']);
     git(repo, ['commit', '-q', '-m', 'base']);
     await writeFile(path.join(repo, 'feature.mjs'), body({ fn: 'gatherShown', out: 'result', item: 'row', seen: 'met', unique: 'kept', entry: 'candidate' }));
     git(repo, ['add', 'feature.mjs']);

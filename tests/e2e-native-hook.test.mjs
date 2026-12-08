@@ -12,6 +12,7 @@ import { test } from 'node:test';
 
 import { PluginInstallerService } from '../src/index.mjs';
 import { main as runNativeHost } from '../src/native/native-host.mjs';
+import { sha256 } from '../src/native/evidence/manifest.mjs';
 import { attachContext, contextCli, copyReviewLauncher } from './support/launcher-context-fixture.mjs';
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,7 +22,7 @@ function git(cwd, args, env = process.env) {
   return spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, env });
 }
 
-async function hookRepo(env = {}) {
+async function hookRepo(env = {}, { evidence = true } = {}) {
   const base = await mkdtemp(path.join(tmpdir(), 'omp-e2e-hook-'));
   const repo = path.join(base, 'repo');
   const reports = path.join(base, 'reports');
@@ -40,7 +41,16 @@ async function hookRepo(env = {}) {
   git(repo, ['config', 'user.name', 'E2E']);
   git(repo, ['config', 'user.email', 'e2e@test.local']);
   await writeFile(path.join(repo, 'README.md'), '# seed\n');
-  assert.equal(git(repo, ['add', 'README.md']).status, 0);
+  if (evidence) {
+    await mkdir(path.join(repo, 'evidence'), { recursive: true });
+    await writeFile(path.join(repo, 'evidence', 'manifest.json'), `${JSON.stringify({
+      schema: 'review-evidence@1',
+      scope: ['**'],
+      source: 'owner-waived',
+      waiver: { owner: 'e2e owner', reason: 'the fixture has no measured records', scope: ['**'], expiry: '2099-01-01' },
+    }, null, 2)}\n`);
+  }
+  assert.equal(git(repo, ['add', '-A']).status, 0);
   assert.equal(git(repo, ['commit', '-q', '--no-verify', '-m', 'seed']).status, 0);
   const setup = await new PluginInstallerService().setup(repo);
   assert.equal(setup.success, true, JSON.stringify(setup));
@@ -157,6 +167,78 @@ test('A source checkout prints a working recovery command even when its installe
     assert.equal(retry.status, 1, retry.stderr);
     assert.match(retry.stderr, /^review: BLOCK \(bun is required/m);
     assert.doesNotMatch(retry.stderr, /CONTEXT_REQUIRED/);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test('Given a base revision without a manifest or waiver, When a code change is committed, Then the hook refuses with EVIDENCE_REQUIRED before any model', async () => {
+  const fx = await hookRepo({ OMP_REVIEW_KIT_BUN: path.join(tmpdir(), 'omp-e2e-no-such-bun', 'bun') }, { evidence: false });
+  try {
+    const head = git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim();
+    await writeFile(path.join(fx.repo, 'feature.mjs'), 'export const value = 1;\n');
+    assert.equal(git(fx.repo, ['add', 'feature.mjs']).status, 0);
+    const commit = git(fx.repo, ['commit', '-q', '-m', 'add feature'], fx.envWith);
+    assert.notEqual(commit.status, 0);
+    const output = `${commit.stdout}${commit.stderr}`;
+    assert.match(output, /^review: EVIDENCE_REQUIRED /m);
+    assert.match(output, /Changed paths: feature\.mjs/);
+    assert.match(output, /review-evidence@1/);
+    assert.match(output, /sha256/);
+    assert.match(output, /--evidence init/);
+    assert.doesNotMatch(output, /bun is required|CONTEXT_REQUIRED/);
+    assert.equal(git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim(), head, 'a refused gate never creates a commit');
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test('Given a base revision without a manifest or waiver, When a documentation-only change is committed, Then the hook still refuses with EVIDENCE_REQUIRED', async () => {
+  const fx = await hookRepo({ OMP_REVIEW_KIT_BUN: path.join(tmpdir(), 'omp-e2e-no-such-bun', 'bun') }, { evidence: false });
+  try {
+    await writeFile(path.join(fx.repo, 'README.md'), '# changed documentation\n');
+    assert.equal(git(fx.repo, ['add', 'README.md']).status, 0);
+    const commit = git(fx.repo, ['commit', '-q', '-m', 'edit docs'], fx.envWith);
+    assert.notEqual(commit.status, 0);
+    assert.match(commit.stderr, /^review: EVIDENCE_REQUIRED /m);
+    assert.match(commit.stderr, /Changed paths: README\.md/);
+    assert.doesNotMatch(commit.stderr, /bun is required|CONTEXT_REQUIRED/);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test('Given no evidence, When the caller runs --evidence init and commits only the evidence, Then the bootstrap commit and the original commit pass the evidence gate', async () => {
+  const fx = await hookRepo({ OMP_REVIEW_KIT_BUN: path.join(tmpdir(), 'omp-e2e-no-such-bun', 'bun') }, { evidence: false });
+  try {
+    await writeFile(path.join(fx.repo, 'feature.mjs'), 'export const value = 1;\n');
+    assert.equal(git(fx.repo, ['add', 'feature.mjs']).status, 0);
+    const init = spawnSync(process.execPath, [path.join(kitRoot, 'scripts', 'run-review.mjs'), '--evidence', 'init'], {
+      cwd: fx.repo, encoding: 'utf8', env: fx.envWith, windowsHide: true,
+    });
+    assert.equal(init.status, 0, init.stderr);
+    const manifestPath = path.join(fx.repo, 'evidence', 'manifest.json');
+    const recordsPath = path.join(fx.repo, 'evidence', 'records.md');
+    const records = '# records\nrow 1: observed 0\n';
+    await writeFile(recordsPath, records);
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    manifest.provider = 'probe';
+    manifest.sha256 = sha256(records);
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    assert.deepEqual(manifest.scope, ['feature.mjs'], 'init scopes the template to the staged change');
+
+    assert.equal(git(fx.repo, ['add', 'evidence/manifest.json', 'evidence/records.md']).status, 0);
+    const evidenceCommit = git(fx.repo, ['commit', '-q', '-m', 'evidence', '--', 'evidence/manifest.json', 'evidence/records.md'], fx.envWith);
+    assert.notEqual(evidenceCommit.status, 0);
+    assert.match(evidenceCommit.stderr, /^review: CONTEXT_REQUIRED /m);
+    assert.doesNotMatch(evidenceCommit.stderr, /EVIDENCE_REQUIRED/);
+
+    const landed = git(fx.repo, ['commit', '-q', '--no-verify', '-m', 'evidence', '--', 'evidence/manifest.json', 'evidence/records.md'], fx.envWith);
+    assert.equal(landed.status, 0, landed.stderr);
+    const original = git(fx.repo, ['commit', '-q', '-m', 'add feature', '--', 'feature.mjs'], fx.envWith);
+    assert.notEqual(original.status, 0);
+    assert.match(original.stderr, /^review: CONTEXT_REQUIRED /m);
+    assert.doesNotMatch(original.stderr, /EVIDENCE_REQUIRED/);
   } finally {
     await fx.cleanup();
   }

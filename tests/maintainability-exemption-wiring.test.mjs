@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { runNativeReview } from '../src/native/native-review.mjs';
+import { seedEvidenceWaiver } from './support/stage-fixtures.mjs';
 
 const REMOVE = { recursive: true, force: true, maxRetries: 20, retryDelay: 250 };
 
@@ -31,7 +32,8 @@ async function stagedRepo({ other = OTHER } = {}) {
   git(repo, ['config', 'user.name', 'exemption test']);
   git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
   await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-  git(repo, ['add', 'base.mjs']);
+  await seedEvidenceWaiver(repo);
+  git(repo, ['add', '-A']);
   git(repo, ['commit', '-q', '-m', 'base']);
   await mkdir(path.join(repo, 'src', 'domain'), { recursive: true });
   await mkdir(path.join(repo, 'src', 'native'), { recursive: true });
