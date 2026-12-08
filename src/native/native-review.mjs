@@ -6,13 +6,15 @@ import path from 'node:path';
 import { stageCounts } from '../domain/review-run-summary.mjs';
 import { removeSnapshot, materializeStagedSnapshot } from './snapshot.mjs';
 import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolveStageTimeout, reviewerTranscript, reviewerYield } from './task-engine.mjs';
-import { appendContextReport, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from './stage-tasks.mjs';
+import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from './stage-tasks.mjs';
+import { loadBaseEvidence, materializeEvidence, validateEvidenceCitations } from './evidence/manifest.mjs';
 import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
 import { readFallbackEvidence } from './fallback-evidence.mjs';
 import { BUDGET_REASONS, assessDiff, readDiffBudget } from '../domain/diff-budget.mjs';
 import { classifyFilePath } from '../domain/file-class.mjs';
 import { centralizationGroupIds } from '../domain/maintainability-centralization.mjs';
 import { isTestPath } from '../domain/suspicion-map.mjs';
+import { reportArtifactError } from './analysis/artifact.mjs';
 import { runMaintainabilityAnalysis } from './maintainability/analyze.mjs';
 import { runReuseAnalysis } from './reuse/analyze.mjs';
 import { runCompatAnalysis } from './compat/analyze.mjs';
@@ -21,6 +23,7 @@ import { renderReuseLines } from './reuse/report.mjs';
 import { renderCompatLines } from './compat/report.mjs';
 import { HUNTER_AGENT, MAINTAINABILITY_AGENT, SCOUT_AGENT, VERIFIER_AGENT, evaluateReview, reportFindings, stageCompleted } from './verdict.mjs';
 import {
+  EVIDENCE_STAGE,
   HUNTER_STAGE,
   JOURNAL_SCHEMA,
   MAINTAINABILITY_STAGE,
@@ -30,6 +33,7 @@ import {
   configFingerprint,
   resolveJournalPolicy,
   reviewKey,
+  stageEntryValid,
   stageId,
   verdictReusable,
 } from '../domain/review-journal.mjs';
@@ -86,6 +90,7 @@ export async function runNativeReview({
   stageRunner = null,
   runTask = null,
   runContract = runContractAnalysis,
+  loadEvidence = loadBaseEvidence,
   now = clock,
   analysisConfig = undefined,
   reuseConfig = undefined,
@@ -133,12 +138,20 @@ export async function runNativeReview({
     // The same deadline decides the review's identity and the runner: a verdict refused because a
     // stage was stopped must not answer a review re-run under another deadline.
     const stageDeadlineMs = stageTimeoutMs ?? resolveStageTimeout(env);
+    // Evidence is part of the review identity: a verdict produced against one base-revision
+    // evidence set must never answer a review whose evidence changed. The records are re-read
+    // below from the same base revision; the hash here only decides the journal key.
+    const baseEvidence = await loadEvidence({ repo, changedPaths });
+    const evidenceIdentity = baseEvidence
+      ? `${baseEvidence.sha256 ?? baseEvidence.status ?? 'none'}:${JSON.stringify(baseEvidence.manifest ?? null)}`
+      : 'none';
     const identity = {
       repoIdentity: repoIdentity(repo),
       treeOid: snapshot.treeOid,
       diffHash,
       kitVersion: await readKitVersion(kitRoot),
       agentsDigest: await readAgentsDigest(kitRoot),
+      evidence: evidenceIdentity,
       configFingerprint: configFingerprint({
         profile,
         lanes,
@@ -187,7 +200,6 @@ export async function runNativeReview({
     });
     const reuseMs = now() - reuseStarted;
     const reuseLines = reuse.skipped ? [] : renderReuseLines(reuse.analysis, { maxLines: reuseMaxLines });
-    if (!reuse.skipped && reuse.artifactWritten === false) onProgress(`review: reuse artifact not written (${reuse.artifactError}); hints still supplied`);
     if (!reuse.skipped) onProgress(`review: reuse hints ${reuseLines.length > 0 ? `${reuse.analysis.candidates.length} candidate(s)` : 'none'} (${reuse.analysis.scan.units} unit(s), coverage ${reuse.analysis.coverage}, ${reuseMs} ms)`);
     // The census answers a question the diff alone hides: which versions this snapshot writes, reads
     // and merely accepts. It is evidence for the hunter and never a verdict of its own.
@@ -200,9 +212,12 @@ export async function runNativeReview({
     });
     const compatMs = now() - compatStarted;
     const compatLines = compat.skipped ? [] : renderCompatLines(compat.analysis, { maxLines: compatMaxLines });
-    if (!compat.skipped && compat.artifactError) onProgress(`review: version census artifact not written (${compat.artifactError}); lines still supplied`);
     if (!compat.skipped) onProgress(`review: version census ${compat.analysis.families.length} family(ies), ${compat.analysis.deadVersions.length} dead version(s) (${compat.analysis.scan.files} file(s), coverage ${compat.analysis.coverage}, ${compatMs} ms)`);
     if (!analysis.skipped) onProgress(`review: maintainability ${maintainability.status} (${maintainability.groups} group(s), coverage ${maintainability.coverage}, policy ${maintainability.policy})`);
+    for (const [label, result] of [['reuse', reuse], ['maintainability', analysis], ['version census', compat]]) {
+      const line = reportArtifactError(label, result);
+      if (line) onProgress(`review: ${line}`);
+    }
     // Deterministic and cheap: a producer/consumer pair is settled by calling it, not by asking a model.
     const contractStarted = now();
     const contractAnalysis = await runContract(dir, env, { changedPaths }).catch(error => ({
@@ -295,11 +310,54 @@ export async function runNativeReview({
     // path, a default search root or a bare `cd` stays inside the bytes under review. The live
     // working tree is never the tool surface: one scout command rooted there scanned a repository
     // whose ignored worktree folder held 46 GB, and the review stopped answering for 25 minutes.
-    const runner = stageRunner ?? (runTask ? wholeRunAdapter(runTask) : await createStageRunner({ cwd: dir, kitRoot, onProgress, onEvent, stageTimeoutMs: stageDeadlineMs, loadEngine }));
+    const perStageRunner = stageRunner ?? (runTask ? null : await createStageRunner({ cwd: dir, kitRoot, onProgress, onEvent, stageTimeoutMs: stageDeadlineMs, loadEngine }));
+    const runner = perStageRunner ?? wholeRunAdapter(runTask);
+    // 1A: the evidence was read from the base revision before the journal key; the stage runs
+    // before the planned stages so the assignment and the synthesis see its structured result.
+    let evidenceResult = null;
+    let evidenceManifest = null;
+    let evidenceStage = null;
+    const evidenceApplicable = baseEvidence !== null && perStageRunner !== null;
+    if (evidenceApplicable) {
+      evidenceManifest = baseEvidence.manifest ?? null;
+      if (baseEvidence.status === 'not_proven') {
+        evidenceResult = { status: 'not_proven', checks: [], reason: baseEvidence.reason };
+      } else {
+        const stored = stageJournal ? await stageJournal.read(EVIDENCE_STAGE) : null;
+        if (stored && stageEntryValid(stored, { key: journal.key, stageId: EVIDENCE_STAGE })) {
+          evidenceStage = stored.evidence;
+          onProgress('review: evidence stage reused (journal)');
+        } else {
+          const evidenceDir = await materializeEvidence(dir, baseEvidence);
+          onProgress(`review: evidence ${baseEvidence.manifest.provider ?? 'base'} ${baseEvidence.sha256.slice(0, 12)} ...`);
+          const outcome = await runner.run('review-evidence-reconciler', 'Evidence', evidenceTask({
+            snapshotDir: dir,
+            evidenceDir,
+            manifest: baseEvidence.manifest,
+            changedPaths,
+          }));
+          evidenceStage = outcome.evidence ?? null;
+          if (evidenceStage && stageJournal) await stageJournal.write(EVIDENCE_STAGE, evidenceStage);
+        }
+        const data = evidenceStage?.data;
+        evidenceResult = data && typeof data === 'object'
+          ? data
+          : {
+            status: 'not_proven',
+            checks: [],
+            reason: evidenceStage?.timedOut === true ? 'evidence stage stopped at its deadline' : 'no structured evidence result',
+          };
+        onProgress(`review: evidence ${evidenceResult.status} (${Array.isArray(evidenceResult.checks) ? evidenceResult.checks.length : 0} check(s))`);
+      }
+      assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
+    } else if (baseEvidence) {
+      onProgress('review: evidence stage skipped (whole-run seam cannot execute a single stage)');
+    }
     const duplicates = reuse.skipped ? [] : (reuse.analysis?.candidates ?? []);
     const reuseCandidateIds = duplicates.map((_, index) => `reuse-${index + 1}`);
     const steps = planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates, authorContext: preparedContext?.context });
     const { stages, evidence: stageEvidenceById } = await runStagePipeline({ runner, steps, journal: stageJournal, onProgress });
+    if (evidenceStage) stages.unshift({ ...evidenceStage, evidenceStage: true });
     const hunters = laneResults(lanes, stageEvidenceById);
     const synthesis = await runner.run('reviewer-kit', 'Synthesis', synthesisTask({
       input: assignmentInput,
@@ -307,6 +365,7 @@ export async function runNativeReview({
       hunters,
       maintainability: stageEvidenceById.get(MAINTAINABILITY_STAGE)?.data ?? null,
       verifier: stageEvidenceById.get(VERIFIER_STAGE)?.data ?? null,
+      evidence: evidenceResult,
       profile,
       lanes,
     }));
@@ -329,6 +388,16 @@ export async function runNativeReview({
       yieldPayload: yielded?.observed ?? null,
     };
     const maintainabilityCentralization = await centralizationGroups({ analysis: analysis.analysis ?? analysis, snapshotDir: dir });
+    const stagedEvidencePaths = changedPaths.filter(file => file === 'evidence/manifest.json' || file.startsWith('evidence/'));
+    const evidenceCitationReasons = baseEvidence?.records && evidenceResult
+      ? validateEvidenceCitations({
+        checks: evidenceResult.checks,
+        snapshotDir: dir,
+        changedPaths,
+        records: baseEvidence.records,
+        recordsName: baseEvidence.manifest?.records,
+      })
+      : [];
     const decide = (stagesSoFar, recheck) => evaluateReview({
       reviewer: reviewerView,
       stages: stagesSoFar,
@@ -343,6 +412,10 @@ export async function runNativeReview({
         coverage: maintainability.coverage,
         planned: maintainability.planned,
       },
+      evidenceReconciliation: evidenceResult,
+      evidenceRequired: evidenceApplicable,
+      stagedEvidencePaths,
+      evidenceCitationReasons,
       contract,
       recheck,
     });
@@ -394,12 +467,13 @@ export async function runNativeReview({
       verdictMs += now() - secondStarted;
     }
     const verifierStage = stageEvidenceById.get(VERIFIER_STAGE);
-    const text = await appendContextReport(
+    let text = await appendContextReport(
       reviewerView?.text ?? '',
       preparedContext,
       verifierStage && stageCompleted(verifierStage) ? verifierStage.data?.intent_checks : null,
       env,
     );
+    text = appendEvidenceReport(text, evidenceResult, evidenceManifest);
     const finishedMs = now();
     const stageSummaries = stages.map(stage => ({
       agent: stage.agent,

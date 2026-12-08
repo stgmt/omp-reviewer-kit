@@ -81,6 +81,11 @@ export const REQUIRED_FILES = [
   'src/native/compat/extract.mjs',
   'src/native/compat/analyze.mjs',
   'src/native/compat/report.mjs',
+  // Evidence reconciliation: base-revision measured records and one independent stage.
+  'src/native/evidence/manifest.mjs',
+  'agents/review-evidence-reconciler.md',
+  // Analyzer stages: one shared artifact contract for maintainability, reuse and version census.
+  'src/native/analysis/artifact.mjs',
   // The hook: installer, guard, shim and target registry.
   'src/domain/runner-version.mjs',
   'src/infra/vendored-kit-files.mjs',

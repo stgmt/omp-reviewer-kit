@@ -124,3 +124,9 @@ test('Given the journal policy environment, When it is resolved, Then only an ex
   assert.equal(resolveJournalPolicy({ OMP_REVIEW_KIT_JOURNAL: ' OFF ' }), 'off');
   assert.equal(resolveJournalPolicy({ OMP_REVIEW_KIT_JOURNAL: 'nonsense' }), 'read-write');
 });
+
+test('Given different base evidence, When the key is computed, Then it changes', () => {
+  const identity = { repoIdentity: 'r', treeOid: 't', diffHash: 'd', kitVersion: 'k', agentsDigest: 'a', configFingerprint: 'c' };
+  assert.notEqual(reviewKey({ ...identity, evidence: 'hashA:{}' }), reviewKey({ ...identity, evidence: 'hashB:{}' }));
+  assert.notEqual(reviewKey(identity), null);
+});

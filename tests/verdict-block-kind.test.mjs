@@ -74,5 +74,5 @@ test('Given a PASS, When evaluated, Then no block kind is claimed', () => {
   assert.equal(result.pass, true);
   assert.equal(result.blockKind, null);
   assert.equal(result.markerVerdict, 'PASS');
-  assert.deepEqual([...BLOCK_KINDS].sort(), ['coverage', 'finding', 'infrastructure', 'maintainability', 'stage-invalid', 'stage-missing']);
+  assert.deepEqual([...BLOCK_KINDS].sort(), ['coverage', 'evidence', 'finding', 'infrastructure', 'maintainability', 'stage-invalid', 'stage-missing']);
 });

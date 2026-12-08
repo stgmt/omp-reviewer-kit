@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.0] - 2026-12-07
+### Added
+- Base-revision evidence gate: the review reads `evidence/manifest.json` and its measured records from the base commit, materializes them into the staged snapshot, and runs an independent `review-evidence-reconciler` stage before the planned stages. The stage reports `status` and stable `E*` checks; a conflict, a not-proven result, an inconsistent status, or a missing check blocks the commit.
+- The evidence stage is journaled and appears in the run record's stage table and token accounting; a rerun reuses it. The review key includes the base evidence hash and manifest, so a stored verdict never answers changed evidence.
+- Staged evidence files are blocked: evidence is a base-revision trust anchor and must be committed in an owner-approved base commit. The host validates each evidence citation's staged test path, test line and record excerpt.
+### Fixed
+- A read error while loading base evidence is `not_proven` and blocks instead of silently disabling the gate; a repository without `HEAD` is treated as having no evidence, not as a read error.
+- A conflict reason names the `not_proven` ids as well as the conflicts; an `ok` status cannot hide a conflict check; an empty `ok` result blocks.
+- The evidence gate was proven against the tokenplan PR #291 cache-forecast case: the measured pair forecast 800 → provider actual 0 → next identical request cached 3584 is a conflict at `gateway/service/cache_history_test.go:178`. Ten of ten independent evidence-stage runs marked it; the real hook blocked with `evidence contradicted: E1`.
+
 ## [0.38.1] - 2026-12-07
 ### Fixed
 - A `spec-docs` review with no hunter candidate no longer blocks because the verifier stage is intentionally not planned. Synthesis now receives an explicit `not planned ... not a missing stage result` note, and the reviewer contract blocks only when a **planned** stage result is missing or invalid. The verifier is still omitted for that profile, preserving the existing stage-order contract.
