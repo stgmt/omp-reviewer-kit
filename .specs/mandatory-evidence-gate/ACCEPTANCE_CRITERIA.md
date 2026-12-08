@@ -7,7 +7,7 @@ Status: DRAFT
 Given a repository whose base revision has no `evidence/manifest.json` and no waiver, when a caller commits a code or documentation change, then the hook refuses with `review: EVIDENCE_REQUIRED` and exits non-zero without starting a model.
 
 ## AC-2.1 — Documentation is included
-Given the same repository, when the only staged change is a documentation or specification file, then the hook refuses with  (variant A).
+Given the same repository, when the only staged change is a documentation or specification file, then the hook refuses with `EVIDENCE_REQUIRED` (variant A).
 
 ## AC-3.1 — Pre-model refusal
 
