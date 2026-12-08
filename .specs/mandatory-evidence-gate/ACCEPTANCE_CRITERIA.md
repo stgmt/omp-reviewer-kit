@@ -76,11 +76,28 @@ Given the 12 registered repositories, when the mandatory release is delivered, t
       ],
       "rule": "UC-1",
       "outcome": "docs-only-blocks",
-      "approvedSourceSha256": "826549b51de55ccca38f8dc2c7c18bf8b3dd8e968948d13f0e71e3cbf3346391",
+      "approvedSourceSha256": "4150fc945e6fcf4a5f041d585c54a139db869009cfa76937bed20fc4363fd0af",
       "approvedExamples": [
         {
           "ref": "SCEN-uc-2",
           "sha256": "cb168228ee61db14e5c033854dc24ca0ae5cbb1533ff09fca2bb778070877e69"
+        }
+      ]
+    },
+    "pre-model-ux": {
+      "requirements": [
+        "FR-3"
+      ],
+      "criteria": [
+        "AC-3.1"
+      ],
+      "rule": "UC-1",
+      "outcome": "pre-model-ux",
+      "approvedSourceSha256": "b55f9651443a2664a81739eb96c78530fc2053e3decce00072c52cac9e021723",
+      "approvedExamples": [
+        {
+          "ref": "SCEN-uc-11",
+          "sha256": "e131e681301b0616a3870ffbea054d351aff4adfdda663a7b58363b9cd15f172"
         }
       ]
     },
@@ -222,23 +239,55 @@ Given the 12 registered repositories, when the mandatory release is delivered, t
     }
   },
   "scopes": {
-    "evidence-states": {
+    "evidence-mandatory": {
       "requirements": [
         "FR-1",
-        "FR-2",
-        "FR-4",
-        "FR-5",
-        "FR-6",
-        "FR-7"
+        "FR-2"
       ],
       "outcomes": [
         "no-manifest-blocks",
-        "docs-only-blocks",
+        "docs-only-blocks"
+      ]
+    },
+    "pre-model-ux": {
+      "requirements": [
+        "FR-3"
+      ],
+      "outcomes": [
+        "pre-model-ux"
+      ]
+    },
+    "evidence-trust": {
+      "requirements": [
+        "FR-4"
+      ],
+      "outcomes": [
+        "staged-evidence-rejected"
+      ]
+    },
+    "evidence-valid": {
+      "requirements": [
+        "FR-5"
+      ],
+      "outcomes": [
         "valid-manifest-conflict",
-        "owner-waiver",
-        "staged-evidence-rejected",
-        "scope-miss",
         "broken-evidence"
+      ]
+    },
+    "evidence-waiver": {
+      "requirements": [
+        "FR-6"
+      ],
+      "outcomes": [
+        "owner-waiver"
+      ]
+    },
+    "evidence-scope": {
+      "requirements": [
+        "FR-7"
+      ],
+      "outcomes": [
+        "scope-miss"
       ]
     },
     "ux-bootstrap": {
