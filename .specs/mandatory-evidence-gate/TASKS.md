@@ -15,3 +15,10 @@ Status: DRAFT
 - **Requirements:** FR-3
 - **Coverage scope:** pre-model-ux
 - **Done When:** Refuse before any model with EVIDENCE_REQUIRED; print the changed paths, required files, schema, sha256 rule and bootstrap commands; cover the no-manifest and docs-only refusals with real-hook tests.
+
+## TASK-3 — TASK-3 Owner waiver inside the manifest
+
+- **Status:** planned
+- **Requirements:** FR-6
+- **Coverage scope:** evidence-waiver
+- **Done When:** Add the waiver schema and parser (source owner-waived, owner, reason, scope, expiry); accept a base-committed waiver; reject a staged waiver; cover valid, expired and staged cases.
