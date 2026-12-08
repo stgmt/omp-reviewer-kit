@@ -353,6 +353,10 @@ test('Given a host that installs itself, When the plan is built, Then it reports
     const plan = planHostInstall({ host, version: '1.0.0', action: 'report', kitRoot: '/kit' });
     assert.equal(plan.steps.every(step => step.kind === 'report'), true, `${host} is not installed by the kit`);
     assert.ok(plan.steps.some(step => step.detail.includes('marketplace add')), `${host} names its marketplace command`);
+    if (host === 'claude') {
+      assert.equal(plan.steps.at(-1).detail, 'claude plugin install omp-reviewer-kit@omp-reviewer-kit --scope user', 'the install already enables; the plan must not end with a redundant enable');
+      assert.ok(!plan.steps.some(step => step.detail.includes('plugin enable')), 'an enable after install would exit already_in_goal_state');
+    }
   }
 });
 
