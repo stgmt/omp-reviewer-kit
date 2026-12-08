@@ -29,3 +29,10 @@ Status: DRAFT
 - **Requirements:** FR-7
 - **Coverage scope:** evidence-scope
 - **Done When:** Require the manifest scope to cover every changed path; name uncovered paths in the refusal; cover the scope-miss case.
+
+## TASK-5 — TASK-5 Verdict, report and journal
+
+- **Status:** planned
+- **Requirements:** FR-9
+- **Coverage scope:** verdict-journal
+- **Done When:** Carry the evidence or waiver into the verdict reasons and the report; extend the journal key; keep the evidence stage in the stage table and token accounting; cover the journal difference and report section.
