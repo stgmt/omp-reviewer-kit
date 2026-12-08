@@ -10,6 +10,10 @@ Feature: Mandatory evidence gate — use cases
     Success: review: EVIDENCE_REQUIRED is printed before any model and the commit is refused
     Step: request | the agent runs git commit
     Step: refuse | the hook prints EVIDENCE_REQUIRED and exits non-zero
+    Branch: no-manifest-blocks | refuse | the base revision has no manifest or waiver | review: EVIDENCE_REQUIRED is printed and no model starts | end
+    Branch: docs-only-blocks | refuse | only a documentation file is staged | review: EVIDENCE_REQUIRED is printed | end
+    ScenarioRef: no-manifest-blocks | SCEN-uc-1
+    ScenarioRef: docs-only-blocks | SCEN-uc-2
     @id:SCEN-uc-1 @AC-1.1
     Scenario: No manifest blocks the commit
       Given a repository whose base revision has no evidence/manifest.json
@@ -33,6 +37,8 @@ Feature: Mandatory evidence gate — use cases
     Success: the evidence stage reports conflict and the review blocks with evidence contradicted: E1
     Step: request | the agent runs git commit
     Step: reconcile | the evidence stage compares the staged test with the records
+    Branch: valid-manifest-conflict | reconcile | the staged test contradicts the measured records | the review blocks with evidence contradicted: E1 | end
+    ScenarioRef: valid-manifest-conflict | SCEN-uc-3
     @id:SCEN-uc-3 @AC-5.1
     Scenario: A conflicting test blocks with its evidence id
       Given a base revision with a valid evidence manifest
@@ -49,6 +55,8 @@ Feature: Mandatory evidence gate — use cases
     Success: the review proceeds without the evidence stage and records the waiver
     Step: request | the caller runs git commit
     Step: accept | the review records the waiver and continues
+    Branch: owner-waiver | accept | the base revision has an owner-approved waiver | the review proceeds and records the waiver | end
+    ScenarioRef: owner-waiver | SCEN-uc-4
     @id:SCEN-uc-4 @AC-6.1
     Scenario: The waiver is recorded
       Given a base revision with an owner-approved waiver
@@ -65,6 +73,8 @@ Feature: Mandatory evidence gate — use cases
     Success: the review blocks with the staged-evidence reason
     Step: request | the agent runs git commit
     Step: reject | the host adds the staged-evidence block
+    Branch: staged-evidence-rejected | reject | evidence is staged with the change | the review blocks with the staged-evidence reason | end
+    ScenarioRef: staged-evidence-rejected | SCEN-uc-5
     @id:SCEN-uc-5 @AC-4.1
     Scenario: A staged manifest cannot enable the review
       Given a staged evidence/manifest.json
@@ -80,6 +90,8 @@ Feature: Mandatory evidence gate — use cases
     Success: review: EVIDENCE_REQUIRED names the uncovered path
     Step: request | the agent runs git commit
     Step: check | the gate compares the changed paths with the scope
+    Branch: scope-miss | check | a changed path is outside the manifest scope | review: EVIDENCE_REQUIRED names the uncovered path | end
+    ScenarioRef: scope-miss | SCEN-uc-6
     @id:SCEN-uc-6 @AC-7.1
     Scenario: An uncovered path is refused
       Given a valid manifest whose scope does not cover the changed path
@@ -97,6 +109,8 @@ Feature: Mandatory evidence gate — use cases
     Step: measure | the agent fills measured records
     Step: commit | the agent commits only the evidence into a base commit
     Step: retry | the agent repeats the original commit
+    Branch: bootstrap | retry | the agent committed measured evidence into the base revision | the review proceeds and the journal key includes the evidence identity | end
+    ScenarioRef: bootstrap | SCEN-uc-7
     @id:SCEN-uc-7 @AC-8.1
     Scenario: Bootstrap and retry
       Given a repository without evidence
@@ -113,6 +127,8 @@ Feature: Mandatory evidence gate — use cases
     Success: the review blocks as not_proven with the exact reason
     Step: request | the agent runs git commit
     Step: reject | the gate reports not_proven
+    Branch: broken-evidence | reject | the manifest or records fail validation | the review blocks as not_proven | end
+    ScenarioRef: broken-evidence | SCEN-uc-8
     @id:SCEN-uc-8 @AC-5.2
     Scenario: Broken evidence is not trusted
       Given a malformed manifest or a hash mismatch
@@ -128,6 +144,8 @@ Feature: Mandatory evidence gate — use cases
     Success: every repository has a valid manifest or an owner waiver
     Step: audit | the owner lists the registered repositories
     Step: migrate | each repository receives a manifest or a waiver
+    Branch: consumer-migration | migrate | a registered repository lacks evidence | the repository has a manifest or an owner waiver | end
+    ScenarioRef: consumer-migration | SCEN-uc-9
     @id:SCEN-uc-9 @AC-10.1
     Scenario: No silent opt-in remains
       Given the 12 registered repositories
@@ -143,6 +161,8 @@ Feature: Mandatory evidence gate — use cases
     Success: the journal key differs and the evidence stage appears in the stage table and token accounting
     Step: request | the review runs over the two evidence sets
     Step: compare | the journal keys and the stage table are compared
+    Branch: journal-accounting | compare | two base evidence sets over one tree | the journal key differs and the evidence stage is accounted | end
+    ScenarioRef: journal-accounting | SCEN-uc-10
     @id:SCEN-uc-10 @AC-9.1
     Scenario: The evidence stage is accounted
       Given two base evidence sets and one tree
