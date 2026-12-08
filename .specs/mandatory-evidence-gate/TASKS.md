@@ -36,3 +36,10 @@ Status: DRAFT
 - **Requirements:** FR-9
 - **Coverage scope:** verdict-journal
 - **Done When:** Carry the evidence or waiver into the verdict reasons and the report; extend the journal key; keep the evidence stage in the stage table and token accounting; cover the journal difference and report section.
+
+## TASK-6 — TASK-6 Evidence init bootstrap
+
+- **Status:** planned
+- **Requirements:** FR-8
+- **Coverage scope:** ux-bootstrap
+- **Done When:** Implement --evidence init with the manifest/records template; document the base-commit bootstrap; cover the template and the re-commit flow.
