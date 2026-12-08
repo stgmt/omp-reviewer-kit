@@ -22,3 +22,10 @@ Status: DRAFT
 - **Requirements:** FR-6
 - **Coverage scope:** evidence-waiver
 - **Done When:** Add the waiver schema and parser (source owner-waived, owner, reason, scope, expiry); accept a base-committed waiver; reject a staged waiver; cover valid, expired and staged cases.
+
+## TASK-4 — TASK-4 Evidence scope coverage
+
+- **Status:** planned
+- **Requirements:** FR-7
+- **Coverage scope:** evidence-scope
+- **Done When:** Require the manifest scope to cover every changed path; name uncovered paths in the refusal; cover the scope-miss case.
