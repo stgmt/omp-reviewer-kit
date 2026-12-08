@@ -10,8 +10,7 @@ Given a repository whose base revision has no `evidence/manifest.json` and no wa
 Given the same repository, when the only staged change is a documentation or specification file, then the hook refuses with `EVIDENCE_REQUIRED` (variant A).
 
 ## AC-3.1 — Pre-model refusal
-
-Given a repository whose base revision has no  and no waiver, when a caller commits a code or documentation change, then the hook refuses before any model with , prints the changed paths, the required files, the schema, the sha256 rule and the bootstrap commands, and no model or provider request is started.
+Given a repository whose base revision has no `evidence/manifest.json` and no waiver, when a caller commits a code or documentation change, then the hook refuses before any model with `review: EVIDENCE_REQUIRED`, prints the changed paths, the required files, the schema, the sha256 rule and the bootstrap commands, and no model or provider request is started.
 
 ## AC-5.1 — Valid manifest runs the evidence stage
 
