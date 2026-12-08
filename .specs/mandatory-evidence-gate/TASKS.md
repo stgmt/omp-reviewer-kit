@@ -43,3 +43,10 @@ Status: DRAFT
 - **Requirements:** FR-8
 - **Coverage scope:** ux-bootstrap
 - **Done When:** Implement --evidence init with the manifest/records template; document the base-commit bootstrap; cover the template and the re-commit flow.
+
+## TASK-7 — TASK-7 Exact-pair and second-case regression
+
+- **Status:** planned
+- **Requirements:** FR-5
+- **Coverage scope:** evidence-valid
+- **Done When:** Keep the exact-pair 10/10 and the second live case; add the mandatory-gate cases to the evidence tests; run the full suite and mutation gate.
