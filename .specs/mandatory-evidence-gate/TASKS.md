@@ -50,3 +50,10 @@ Status: DRAFT
 - **Requirements:** FR-5
 - **Coverage scope:** evidence-valid
 - **Done When:** Keep the exact-pair 10/10 and the second live case; add the mandatory-gate cases to the evidence tests; run the full suite and mutation gate.
+
+## TASK-8 — TASK-8 Consumer migration and release 0.39.2
+
+- **Status:** planned
+- **Requirements:** FR-10
+- **Coverage scope:** migration-release
+- **Done When:** Migrate the 12 registered repositories to a valid manifest or an owner waiver; report blocked repositories; cut release 0.39.2 with the mandatory gate; install and heal.
