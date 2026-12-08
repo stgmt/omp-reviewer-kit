@@ -15,6 +15,7 @@ export const HUNTER_STAGE = 'review-risk-hunter';
 export const MAINTAINABILITY_STAGE = 'review-maintainability';
 export const VERIFIER_STAGE = 'review-finding-verifier';
 export const SYNTHESIS_STAGE = 'reviewer-kit';
+export const EVIDENCE_STAGE = 'review-evidence-reconciler';
 
 const VERDICTS = new Set(['PASS', 'BLOCK']);
 
@@ -106,6 +107,7 @@ export function configFingerprint({
  *   kitVersion?: string|null,
  *   agentsDigest?: string|null,
  *   configFingerprint?: string|null,
+ *   evidence?: string|null,
  * }} [input]
  * @returns {string|null} null when a part is missing: no key is better than a wrong one
  */
@@ -116,8 +118,9 @@ export function reviewKey({
   kitVersion = null,
   agentsDigest = null,
   configFingerprint: fingerprint = null,
+  evidence = 'none',
 } = {}) {
-  const parts = [repoIdentity, treeOid, diffHash, kitVersion, agentsDigest, fingerprint];
+  const parts = [repoIdentity, treeOid, diffHash, kitVersion, agentsDigest, fingerprint, evidence];
   if (parts.some(part => typeof part !== 'string' || part.length === 0)) return null;
   return digest(parts);
 }

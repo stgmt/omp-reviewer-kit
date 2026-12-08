@@ -1,8 +1,8 @@
 // One maintainability analysis over a staged snapshot: collect, extract, group, and write the
 // candidate file the subagent reads. Deterministic from the snapshot content alone.
 
-import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { writeAnalysisArtifact } from '../analysis/artifact.mjs';
 import { classifyFilePath } from '../../domain/file-class.mjs';
 import { analysisHeader } from '../../domain/analysis-header.mjs';
 import { SCHEMA, resolveConfig, resolvePolicy } from './config.mjs';
@@ -124,8 +124,9 @@ export async function analyzeTree({
  * @param {object} analysis
  */
 export async function writeAnalysis(analysisPath, analysis) {
-  await mkdir(path.dirname(analysisPath), { recursive: true });
-  await writeFile(analysisPath, `${JSON.stringify(analysis, null, 2)}\n`, 'utf8');
+  const artifact = await writeAnalysisArtifact({ analysisPath, analysis, ensureDirectory: true });
+  if (artifact.artifactError) throw new Error(artifact.artifactError);
+  return artifact.analysisPath;
 }
 
 /**
@@ -151,15 +152,16 @@ export async function writeAnalysis(analysisPath, analysis) {
  *   analysisPath: string|null,
  * }>}
  */
-export async function runMaintainabilityAnalysis({
-  context,
-  env = {},
-  config = resolveConfig(),
-  now = Date.now,
-  pythonBin = env?.OMP_REVIEW_KIT_PYTHON ?? 'python',
-  loadParser,
-  spawnSync,
-}) {
+export async function runMaintainabilityAnalysis(input) {
+  const {
+    context,
+    env = {},
+    config = resolveConfig(),
+    now = Date.now,
+    pythonBin = env?.OMP_REVIEW_KIT_PYTHON ?? 'python',
+    loadParser,
+    spawnSync,
+  } = input;
   const { dir: snapshotDir, changedPaths, diffHash } = context.snapshot;
   const policy = resolvePolicy(env);
   if (policy === 'off') return { policy, skipped: true, reason: 'policy-off', analysis: null, analysisPath: null };
@@ -169,12 +171,12 @@ export async function runMaintainabilityAnalysis({
   } catch (error) {
     const failure = failureAnalysis({ diffHash, config, policy, error });
     const analysisPath = path.join(snapshotDir, ANALYSIS_RELATIVE_PATH);
-    await writeAnalysis(analysisPath, failure).catch(() => {});
-    return { policy, skipped: false, reason: 'analysis-failed', analysis: failure, analysisPath };
+    const artifact = await writeAnalysisArtifact({ analysisPath, analysis: failure, ensureDirectory: true });
+    return { policy, skipped: false, reason: 'analysis-failed', analysis: failure, analysisPath: artifact.analysisPath, artifactWritten: artifact.artifactWritten, artifactError: artifact.artifactError };
   }
   if (result.skipped) return { policy, skipped: true, reason: result.reason, analysis: null, analysisPath: null };
-  await writeAnalysis(result.analysisPath, result.analysis);
-  return { policy, skipped: false, reason: null, analysis: result.analysis, analysisPath: result.analysisPath };
+  const artifact = await writeAnalysisArtifact({ analysisPath: result.analysisPath, analysis: result.analysis, ensureDirectory: true });
+  return { policy, skipped: false, reason: null, analysis: result.analysis, analysisPath: artifact.analysisPath, artifactWritten: artifact.artifactWritten, artifactError: artifact.artifactError };
 }
 
 function failureAnalysis({ diffHash, config, policy, error }) {

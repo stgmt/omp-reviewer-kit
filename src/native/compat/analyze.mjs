@@ -3,8 +3,9 @@
 // each version. A version that is read or listed but produced nowhere in the snapshot is the shape a
 // dead compatibility branch takes — the census names it, the hunter decides what it means.
 
-import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+
+import { writeAnalysisArtifact } from '../analysis/artifact.mjs';
 
 import { analysisHeader } from '../../domain/analysis-header.mjs';
 import { classifyFilePath } from '../../domain/file-class.mjs';
@@ -29,7 +30,8 @@ export const COMPAT_SCHEMA = SCHEMA;
  *   analysis: object|null, analysisPath: string|null, artifactError?: string|null,
  * }>}
  */
-export async function runCompatAnalysis({ context, env = {}, config = resolveCompatConfig(), now = Date.now, loadParser, pythonBin, spawnSync = null }) {
+export async function runCompatAnalysis(input) {
+  const { context, env = {}, config = resolveCompatConfig(), now = Date.now, loadParser, pythonBin, spawnSync = null } = input;
   const policy = resolveCompatPolicy(env);
   const { dir: snapshotDir, changedPaths, diffHash } = context.snapshot;
   if (policy === 'off') return { skipped: true, reason: 'policy-off', policy, analysis: null, analysisPath: null };
@@ -43,12 +45,12 @@ export async function runCompatAnalysis({ context, env = {}, config = resolveCom
     extracted = await extractCompat({ rootDir: snapshotDir, paths: executable, config, now, loadParser, pythonBin: interpreter, spawnSync });
   } catch (error) {
     const analysis = failureAnalysis({ diffHash, policy, error });
-    const artifactError = await writeCompat(analysisPath, analysis);
-    return { skipped: false, policy, reason: 'analysis-failed', analysis, analysisPath, artifactError };
+    const artifact = await writeAnalysisArtifact({ analysisPath, analysis, ensureDirectory: true });
+    return { skipped: false, policy, reason: 'analysis-failed', analysis, analysisPath: artifact.analysisPath, artifactWritten: artifact.artifactWritten, artifactError: artifact.artifactError };
   }
   const analysis = buildAnalysis({ diffHash, policy, config, changed: executable.length, extracted });
-  const artifactError = await writeCompat(analysisPath, analysis);
-  return { skipped: false, policy, reason: null, analysis, analysisPath, artifactError };
+  const artifact = await writeAnalysisArtifact({ analysisPath, analysis, ensureDirectory: true });
+  return { skipped: false, policy, reason: null, analysis, analysisPath: artifact.analysisPath, artifactWritten: artifact.artifactWritten, artifactError: artifact.artifactError };
 }
 
 /**
@@ -258,20 +260,5 @@ function failureAnalysis({ diffHash, policy, error }) {
   };
 }
 
-/**
- * The artifact is a convenience for the reviewer: a snapshot that cannot be written costs the
- * artifact, never the census, and the failure is reported instead of thrown.
- *
- * @param {string} analysisPath
- * @param {object} analysis
- * @returns {Promise<string|null>}
- */
-async function writeCompat(analysisPath, analysis) {
-  try {
-    await mkdir(path.dirname(analysisPath), { recursive: true });
-    await writeFile(analysisPath, `${JSON.stringify(analysis, null, 2)}\n`, 'utf8');
-    return null;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-}
+
+

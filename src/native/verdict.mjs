@@ -17,6 +17,7 @@ export const BLOCK_KINDS = Object.freeze([
   'infrastructure',
   'stage-missing',
   'stage-invalid',
+  'evidence',
   'finding',
   'coverage',
   'maintainability',
@@ -254,7 +255,37 @@ export function reportFindings(text) {
  * invents one. A `rejected` recheck may pass the review only when every claim was decided, and the
  * recheck stage itself is excluded from the mandatory-stage checks by its `recheck` marker.
  */
-export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses = [], planned = [], maintainability = null, contract = null, maintainabilityCentralization = new Set(), reuseCandidateIds = [], recheck = null }) {
+export function evidenceReasons(evidence, required = false) {
+  if (!evidence) return required ? ['evidence reconciliation did not run'] : [];
+  const checks = Array.isArray(evidence.checks) ? evidence.checks : [];
+  const idsFor = verdict => [...new Set(checks
+    .filter(check => check?.verdict === verdict)
+    .map(check => String(check?.id ?? '').trim())
+    .filter(Boolean))];
+  const conflicts = idsFor('conflict');
+  const notProven = idsFor('not_proven');
+  const status = evidence.status;
+  const unstable = checks.some(check => (check?.verdict === 'conflict' || check?.verdict === 'not_proven')
+    && String(check?.id ?? '').trim() === '');
+  if (unstable) return ['evidence check without a stable evidence id'];
+  if (status === 'ok' && checks.length === 0) return ['evidence reconciliation returned no checks'];
+  if (conflicts.length > 0) {
+    const reason = `evidence contradicted: ${conflicts.join(', ')}`;
+    return [notProven.length > 0 ? `${reason}; not proven: ${notProven.join(', ')}` : reason];
+  }
+  if (status === 'conflict') {
+    const reason = 'evidence conflict without a stable evidence id';
+    return [notProven.length > 0 ? `${reason}; not proven: ${notProven.join(', ')}` : reason];
+  }
+  if (notProven.length > 0) return [`evidence not proven: ${notProven.join(', ')}`];
+  if (status === 'not_proven' || (required && status !== 'ok')) {
+    return [`evidence reconciliation not proven: ${String(evidence.reason ?? 'no reason recorded')}`];
+  }
+  if (status !== 'ok') return [`evidence status ${String(status ?? 'missing')}`];
+  return [];
+}
+
+export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses = [], planned = [], maintainability = null, contract = null, evidenceReconciliation = null, evidenceRequired = false, stagedEvidencePaths = [], evidenceCitationReasons = [], maintainabilityCentralization = new Set(), reuseCandidateIds = [], recheck = null }) {
   const reasons = [];
   const notes = [];
   const kinds = [];
@@ -262,6 +293,8 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
     reasons.push(reason);
     kinds.push(kind);
   };
+  if (stagedEvidencePaths.length > 0) add('evidence', `evidence files are staged: ${stagedEvidencePaths.join(', ')}; evidence must be committed in an owner-approved base commit`);
+  for (const reason of evidenceCitationReasons) add('evidence', reason);
   if (!reviewer) {
     add('infrastructure', 'reviewer task result missing');
   } else {
@@ -391,6 +424,7 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
       }
     }
   }
+  for (const reason of evidenceReasons(evidenceReconciliation, evidenceRequired)) add('evidence', reason);
   const recheckNeeded = recheckState === null
     && marker.verdict === 'BLOCK'
     && evidence.confirmedFindings + evidence.blockingGaps + evidence.blockingMaintainability === 0

@@ -22,7 +22,7 @@ import { sanitizePromptToken } from '../domain/prompt-token.mjs';
  * }} input
  * @returns {string}
  */
-export function buildAssignment({ context, maintainability = null, reuse = null, contract = null, compat = null }) {
+export function buildAssignment({ context, maintainability = null, reuse = null, contract = null, compat = null, evidence = null }) {
   const { snapshot, repo: repoRoot, profile, lanes } = context;
   const { dir: snapshotDir, diffHash, changedPaths } = snapshot;
   const review = `${snapshotDir}/.review`;
@@ -42,11 +42,31 @@ export function buildAssignment({ context, maintainability = null, reuse = null,
     reuseLine(reuse),
     contractLine(contract),
     compatLine(compat),
+    evidenceLine(evidence),
     'No suspicion map, previous-round block, execution evidence block or hunter shards are supplied for this assignment.',
     '',
     'Changed paths:',
     ...changedPaths.map(file => `- ${sanitizePromptToken(file)}`),
   ].join('\n');
+}
+
+/**
+ * The independent evidence stage: measured external behavior from the base revision, with the
+ * stable conflict ids the verdict used. It is evidence for the hunter, never a finding by itself;
+ * a missing or unproven evidence set is stated as such, never silently omitted.
+ */
+function evidenceLine(evidence) {
+  if (!evidence) return 'Evidence reconciliation: not applicable (no matching evidence manifest in the base revision).';
+  const manifest = evidence.manifest ?? {};
+  const checks = Array.isArray(evidence.checks) ? evidence.checks : [];
+  const lines = [
+    `Evidence reconciliation (independent base-revision evidence, source ${manifest.source ?? 'unknown'}, sha256 ${String(manifest.sha256 ?? '').slice(0, 12)}, status ${evidence.status ?? 'unknown'}):`,
+  ];
+  if (evidence.reason) lines.push(`- Reason: ${sanitizePromptToken(evidence.reason)}`);
+  for (const check of checks) {
+    lines.push(`- ${sanitizePromptToken(check.id ?? 'E?')} [${sanitizePromptToken(check.verdict ?? 'unknown')}]: record ${sanitizePromptToken(check.record ?? '')}; test ${sanitizePromptToken(check.test_path ?? '')}:${Number.isSafeInteger(check.test_line) ? check.test_line : '?'}; expected ${sanitizePromptToken(check.expected ?? '')}; observed ${sanitizePromptToken(check.observed ?? '')}.`);
+  }
+  return lines.join('\n');
 }
 
 /**

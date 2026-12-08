@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { evaluateReview, evidenceReasons } from '../src/native/verdict.mjs';
+import { appendEvidenceReport, evidenceTask } from '../src/native/stage-tasks.mjs';
+
+const manifest = { source: 'human', sha256: 'a'.repeat(64) };
+const conflict = {
+  status: 'conflict',
+  checks: [{
+    id: 'E1', record: '328.5 -> 329.6', test_path: 'gateway/service/cache_history_test.go', test_line: 178,
+    expected: 'next forecast 0', observed: 'next request cached 1536', verdict: 'conflict', reason: 'zero is not eviction',
+  }],
+};
+
+test('a clean ok evidence result is accepted', () => {
+  assert.deepEqual(evidenceReasons({ status: 'ok', checks: [{ id: 'E1', verdict: 'ok' }] }, true), []);
+});
+
+test('a conflict blocks with its stable evidence id', () => {
+  assert.deepEqual(evidenceReasons(conflict, true), ['evidence contradicted: E1']);
+});
+
+test('a conflict without an id is still a block, but names the missing identity', () => {
+  assert.deepEqual(evidenceReasons({ status: 'conflict', checks: [] }, true), ['evidence conflict without a stable evidence id']);
+});
+
+test('an ok status cannot hide a conflict check', () => {
+  assert.deepEqual(evidenceReasons({ status: 'ok', checks: [conflict.checks[0]] }, true), ['evidence contradicted: E1']);
+});
+
+test('an id-less conflict check blocks even under ok', () => {
+  assert.deepEqual(evidenceReasons({ status: 'ok', checks: [{ id: '', verdict: 'conflict' }] }, true), ['evidence check without a stable evidence id']);
+});
+
+test('a conflict reason also names checks that could not be proven', () => {
+  assert.deepEqual(evidenceReasons({
+    status: 'conflict',
+    checks: [conflict.checks[0], { id: 'E9', verdict: 'not_proven' }],
+  }, true), ['evidence contradicted: E1; not proven: E9']);
+});
+
+test('staged evidence and invalid citations block the review', () => {
+  const reviewer = { exitCode: 0, aborted: false, yieldStatus: 'success', text: 'Report.\n\nREVIEW_RESULT=PASS' };
+  const result = evaluateReview({
+    reviewer,
+    stages: [],
+    profile: 'spec-docs',
+    lanes: [],
+    stagedEvidencePaths: ['evidence/records.json'],
+    evidenceCitationReasons: ['evidence E1 test line 999 is outside test.go (3 lines)'],
+  });
+  assert.ok(result.reasons.includes('evidence files are staged: evidence/records.json; evidence must be committed in an owner-approved base commit'));
+  assert.ok(result.reasons.includes('evidence E1 test line 999 is outside test.go (3 lines)'));
+});
+
+test('missing or unproven evidence blocks when the manifest requires it', () => {
+  assert.deepEqual(evidenceReasons(null, true), ['evidence reconciliation did not run']);
+  assert.deepEqual(evidenceReasons({ status: 'not_proven', reason: 'hash mismatch', checks: [] }, true), ['evidence reconciliation not proven: hash mismatch']);
+  assert.deepEqual(evidenceReasons({ status: 'ok', checks: [] }, true), ['evidence reconciliation returned no checks']);
+});
+
+test('the host-owned report section names the source, hash and check', () => {
+  const text = 'Report body.\n\nREVIEW_RESULT=PASS';
+  const out = appendEvidenceReport(text, conflict, manifest);
+  assert.match(out, /### Evidence/);
+  assert.match(out, /source: human; sha256: aaaaaaaaaaaa/);
+  assert.match(out, /E1 \[conflict\]: record 328\.5 -> 329\.6/);
+  assert.match(out, /test gateway\/service\/cache_history_test\.go:178/);
+  assert.match(out, /REVIEW_RESULT=PASS$/);
+});
+
+test('no evidence means the report is unchanged', () => {
+  const text = 'Report body.\n\nREVIEW_RESULT=BLOCK';
+  assert.equal(appendEvidenceReport(text, null, null), text);
+});
+
+test('the evidence task names the materialized manifest, records and conflict rule', () => {
+  const task = evidenceTask({
+    snapshotDir: '/tmp/snap',
+    evidenceDir: '/tmp/snap/.review/evidence',
+    manifest: { records: 'records.json', sha256: 'abc' },
+    changedPaths: ['gateway/service/cache_history_test.go'],
+  });
+  assert.match(task, /\/tmp\/snap\/\.review\/evidence\/manifest\.json/);
+  assert.match(task, /\/tmp\/snap\/\.review\/evidence\/records\.json/);
+  assert.match(task, /gateway\/service\/cache_history_test\.go/);
+  assert.match(task, /different observed behavior/);
+});

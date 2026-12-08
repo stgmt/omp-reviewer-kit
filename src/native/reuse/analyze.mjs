@@ -2,8 +2,8 @@
 // reads. Additive by construction — it produces hints and evidence, never a verdict, and a skipped
 // analysis states its reason instead of leaving the stage implicit.
 
-import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { writeAnalysisArtifact } from '../analysis/artifact.mjs';
 import { classifyFilePath } from '../../domain/file-class.mjs';
 import { resolveReuseConfig, resolveReusePolicy } from './config.mjs';
 import { findReuseCandidates } from './index.mjs';
@@ -26,16 +26,17 @@ import { createFileCache, scanUnits } from './scan.mjs';
  *   { skipped: false, policy: string, analysisPath: string|null, artifactWritten: boolean, artifactError: string|null, analysis: object }
  * >}
  */
-export async function runReuseAnalysis({
-  context,
-  env = process.env,
-  now = Date.now,
-  config = undefined,
-  loadParser,
-  spawnSync = null,
-  pythonBin = undefined,
-  cache = undefined,
-}) {
+export async function runReuseAnalysis(input) {
+  const {
+    context,
+    env = process.env,
+    now = Date.now,
+    config = undefined,
+    loadParser,
+    spawnSync = null,
+    pythonBin = undefined,
+    cache = undefined,
+  } = input;
   const { dir: snapshotDir, changedPaths, diffHash } = context.snapshot;
   // The interpreter is configuration, not a constant: a machine that reaches Python as `python3` or
   // through a virtual environment declares it once and both scans honour it.
@@ -81,21 +82,13 @@ export async function runReuseAnalysis({
   // the hints, never the review. The failure is reported, and the assignment still carries the
   // rendered lines, which are already in memory.
   const analysisPath = path.join(snapshotDir, REUSE_RELATIVE_PATH);
-  let artifactWritten = false;
-  let artifactError = null;
-  try {
-    await mkdir(path.dirname(analysisPath), { recursive: true });
-    await writeFile(analysisPath, `${JSON.stringify(analysis, null, 2)}\n`, 'utf8');
-    artifactWritten = true;
-  } catch (error) {
-    artifactError = error instanceof Error ? error.message : String(error);
-  }
+  const artifact = await writeAnalysisArtifact({ analysisPath, analysis, ensureDirectory: true });
   return {
     skipped: false,
     policy,
-    analysisPath: artifactWritten ? REUSE_RELATIVE_PATH : null,
-    artifactWritten,
-    artifactError,
+    analysisPath: artifact.artifactWritten ? REUSE_RELATIVE_PATH : null,
+    artifactWritten: artifact.artifactWritten,
+    artifactError: artifact.artifactError,
     analysis,
   };
 }

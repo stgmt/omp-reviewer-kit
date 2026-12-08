@@ -1,0 +1,207 @@
+// Given/When/Then over the evidence gate's wiring in the native review: the base-revision evidence
+// identity reaches the journal key, the evidence stage runs before the scout and is reused, and a
+// staged evidence file or a citation outside the snapshot blocks. Real Git; the native task is the
+// injected seam, so no model runs and no OMP library loads.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { runNativeReview } from '../src/native/native-review.mjs';
+import { sha256 } from '../src/native/evidence/manifest.mjs';
+import { completed } from './support/stage-fixtures.mjs';
+
+function git(cwd, args) {
+  return execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], { cwd, encoding: 'utf8' });
+}
+
+const KIT_ROOT = path.resolve(import.meta.dirname, '..');
+const PASS_REPORT = '## Review\n\nREVIEW_RESULT=PASS';
+
+function reviewerWithYield(data) {
+  return {
+    exitCode: 0,
+    aborted: false,
+    modelRole: 'task',
+    resolvedModel: 'm',
+    extractedToolData: { yield: [{ status: 'success', data }] },
+  };
+}
+
+async function stagedRepo() {
+  const repo = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-repo-'));
+  git(repo, ['init', '-q']);
+  git(repo, ['config', 'user.email', 'test@example.invalid']);
+  git(repo, ['config', 'user.name', 'native review evidence test']);
+  git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
+  await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
+  git(repo, ['add', 'base.mjs']);
+  git(repo, ['commit', '-q', '-m', 'base']);
+  await writeFile(path.join(repo, 'feature.mjs'), 'export const feature = 2;\n');
+  git(repo, ['add', 'feature.mjs']);
+  return repo;
+}
+
+async function stagedRepoWithEvidence(records) {
+  const repo = await stagedRepo();
+  const manifest = { schema: 'review-evidence@1', scope: ['feature.mjs'], records: 'records.json', sha256: sha256(records), source: 'human' };
+  await mkdir(path.join(repo, 'evidence'), { recursive: true });
+  await writeFile(path.join(repo, 'evidence', 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  await writeFile(path.join(repo, 'evidence', 'records.json'), records);
+  git(repo, ['add', 'evidence/manifest.json', 'evidence/records.json']);
+  git(repo, ['commit', '-q', '--no-verify', '-m', 'evidence', '--', 'evidence/manifest.json', 'evidence/records.json']);
+  return repo;
+}
+
+function stageRunnerWithEvidence(evidenceData, calls) {
+  return {
+    async run(agent, name) {
+      calls.push(name);
+      if (name === 'Evidence') return { evidence: completed('review-evidence-reconciler', evidenceData) };
+      if (name === 'ContextScout') return { evidence: completed('review-context-scout', { test_harness: 'present', changed_paths: ['feature.mjs'], relevant_consumers: [] }) };
+      if (name.startsWith('RiskHunter')) return { evidence: completed('review-risk-hunter', { lane: 'correctness', candidates: [], coverage_gaps: [] }) };
+      if (name === 'FindingVerifier') return { evidence: completed('review-finding-verifier', { lane: 'correctness', confirmed_findings: [], confirmed_coverage_gaps: [] }) };
+      if (name === 'Synthesis') return { result: reviewerWithYield(PASS_REPORT), evidence: completed('reviewer-kit', {}) };
+      return { evidence: completed(agent, {}) };
+    },
+  };
+}
+
+test('Given valid base evidence, When the evidence commit changes, Then the journal key changes and the evidence stage runs again', async () => {
+  const repo = await stagedRepoWithEvidence('records A\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  const calls = [];
+  try {
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence({ status: 'ok', checks: [] }, calls) });
+    const firstKey = first.journal.key;
+    const firstEvidenceCalls = calls.filter(name => name === 'Evidence').length;
+    assert.ok(firstEvidenceCalls > 0, 'the first review runs the evidence stage');
+
+    const nextRecords = 'records B\n';
+    await writeFile(path.join(repo, 'evidence', 'records.json'), nextRecords);
+    const manifest = JSON.parse(readFileSync(path.join(repo, 'evidence', 'manifest.json'), 'utf8'));
+    manifest.sha256 = sha256(nextRecords);
+    writeFileSync(path.join(repo, 'evidence', 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    git(repo, ['add', 'evidence/records.json', 'evidence/manifest.json']);
+    git(repo, ['commit', '--amend', '--no-edit', '--no-verify', '--', 'evidence/records.json', 'evidence/manifest.json']);
+
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence({ status: 'ok', checks: [] }, calls) });
+    assert.notEqual(firstKey, second.journal.key, 'a different base evidence must not reuse the first review key');
+    assert.ok(calls.filter(name => name === 'Evidence').length > firstEvidenceCalls, 'the changed evidence must run the stage again');
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given a conflict evidence result, When the review runs, Then the evidence stage precedes the scout and blocks with its id', async () => {
+  const repo = await stagedRepoWithEvidence('records\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  const calls = [];
+  const evidence = {
+    status: 'conflict',
+    checks: [{ id: 'E1', record: 'records.json: forecast_before=800', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'y', verdict: 'conflict', reason: 'z' }],
+  };
+  try {
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, calls) });
+    assert.equal(first.verdict.pass, false);
+    assert.match(first.verdict.reasons.join(' '), /evidence contradicted: E1/);
+    assert.ok(calls.indexOf('Evidence') >= 0 && calls.indexOf('Evidence') < calls.indexOf('ContextScout'), 'the evidence stage runs before the scout');
+    const firstEvidenceCalls = calls.filter(name => name === 'Evidence').length;
+
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, calls) });
+    assert.equal(calls.filter(name => name === 'Evidence').length, firstEvidenceCalls, 'a second run reuses the journaled evidence stage');
+    assert.equal(second.verdict.pass, false);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given a missing evidence result, When the review runs, Then it blocks as not proven', async () => {
+  const repo = await stagedRepoWithEvidence('records\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(null, []) });
+    assert.equal(result.verdict.pass, false);
+    assert.match(result.verdict.reasons.join(' '), /not proven|no structured evidence result/);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given staged evidence and an out-of-range citation, When the review runs, Then both block', async () => {
+  const repo = await stagedRepoWithEvidence('records\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    await writeFile(path.join(repo, 'evidence', 'records.json'), 'staged evidence\n');
+    git(repo, ['add', 'evidence/records.json']);
+    const evidence = {
+      status: 'conflict',
+      checks: [{ id: 'E1', record: 'records.json: forecast_before=800', test_path: 'feature.mjs', test_line: 999999, expected: 'x', observed: 'y', verdict: 'conflict', reason: 'z' }],
+    };
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, []) });
+    const reasons = result.verdict.reasons.join('\n');
+    assert.match(reasons, /test line 999999/);
+    assert.match(reasons, /evidence files are staged: evidence\/records\.json/);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given two base evidence sets and one tree, When the review runs, Then the journal key follows the evidence', async () => {
+  const repo = await stagedRepo();
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  const recordsA = 'records A\n';
+  const recordsB = 'records B\n';
+  const manifestA = { schema: 'review-evidence@1', scope: ['feature.mjs'], records: 'records.json', sha256: sha256(recordsA), source: 'human' };
+  const manifestB = { ...manifestA, sha256: sha256(recordsB) };
+  const baseA = { manifest: manifestA, records: recordsA, sha256: manifestA.sha256 };
+  const baseB = { manifest: manifestB, records: recordsB, sha256: manifestB.sha256 };
+  try {
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence({ status: 'ok', checks: [] }, []), loadEvidence: async () => baseA });
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence({ status: 'ok', checks: [] }, []), loadEvidence: async () => baseB });
+    assert.notEqual(first.journal.key, second.journal.key, 'the base evidence identity is part of the review key');
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given a whole-run seam and base evidence, When the review runs, Then the seam receives the review assignment', async () => {
+  const repo = await stagedRepoWithEvidence('records\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  const assignments = [];
+  try {
+    const result = await runNativeReview({
+      repo,
+      kitRoot: KIT_ROOT,
+      parentDir: parent,
+      env: {},
+      runTask: async ({ assignment }) => {
+        assignments.push(assignment);
+        return {
+          reviewer: reviewerWithYield(PASS_REPORT),
+          stages: [
+            completed('review-context-scout', { test_harness: 'present', changed_paths: ['feature.mjs'], relevant_consumers: [] }),
+            completed('review-risk-hunter', { lane: 'correctness', candidates: [], coverage_gaps: [] }),
+            completed('review-finding-verifier', { lane: 'correctness', confirmed_findings: [], confirmed_coverage_gaps: [] }),
+          ],
+        };
+      },
+    });
+    assert.equal(assignments.length, 1);
+    assert.match(assignments[0], /feature\.mjs/);
+    assert.doesNotMatch(assignments[0], /independent evidence reconciliation stage/);
+    assert.equal(result.verdict.pass, true);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});

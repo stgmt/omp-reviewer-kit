@@ -28,6 +28,9 @@ const PINNED_PATHS = [
   'src/native/compat/report.mjs',
   'src/native/contract/python.mjs',
   'src/native/contract/probe_python.py',
+  'src/native/evidence/manifest.mjs',
+  'agents/review-evidence-reconciler.md',
+  'src/native/analysis/artifact.mjs',
 ];
 
 test('Given the repository, When every required file is checked, Then the list names every run-record path and nothing is missing', async () => {
