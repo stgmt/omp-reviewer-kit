@@ -12,8 +12,10 @@ Feature: Mandatory evidence gate — use cases
     Step: refuse | the hook prints EVIDENCE_REQUIRED and exits non-zero
     Branch: no-manifest-blocks | refuse | the base revision has no manifest or waiver | review: EVIDENCE_REQUIRED is printed and no model starts | end
     Branch: docs-only-blocks | refuse | only a documentation file is staged | review: EVIDENCE_REQUIRED is printed | end
+    Branch: pre-model-ux | refuse | the base revision has no manifest or waiver | review: EVIDENCE_REQUIRED is printed with the exact recovery steps and no model starts | end
     ScenarioRef: no-manifest-blocks | SCEN-uc-1
     ScenarioRef: docs-only-blocks | SCEN-uc-2
+    ScenarioRef: pre-model-ux | SCEN-uc-11
     @id:SCEN-uc-1 @AC-1.1
     Scenario: No manifest blocks the commit
       Given a repository whose base revision has no evidence/manifest.json
@@ -27,6 +29,13 @@ Feature: Mandatory evidence gate — use cases
       Given the same repository
       When only a documentation file is committed
       Then review: EVIDENCE_REQUIRED is printed
+
+    @id:SCEN-uc-11 @AC-3.1
+    Scenario: The refusal happens before any model
+      Given a repository whose base revision has no evidence/manifest.json and no waiver
+      When a code or documentation change is attempted
+      Then review: EVIDENCE_REQUIRED is printed with the changed paths, required files, schema, sha256 rule and bootstrap commands
+      And no model or provider request is started
 
   @case:UC-2 @story:US-1
   Rule: A valid manifest runs the evidence stage
