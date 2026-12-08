@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.1] - 2026-12-08
+### Fixed
+- Claude Code delivery now enables the plugin after an update and treats `already enabled`/`already_in_goal_state` (including the stderr-only refusal) as success, so a release cannot leave the host disabled. The install plan ends at `claude plugin install`, which enables by default; the README and release procedure record the already-enabled result.
+
 ## [0.39.0] - 2026-12-07
 ### Added
 - Base-revision evidence gate: the review reads `evidence/manifest.json` and its measured records from the base commit, materializes them into the staged snapshot, and runs an independent `review-evidence-reconciler` stage before the planned stages. The stage reports `status` and stable `E*` checks; a conflict, a not-proven result, an inconsistent status, or a missing check blocks the commit.
