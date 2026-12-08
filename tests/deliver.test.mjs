@@ -32,6 +32,7 @@ test('Given every host installed and current, When delivery runs, Then all three
     'omp plugin list': '  omp-reviewer-kit@0.28.0',
     'claude --version': '2.0.0',
     'claude plugin update omp-reviewer-kit@omp-reviewer-kit': 'Plugin omp-reviewer-kit updated from 0.26.4 to 0.28.0',
+    'claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user': 'Successfully enabled plugin: omp-reviewer-kit (scope: user)',
   });
   const results = deliver({ version: '0.28.0', template: TEMPLATE, execFile: exec });
   const hosts = byHost(results);
@@ -65,6 +66,90 @@ test('Given Claude Code is installed but does not answer, When delivery runs, Th
     execFile: execFrom({ 'claude --version': broken }),
   }));
   assert.equal(results['Claude Code'].ok, false);
+});
+
+test('Given Claude Code updates but the plugin stays disabled, When delivery runs, Then delivery fails instead of reporting success', () => {
+  const broken = new Error('cannot enable');
+  broken.code = 'EACCES';
+  const results = byHost(deliver({
+    version: '0.28.0',
+    template: TEMPLATE,
+    execFile: execFrom({
+      'claude --version': '2.0.0',
+      'claude plugin update omp-reviewer-kit@omp-reviewer-kit': 'Plugin omp-reviewer-kit updated from 0.26.4 to 0.28.0',
+      'claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user': broken,
+    }),
+  }));
+  assert.equal(results['Claude Code'].ok, false);
+  assert.match(results['Claude Code'].detail, /enabling failed/);
+});
+
+test('Given the CLI refuses an already-enabled plugin on stderr, When delivery runs, Then the host stays ok', () => {
+  const refusal = new Error('Command failed: claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user');
+  refusal.stdout = '';
+  refusal.stderr = '× Failed to enable plugin "omp-reviewer-kit@omp-reviewer-kit": Plugin "omp-reviewer-kit@omp-reviewer-kit" is already enabled at user scope';
+  refusal.status = 1;
+  const results = byHost(deliver({
+    version: '0.28.0',
+    template: TEMPLATE,
+    execFile: execFrom({
+      'claude --version': '2.0.0',
+      'claude plugin update omp-reviewer-kit@omp-reviewer-kit': 'Plugin omp-reviewer-kit updated from 0.26.4 to 0.28.0',
+      'claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user': refusal,
+    }),
+  }));
+  assert.equal(results['Claude Code'].ok, true);
+  assert.match(results['Claude Code'].detail, /already enabled/);
+});
+
+test('Given the plugin is already enabled, When delivery runs, Then the host stays ok', () => {
+  const already = new Error('{"outcome":"failed","failureCode":"already_in_goal_state","alreadyInGoalState":true}');
+  already.code = 'EACCES';
+  const results = byHost(deliver({
+    version: '0.28.0',
+    template: TEMPLATE,
+    execFile: execFrom({
+      'claude --version': '2.0.0',
+      'claude plugin update omp-reviewer-kit@omp-reviewer-kit': 'Plugin omp-reviewer-kit updated from 0.26.4 to 0.28.0',
+      'claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user': already,
+    }),
+  }));
+  assert.equal(results['Claude Code'].ok, true);
+  assert.match(results['Claude Code'].detail, /already enabled/);
+});
+
+test('Given Claude Code cannot update the plugin, When delivery runs, Then the failed update is reported and enable is never attempted', () => {
+  const calls = [];
+  const updateError = new Error('could not reach marketplace');
+  updateError.code = 'EACCES';
+  const results = byHost(deliver({
+    version: '0.28.0',
+    template: TEMPLATE,
+    execFile: (command, args) => {
+      calls.push([command, ...args].join(' '));
+      return execFrom({
+        'claude --version': '2.0.0',
+        'claude plugin update omp-reviewer-kit@omp-reviewer-kit': updateError,
+        'claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user': 'Successfully enabled plugin: omp-reviewer-kit (scope: user)',
+      })(command, args);
+    },
+  }));
+  assert.equal(results['Claude Code'].ok, false);
+  assert.match(results['Claude Code'].detail, /could not reach marketplace/);
+  assert.equal(calls.includes('claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user'), false, 'a failed update must not be masked by a later enable');
+});
+
+test('Given a failed update with a succeeding enable, When delivery runs, Then the host still fails', () => {
+  const results = byHost(deliver({
+    version: '0.28.0',
+    template: TEMPLATE,
+    execFile: execFrom({
+      'claude --version': '2.0.0',
+      'claude plugin update omp-reviewer-kit@omp-reviewer-kit': new Error('could not reach marketplace'),
+      'claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user': 'Successfully enabled plugin: omp-reviewer-kit (scope: user)',
+    }),
+  }));
+  assert.equal(results['Claude Code'].ok, false, 'the failing update must decide the host result, not a later successful enable');
 });
 
 test('Given the shipped hook still names a release, When delivery runs, Then the invariant check fails', () => {

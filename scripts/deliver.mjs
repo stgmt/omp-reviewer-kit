@@ -29,7 +29,7 @@ export function probe(execFile, command, args) {
     return { state: 'ok', output: String(execFile(command, args) ?? '').trim() };
   } catch (error) {
     const code = error && typeof error === 'object' ? error.code : undefined;
-    const output = String(error?.stdout ?? error?.message ?? error).trim();
+    const output = String(error?.stdout || error?.stderr || error?.message || error).trim();
     return { state: code === 'ENOENT' ? 'absent' : 'failed', output };
   }
 }
@@ -69,7 +69,21 @@ export function deliver({ version, template, execFile = (command, args) => execF
     add('Claude Code', false, `installed but not answering: ${claude.output.split('\n')[0] || 'no output'}`);
   } else {
     const update = probe(execFile, 'claude', ['plugin', 'update', 'omp-reviewer-kit@omp-reviewer-kit']);
-    add('Claude Code', update.state === 'ok', update.output.split('\n')[0] || 'updated');
+    if (update.state !== 'ok') {
+      add('Claude Code', false, update.output.split('\n')[0] || 'update failed');
+    } else {
+      // `update` keeps a previously disabled plugin disabled; an install is enabled by default.
+      // Delivery must leave the host enabled whatever the state was before it ran.
+      const enabled = probe(execFile, 'claude', ['plugin', 'enable', 'omp-reviewer-kit@omp-reviewer-kit', '--scope', 'user']);
+      // `enable` exits 1 with `already_in_goal_state` when the plugin is already on; that is the
+      // desired state, not a failure. Any other non-zero exit remains a failure.
+      const alreadyEnabled = enabled.state !== 'ok' && /already_in_goal_state|already enabled/i.test(enabled.output);
+      add('Claude Code', enabled.state === 'ok' || alreadyEnabled, enabled.state === 'ok'
+        ? 'omp-reviewer-kit enabled at user scope'
+        : alreadyEnabled
+          ? 'omp-reviewer-kit already enabled at user scope'
+          : `updated, but enabling failed: ${enabled.output.split('\n')[0] || 'no output'}`);
+    }
   }
 
   // Repositories: nothing to do, and that is checked rather than assumed.
