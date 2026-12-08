@@ -9,6 +9,7 @@ import { test } from 'node:test';
 
 import { PluginInstallerService } from '../src/index.mjs';
 import { attachContext } from './support/launcher-context-fixture.mjs';
+import { seedEvidenceWaiver } from './support/stage-fixtures.mjs';
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REMOVE = { recursive: true, force: true, maxRetries: 20, retryDelay: 250 };
@@ -39,7 +40,8 @@ async function linkedRepo(t, overrides = {}) {
   assert.equal(git(repo, ['config', 'user.name', 'E2E'], env).status, 0);
   assert.equal(git(repo, ['config', 'user.email', 'e2e@test.local'], env).status, 0);
   await writeFile(path.join(repo, 'README.md'), '# seed\n');
-  assert.equal(git(repo, ['add', 'README.md'], env).status, 0);
+  await seedEvidenceWaiver(repo);
+  assert.equal(git(repo, ['add', '-A'], env).status, 0);
   assert.equal(git(repo, ['-c', `core.hooksPath=${emptyHooks}`, 'commit', '-q', '-m', 'seed'], env).status, 0);
   const setup = await new PluginInstallerService().setup(repo);
   assert.equal(setup.success, true, JSON.stringify(setup));

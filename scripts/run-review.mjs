@@ -1,4 +1,4 @@
-// omp-reviewer-kit runner v0.39.1
+// omp-reviewer-kit runner v0.39.2
 // omp-reviewer-kit runner: the Node launcher of the native review. The review runs under Bun in
 // src/native/native-host.mjs because OMP's library is a Bun package. The launcher checks Bun and
 // prepares the pinned library outside the repository when a host install does not include it.
@@ -6,12 +6,13 @@
 // Context commands: node scripts/run-review.mjs [repository] --context request|show|submit …
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from '../src/infra/main-module.mjs';
 import { ensureReviewRuntime } from '../src/infra/ensure-review-runtime.mjs';
 import { MAX_COMMIT_CONTEXT_BYTES, requestCommitContext, showCommitContexts, submitCommitContext } from '../src/application/commit-context.mjs';
+import { loadBaseEvidence } from '../src/native/evidence/manifest.mjs';
 import { captureStagedScope, readFrozenChange } from '../src/native/snapshot.mjs';
 import { pinGitInvocationPaths, resolveRepositoryRoot } from '../src/infra/git-index-identity.mjs';
 import { sameRepository } from '../src/infra/repo-identity.mjs';
@@ -226,8 +227,65 @@ async function contextCommand({ repo, args, env }) {
   throw new Error('usage: --context request | show [id [--diff]] | submit <id> <file-or->');
 }
 
+function launcherFor(repo) {
+  const stub = '.omp/review-kit/run-review.mjs';
+  return sameRepository(repo, kitRoot)
+    ? 'node scripts/run-review.mjs'
+    : existsSync(path.join(repo, stub)) ? `node ${stub}` : 'the same launcher with';
+}
+
+function evidenceRequired({ reason, changedPaths, launcher }) {
+  process.stderr.write([
+    `review: EVIDENCE_REQUIRED (${reason}); review has not started`,
+    `Changed paths: ${changedPaths.length > 0 ? changedPaths.join(', ') : '(none)'}`,
+    'Required in the base revision (HEAD), never staged: evidence/manifest.json with schema "review-evidence@1", provider, records (a basename), sha256 (the SHA-256 of the records file bytes) and scope (glob patterns covering every changed path).',
+    'A staged manifest or records cannot certify the change; the base revision must carry them.',
+    'Owner alternative: an owner-approved waiver inside evidence/manifest.json: {"schema":"review-evidence@1","scope":["**"],"source":"owner-waived","waiver":{"owner":"…","reason":"…","scope":["**"],"expiry":"YYYY-MM-DD"}}.',
+    'Bootstrap:',
+    `  1. ${launcher} --evidence init`,
+    '  2. Fill evidence/records.md with measured observations; set provider, records, scope and the sha256 of the exact records bytes in evidence/manifest.json.',
+    '  3. Commit only evidence/manifest.json and its records file into a base commit.',
+    '  4. Repeat the original commit.',
+    '',
+  ].join('\n'));
+}
+
+async function evidenceInit({ repo, env }) {
+  const scope = await captureStagedScope({ repo, env });
+  const changed = scope.paths.filter(file => file !== 'evidence/manifest.json' && !file.startsWith('evidence/'));
+  const dir = path.join(scope.repo, 'evidence');
+  const manifestPath = path.join(dir, 'manifest.json');
+  if (existsSync(manifestPath)) throw new Error('evidence/manifest.json already exists; edit it instead of re-initializing');
+  mkdirSync(dir, { recursive: true });
+  const manifest = {
+    schema: 'review-evidence@1',
+    provider: '<provider or probe that produced the records>',
+    records: 'records.md',
+    sha256: '<sha256 of the exact records file bytes>',
+    scope: changed.length > 0 ? changed : ['<glob patterns covering every changed path>'],
+  };
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  const recordsPath = path.join(dir, 'records.md');
+  if (!existsSync(recordsPath)) {
+    writeFileSync(recordsPath, '# Measured records\n\nRaw observations (provider responses, probe rows) that evidence checks cite. Replace this line with measured bytes.\n', 'utf8');
+  }
+  process.stdout.write([
+    'review: EVIDENCE_TEMPLATE evidence/manifest.json and evidence/records.md',
+    'Fill the records with measured observations, then set records, provider, scope and the sha256 of the exact records bytes.',
+    'Commit only the evidence into a base commit; a staged manifest cannot certify another change.',
+    'Then repeat the original commit; the review reads the evidence from that base revision and the journal key changes.',
+    '',
+  ].join('\n'));
+}
+
+async function evidenceCommand({ repo, args, env }) {
+  const [action] = args;
+  if (action === 'init' && args.length === 1) return evidenceInit({ repo, env });
+  throw new Error('usage: --evidence init');
+}
+
 async function main(argv) {
-  const atRoot = argv[0] === '--context';
+  const atRoot = argv[0] === '--context' || argv[0] === '--evidence';
   const repo = path.resolve(atRoot ? process.cwd() : (argv[0] ?? process.cwd()));
   const args = argv.slice(atRoot ? 0 : 1);
   let env = { ...process.env };
@@ -237,8 +295,23 @@ async function main(argv) {
   try {
     env = await pinGitInvocationPaths(repo, env);
     if (args[0] === '--context') return await contextCommand({ repo, args: args.slice(1), env });
-    if (args.length !== 0) throw new Error('usage: node run-review.mjs [repository] [--context command]');
+    if (args[0] === '--evidence') return await evidenceCommand({ repo, args: args.slice(1), env });
+    if (args.length !== 0) throw new Error('usage: node run-review.mjs [repository] [--context command | --evidence init]');
     const scope = await captureStagedScope({ repo, env });
+    const changedPaths = [...scope.paths];
+    // The mandatory evidence gate runs before the context request and before any model: a base
+    // revision without a manifest and without an owner waiver refuses the commit. A change that
+    // adds only the evidence is the bootstrap: it becomes the base revision it cannot read yet.
+    const evidenceOnly = changedPaths.length > 0
+      && changedPaths.every(file => file === 'evidence/manifest.json' || file.startsWith('evidence/'));
+    if (!evidenceOnly && changedPaths.length > 0) {
+      const evidence = loadBaseEvidence({ repo: scope.repo, changedPaths, env });
+      if (evidence.status === 'missing' || evidence.status === 'failed') {
+        evidenceRequired({ reason: evidence.reason, changedPaths, launcher: launcherFor(scope.repo) });
+        process.exitCode = 1;
+        return;
+      }
+    }
     prepared = await requestCommitContext({ scope, env });
     if (prepared.state === 'skipped') {
       process.stderr.write('review: SKIPPED (no staged changes)\n');

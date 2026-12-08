@@ -44,7 +44,7 @@ test('base-revision evidence is read, while a staged poison is ignored', () => {
   const repo = makeRepo(real);
   try {
     const before = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
-    assert.equal(before.status, undefined);
+    assert.equal(before.status, 'valid');
     assert.equal(before.sha256, sha256(real));
     assert.equal(before.records, real);
 
@@ -64,10 +64,13 @@ test('base-revision evidence is read, while a staged poison is ignored', () => {
   }
 });
 
-test('a scope miss means no evidence applies', () => {
+test('a scope miss is missing evidence and names the uncovered path', () => {
   const repo = makeRepo('# records\n', { scope: ['other/file.go'] });
   try {
-    assert.equal(loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] }), null);
+    const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
+    assert.equal(result.status, 'missing');
+    assert.deepEqual(result.uncovered, ['src/a.mjs']);
+    assert.match(result.reason, /scope does not cover: src\/a\.mjs/);
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
@@ -78,16 +81,16 @@ test('a hash mismatch is not_proven, not trusted', () => {
   try {
     const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
     assert.ok(result, 'the malformed or incomplete evidence must be not_proven, not absent');
-    assert.equal(result.status, 'not_proven');
+    assert.equal(result.status, 'failed');
     assert.match(result.reason, /hash mismatch/);
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
-test('an unreadable repository is not_proven, while a missing manifest is absent', () => {
+test('an unreadable repository is failed, while a missing manifest is missing', () => {
   const missing = loadBaseEvidence({ repo: path.join(tmpdir(), 'review-evidence-no-repo'), changedPaths: ['src/a.mjs'] });
-  assert.equal(missing.status, 'not_proven');
+  assert.equal(missing.status, 'failed');
   assert.match(missing.reason, /unreadable/);
   const repo = mkdtempSync(path.join(tmpdir(), 'review-evidence-empty-'));
   try {
@@ -95,7 +98,9 @@ test('an unreadable repository is not_proven, while a missing manifest is absent
     git(repo, 'config', 'user.email', 'test@example.invalid');
     git(repo, 'config', 'user.name', 'test');
     git(repo, 'commit', '--allow-empty', '-qm', 'base');
-    assert.equal(loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] }), null);
+    const absent = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
+    assert.equal(absent.status, 'missing');
+    assert.match(absent.reason, /manifest missing/);
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
@@ -174,7 +179,7 @@ test('empty measured records are not_proven', () => {
     git(repo, 'commit', '-qm', 'base');
     const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
     assert.ok(result, 'empty records must be not_proven, not absent');
-    assert.equal(result.status, 'not_proven');
+    assert.equal(result.status, 'failed');
     assert.match(result.reason, /records are empty/);
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -196,7 +201,7 @@ test('materializeEvidence writes the hash-pinned manifest and exact records byte
   }
 });
 
-test('an unborn HEAD means no evidence, not a read error', () => {
+test('an unborn HEAD is not applicable evidence, not a read error', () => {
   const repo = mkdtempSync(path.join(tmpdir(), 'review-evidence-unborn-'));
   try {
     git(repo, 'init', '-q');
@@ -204,7 +209,8 @@ test('an unborn HEAD means no evidence, not a read error', () => {
     git(repo, 'config', 'user.name', 'test');
     writeFileSync(path.join(repo, 'staged.mjs'), 'export const staged = 1;\n');
     git(repo, 'add', 'staged.mjs');
-    assert.equal(loadBaseEvidence({ repo, changedPaths: ['staged.mjs'] }), null);
+    const result = loadBaseEvidence({ repo, changedPaths: ['staged.mjs'] });
+    assert.equal(result.status, 'not-applicable');
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
@@ -222,7 +228,7 @@ test('a malformed base manifest is not_proven', () => {
     git(repo, 'commit', '-qm', 'base');
     const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
     assert.ok(result, 'the malformed or incomplete evidence must be not_proven, not absent');
-    assert.equal(result.status, 'not_proven');
+    assert.equal(result.status, 'failed');
     assert.match(result.reason, /not valid JSON/);
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -241,7 +247,7 @@ test('a foreign evidence schema is not_proven', () => {
     git(repo, 'commit', '-qm', 'base');
     const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
     assert.ok(result, 'the malformed or incomplete evidence must be not_proven, not absent');
-    assert.equal(result.status, 'not_proven');
+    assert.equal(result.status, 'failed');
     assert.match(result.reason, /unsupported evidence schema/);
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -260,9 +266,121 @@ test('records missing at HEAD is not_proven', () => {
     git(repo, 'commit', '-qm', 'base');
     const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
     assert.ok(result, 'the malformed or incomplete evidence must be not_proven, not absent');
-    assert.equal(result.status, 'not_proven');
+    assert.equal(result.status, 'failed');
     assert.match(result.reason, /records missing/);
   } finally {
     rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('scopeMatches accepts ** as a match-all scope', () => {
+  assert.equal(scopeMatches('**', 'README.md'), true);
+  assert.equal(scopeMatches('**', 'src/deep/a.mjs'), true);
+});
+
+test('a manifest scope must cover every changed path', () => {
+  const repo = makeRepo('# records\n', { scope: ['src/a.mjs'] });
+  try {
+    const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs', 'src/b.mjs'] });
+    assert.equal(result.status, 'missing');
+    assert.deepEqual(result.uncovered, ['src/b.mjs']);
+    assert.match(result.reason, /scope does not cover: src\/b\.mjs/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('an owner waiver in the base revision allows the review without records', () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'review-evidence-waiver-'));
+  try {
+    git(repo, 'init', '-q');
+    git(repo, 'config', 'user.email', 'test@example.invalid');
+    git(repo, 'config', 'user.name', 'test');
+    mkdirSync(path.join(repo, 'evidence'));
+    writeFileSync(path.join(repo, 'evidence', 'manifest.json'), JSON.stringify({
+      schema: 'review-evidence@1',
+      scope: ['**'],
+      source: 'owner-waived',
+      waiver: { owner: 'owner', reason: 'bootstrap', scope: ['**'], expiry: '2099-01-01' },
+    }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'base');
+    const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
+    assert.equal(result.status, 'waived');
+    assert.equal(result.waiver.owner, 'owner');
+    assert.equal(result.waiver.reason, 'bootstrap');
+  } finally {
+    rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('an expired waiver is failed, never accepted', () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'review-evidence-waiver-expired-'));
+  try {
+    git(repo, 'init', '-q');
+    git(repo, 'config', 'user.email', 'test@example.invalid');
+    git(repo, 'config', 'user.name', 'test');
+    mkdirSync(path.join(repo, 'evidence'));
+    writeFileSync(path.join(repo, 'evidence', 'manifest.json'), JSON.stringify({
+      schema: 'review-evidence@1',
+      scope: ['**'],
+      source: 'owner-waived',
+      waiver: { owner: 'owner', reason: 'bootstrap', scope: ['**'], expiry: '2000-01-01' },
+    }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'base');
+    const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
+    assert.equal(result.status, 'failed');
+    assert.match(result.reason, /expired/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('a staged waiver cannot change the base evidence', () => {
+  const repo = makeRepo('# records\n');
+  try {
+    writeFileSync(path.join(repo, 'evidence', 'manifest.json'), JSON.stringify({
+      schema: 'review-evidence@1',
+      scope: ['src/a.mjs'],
+      source: 'owner-waived',
+      waiver: { owner: 'staged', reason: 'staged', scope: ['src/a.mjs'], expiry: '2099-01-01' },
+    }));
+    git(repo, 'add', 'evidence/manifest.json');
+    const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs'] });
+    assert.equal(result.status, 'valid', 'the base-revision manifest still decides');
+  } finally {
+    rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('staged evidence paths are rejected separately, not as a scope miss', () => {
+  const repo = makeRepo('# records\n', { scope: ['src/a.mjs'] });
+  try {
+    const result = loadBaseEvidence({ repo, changedPaths: ['src/a.mjs', 'evidence/records.md'] });
+    assert.equal(result.status, 'valid');
+  } finally {
+    rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('the base-evidence reads honor the caller environment, not process.env', () => {
+  const repoA = makeRepo('# records\nrow 1\n');
+  const repoB = mkdtempSync(path.join(tmpdir(), 'review-evidence-other-'));
+  try {
+    git(repoB, 'init', '-q');
+    git(repoB, 'config', 'user.email', 'test@example.invalid');
+    git(repoB, 'config', 'user.name', 'test');
+    git(repoB, 'commit', '--allow-empty', '-qm', 'base');
+    const result = loadBaseEvidence({
+      repo: repoA,
+      changedPaths: ['src/a.mjs'],
+      env: { ...process.env, GIT_DIR: path.join(repoB, '.git'), GIT_WORK_TREE: repoB },
+    });
+    assert.equal(result.status, 'missing');
+    assert.match(result.reason, /manifest missing/);
+  } finally {
+    rmSync(repoA, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmSync(repoB, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

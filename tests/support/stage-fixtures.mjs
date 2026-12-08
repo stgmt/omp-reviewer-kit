@@ -1,6 +1,35 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
 // One definition of a completed native stage result and of a passing reviewer yield, shared by the
 // suite. These are the shapes `evaluateReview` reads; a change to one of them must reach every test
 // that builds a review, and a single owner is what makes that mechanical instead of six-file work.
+
+/** A base-revision owner waiver: unit tests exercise the review, not the mandatory evidence gate. */
+export const BASE_EVIDENCE_WAIVER = {
+  schema: 'review-evidence@1',
+  scope: ['**'],
+  source: 'owner-waived',
+  waiver: {
+    owner: 'test fixture',
+    reason: 'unit tests exercise the review, not the mandatory evidence gate',
+    scope: ['**'],
+    expiry: '2099-01-01',
+  },
+};
+
+/**
+ * Seeds the base revision of a fixture repository with an owner waiver, so the review runs without
+ * an evidence stage. Call before staging the base commit; add the evidence path to that commit.
+ *
+ * @param {string} repo
+ * @returns {Promise<void>}
+ */
+export async function seedEvidenceWaiver(repo) {
+  const dir = path.join(repo, 'evidence');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'manifest.json'), `${JSON.stringify(BASE_EVIDENCE_WAIVER, null, 2)}\n`);
+}
 
 /**
  * @param {string} agent

@@ -55,9 +55,34 @@ test('staged evidence and invalid citations block the review', () => {
 });
 
 test('missing or unproven evidence blocks when the manifest requires it', () => {
-  assert.deepEqual(evidenceReasons(null, true), ['evidence reconciliation did not run']);
+  assert.deepEqual(evidenceReasons(null, true), ['evidence required: no evidence manifest and no owner waiver in the base revision']);
   assert.deepEqual(evidenceReasons({ status: 'not_proven', reason: 'hash mismatch', checks: [] }, true), ['evidence reconciliation not proven: hash mismatch']);
   assert.deepEqual(evidenceReasons({ status: 'ok', checks: [] }, true), ['evidence reconciliation returned no checks']);
+});
+
+test('a base-revision waiver and an unborn HEAD allow the review without the evidence stage', () => {
+  assert.deepEqual(evidenceReasons({ status: 'waived', checks: [], waiver: { owner: 'o', reason: 'r', scope: ['**'], expiry: '2099-01-01' } }, true), []);
+  assert.deepEqual(evidenceReasons({ status: 'not-applicable', checks: [] }, true), []);
+});
+
+test('missing and failed base evidence block with the exact reason', () => {
+  assert.deepEqual(
+    evidenceReasons({ status: 'missing', checks: [], reason: 'evidence manifest missing at HEAD:evidence/manifest.json' }, true),
+    ['evidence required: evidence manifest missing at HEAD:evidence/manifest.json'],
+  );
+  assert.deepEqual(
+    evidenceReasons({ status: 'failed', checks: [], reason: 'hash mismatch' }, true),
+    ['evidence reconciliation not proven: hash mismatch'],
+  );
+});
+
+test('the host-owned report records the waiver details', () => {
+  const out = appendEvidenceReport('Report.\n\nREVIEW_RESULT=PASS', {
+    status: 'waived', checks: [], waiver: { owner: 'stas', reason: 'bootstrap', scope: ['**'], expiry: '2099-01-01' },
+  }, { source: 'owner-waived' });
+  assert.match(out, /source: owner-waived/);
+  assert.match(out, /Waiver: owner stas; reason bootstrap; scope \*\*; expiry 2099-01-01/);
+  assert.match(out, /REVIEW_RESULT=PASS$/);
 });
 
 test('the host-owned report section names the source, hash and check', () => {

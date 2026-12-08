@@ -256,7 +256,15 @@ export function reportFindings(text) {
  * recheck stage itself is excluded from the mandatory-stage checks by its `recheck` marker.
  */
 export function evidenceReasons(evidence, required = false) {
-  if (!evidence) return required ? ['evidence reconciliation did not run'] : [];
+  if (!evidence) return required ? ['evidence required: no evidence manifest and no owner waiver in the base revision'] : [];
+  const status = evidence.status;
+  // A base-revision waiver permits the review without the evidence stage; the report records it.
+  // An unborn HEAD is the only state that cannot carry evidence, so it never blocks.
+  if (status === 'waived' || status === 'not-applicable') return [];
+  if (status === 'missing') return [`evidence required: ${String(evidence.reason ?? 'evidence manifest missing at HEAD')}`];
+  if (status === 'failed' || status === 'not_proven') {
+    return [`evidence reconciliation not proven: ${String(evidence.reason ?? 'no reason recorded')}`];
+  }
   const checks = Array.isArray(evidence.checks) ? evidence.checks : [];
   const idsFor = verdict => [...new Set(checks
     .filter(check => check?.verdict === verdict)
@@ -264,7 +272,6 @@ export function evidenceReasons(evidence, required = false) {
     .filter(Boolean))];
   const conflicts = idsFor('conflict');
   const notProven = idsFor('not_proven');
-  const status = evidence.status;
   const unstable = checks.some(check => (check?.verdict === 'conflict' || check?.verdict === 'not_proven')
     && String(check?.id ?? '').trim() === '');
   if (unstable) return ['evidence check without a stable evidence id'];
@@ -278,7 +285,7 @@ export function evidenceReasons(evidence, required = false) {
     return [notProven.length > 0 ? `${reason}; not proven: ${notProven.join(', ')}` : reason];
   }
   if (notProven.length > 0) return [`evidence not proven: ${notProven.join(', ')}`];
-  if (status === 'not_proven' || (required && status !== 'ok')) {
+  if (required && status !== 'ok') {
     return [`evidence reconciliation not proven: ${String(evidence.reason ?? 'no reason recorded')}`];
   }
   if (status !== 'ok') return [`evidence status ${String(status ?? 'missing')}`];

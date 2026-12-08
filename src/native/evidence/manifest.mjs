@@ -16,8 +16,8 @@ export function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
 }
 
-function git(repo, ...args) {
-  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+function git(repo, env, ...args) {
+  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, env: env ?? process.env });
 }
 
 function gitErrorText(error) {
@@ -39,6 +39,7 @@ function isMissingPathError(error) {
 export function scopeMatches(pattern, file) {
   const scope = String(pattern ?? '');
   if (!scope) return false;
+  if (scope === '**') return true;
   if (scope === file) return true;
   if (scope.endsWith('/**')) {
     const prefix = scope.slice(0, -3);
@@ -53,50 +54,108 @@ export function scopeMatches(pattern, file) {
 }
 
 /**
- * Reads the evidence manifest and records from the repository's base revision (`HEAD`). Returns
- * null when no manifest exists or no changed path is in its scope. A manifest whose records fail
- * the pinned hash is `not_proven`, never silently trusted.
+ * Whether the repository has no commit yet. An unborn HEAD is the only case where evidence cannot
+ * exist: the manifest is committed before the change it measures, so the first commit has no base
+ * revision to read.
+ *
+ * @param {string} repo
+ * @returns {boolean}
+ */
+function isUnbornHead(repo, env) {
+  try {
+    git(repo, env, 'rev-parse', '--verify', 'HEAD');
+    return false;
+  } catch (error) {
+    // Only a repository that is readable but has no commit is an unborn HEAD. An unreadable path
+    // or a foreign failure is not the first-commit case and must stay a failed evidence read.
+    return /needed a single revision|ambiguous argument 'HEAD'|unknown revision|bad revision 'HEAD'|invalid object name 'HEAD'/i.test(gitErrorText(error));
+  }
+}
+
+/**
+ * Validates the owner waiver embedded in a base-revision manifest. A waiver names who approved it,
+ * why, the scope it covers and when it expires; an expired or incomplete waiver is `failed`, never
+ * silently accepted.
+ *
+ * @param {string} manifestText
+ * @param {object} manifest
+ * @returns {{ status: 'waived', manifest: object, waiver: object, sha256: string } | { status: 'failed', reason: string, manifest: object }}
+ */
+function validateWaiver(manifestText, manifest) {
+  const waiver = manifest?.waiver;
+  if (!waiver || typeof waiver !== 'object') return { status: 'failed', reason: 'owner waiver is missing from the manifest', manifest };
+  const owner = typeof waiver.owner === 'string' ? waiver.owner.trim() : '';
+  const reason = typeof waiver.reason === 'string' ? waiver.reason.trim() : '';
+  const scope = Array.isArray(waiver.scope) ? waiver.scope : null;
+  const expiry = typeof waiver.expiry === 'string' ? waiver.expiry : '';
+  if (!owner) return { status: 'failed', reason: 'owner waiver must name the owner', manifest };
+  if (!reason) return { status: 'failed', reason: 'owner waiver must state the reason', manifest };
+  if (!scope || scope.length === 0) return { status: 'failed', reason: 'owner waiver must declare a scope', manifest };
+  if (!expiry) return { status: 'failed', reason: 'owner waiver must set an expiry date', manifest };
+  const expires = Date.parse(expiry);
+  if (!Number.isFinite(expires)) return { status: 'failed', reason: `owner waiver expiry is not a date: ${expiry}`, manifest };
+  if (expires <= Date.now()) return { status: 'failed', reason: `owner waiver expired at ${expiry}`, manifest };
+  return { status: 'waived', manifest, waiver, sha256: sha256(manifestText) };
+}
+
+/**
+ * Reads the evidence manifest and records from the repository's base revision (`HEAD`). The states
+ * are distinct: `not-applicable` (unborn HEAD), `missing` (no manifest, or a manifest scope that
+ * does not cover every changed path), `failed` (a not_proven reason), `waived` (an owner-approved
+ * waiver inside the manifest), and `valid` (manifest and records with a matching sha256).
  *
  * @param {{ repo: string, changedPaths: string[] }} input
- * @returns {{ manifest: object, records: string, sha256: string } | { status: 'not_proven', reason: string, manifest: object|null } | null}
+ * @returns {{ status: 'not-applicable', reason: string } | { status: 'missing', reason: string, changedPaths: string[], manifest?: object, uncovered?: string[] } | { status: 'failed', reason: string, manifest: object|null } | { status: 'waived', manifest: object, waiver: object, sha256: string } | { status: 'valid', manifest: object, records: string, sha256: string }}
  */
-export function loadBaseEvidence({ repo, changedPaths }) {
+export function loadBaseEvidence({ repo, changedPaths, env = process.env }) {
+  if (isUnbornHead(repo, env)) {
+    return { status: 'not-applicable', reason: 'the repository has no HEAD; evidence is committed before the change it measures' };
+  }
   let manifestText;
   try {
-    manifestText = git(repo, 'show', `HEAD:${EVIDENCE_DIR}/manifest.json`);
+    manifestText = git(repo, env, 'show', `HEAD:${EVIDENCE_DIR}/manifest.json`);
   } catch (error) {
-    if (isMissingPathError(error)) return null;
-    return { status: 'not_proven', reason: `evidence manifest unreadable: ${gitErrorText(error)}`, manifest: null };
+    if (isMissingPathError(error)) {
+      return { status: 'missing', reason: `evidence manifest missing at HEAD:${EVIDENCE_DIR}/manifest.json`, changedPaths };
+    }
+    return { status: 'failed', reason: `evidence manifest unreadable: ${gitErrorText(error)}`, manifest: null };
   }
   let manifest;
   try {
     manifest = JSON.parse(manifestText);
   } catch {
-    return { status: 'not_proven', reason: 'evidence manifest is not valid JSON', manifest: null };
+    return { status: 'failed', reason: 'evidence manifest is not valid JSON', manifest: null };
   }
   if (manifest?.schema !== EVIDENCE_SCHEMA) {
-    return { status: 'not_proven', reason: `unsupported evidence schema: ${String(manifest?.schema ?? 'missing')}`, manifest };
+    return { status: 'failed', reason: `unsupported evidence schema: ${String(manifest?.schema ?? 'missing')}`, manifest };
   }
   const scope = Array.isArray(manifest.scope) ? manifest.scope : [];
-  if (!changedPaths.some(file => scope.some(pattern => scopeMatches(pattern, file)))) return null;
+  // The evidence directory is not a subject of its own scope: a staged manifest or records file is
+  // rejected as staged evidence (base-only trust), never reported as a scope miss.
+  const subjectPaths = changedPaths.filter(file => !file.startsWith('evidence/'));
+  const uncovered = subjectPaths.filter(file => !scope.some(pattern => scopeMatches(pattern, file)));
+  if (uncovered.length > 0) {
+    return { status: 'missing', reason: `evidence manifest scope does not cover: ${uncovered.join(', ')}`, manifest, changedPaths, uncovered };
+  }
+  if (manifest.source === 'owner-waived') return validateWaiver(manifestText, manifest);
   const recordsName = String(manifest.records ?? '');
   if (!recordsName || path.posix.basename(recordsName) !== recordsName || recordsName === '..') {
-    return { status: 'not_proven', reason: 'evidence manifest records path is unsafe or missing', manifest };
+    return { status: 'failed', reason: 'evidence manifest records path is unsafe or missing', manifest };
   }
   let records;
   try {
-    records = git(repo, 'show', `HEAD:${EVIDENCE_DIR}/${recordsName}`);
+    records = git(repo, env, 'show', `HEAD:${EVIDENCE_DIR}/${recordsName}`);
   } catch {
-    return { status: 'not_proven', reason: `evidence records missing at HEAD:${EVIDENCE_DIR}/${recordsName}`, manifest };
+    return { status: 'failed', reason: `evidence records missing at HEAD:${EVIDENCE_DIR}/${recordsName}`, manifest };
   }
   if (records.length === 0) {
-    return { status: 'not_proven', reason: `evidence records are empty at HEAD:${EVIDENCE_DIR}/${recordsName}`, manifest };
+    return { status: 'failed', reason: `evidence records are empty at HEAD:${EVIDENCE_DIR}/${recordsName}`, manifest };
   }
   const actual = sha256(records);
   if (typeof manifest.sha256 !== 'string' || actual !== manifest.sha256) {
-    return { status: 'not_proven', reason: `evidence hash mismatch: ${actual} != ${String(manifest.sha256 ?? 'missing')}`, manifest };
+    return { status: 'failed', reason: `evidence hash mismatch: ${actual} != ${String(manifest.sha256 ?? 'missing')}`, manifest };
   }
-  return { manifest, records, sha256: actual };
+  return { status: 'valid', manifest, records, sha256: actual };
 }
 
 /**

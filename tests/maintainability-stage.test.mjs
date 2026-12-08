@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runNativeReview } from '../src/native/native-review.mjs';
-import { completed } from './support/stage-fixtures.mjs';
+import { completed, seedEvidenceWaiver } from './support/stage-fixtures.mjs';
 
 function git(cwd, args) {
   return execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], { cwd, encoding: 'utf8' });
@@ -23,7 +23,8 @@ async function stagedRepoWithGroup() {
   git(repo, ['config', 'user.name', 'maintainability stage test']);
   git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
   await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-  git(repo, ['add', 'base.mjs']);
+  await seedEvidenceWaiver(repo);
+  git(repo, ['add', '-A']);
   git(repo, ['commit', '-q', '-m', 'base']);
   await writeFile(path.join(repo, 'feature.mjs'), [repeated('one'), repeated('two'), repeated('three'), repeated('four')].join('\n'));
   git(repo, ['add', 'feature.mjs']);
@@ -89,7 +90,8 @@ test('Given a staged change whose repeated values arrive as object patterns and 
     git(repo, ['config', 'user.name', 'maintainability stage test']);
     git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
     await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-    git(repo, ['add', 'base.mjs']);
+    await seedEvidenceWaiver(repo);
+    git(repo, ['add', '-A']);
     git(repo, ['commit', '-q', '-m', 'base']);
     await writeFile(path.join(repo, 'ledger.mjs'), ['charge', 'refund', 'settle', 'notify', 'audit'].map(shape).join('\n'));
     git(repo, ['add', 'ledger.mjs']);
@@ -157,7 +159,8 @@ test('Given a change with no repeated group, When the review runs, Then the assi
     git(repo, ['config', 'user.name', 'maintainability stage test']);
     git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
     await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-    git(repo, ['add', 'base.mjs']);
+    await seedEvidenceWaiver(repo);
+    git(repo, ['add', '-A']);
     git(repo, ['commit', '-q', '-m', 'base']);
     await writeFile(path.join(repo, 'one.mjs'), repeated('only'));
     git(repo, ['add', 'one.mjs']);
@@ -213,7 +216,8 @@ test('Given a change with no executable file, When the review runs, Then the ass
     git(repo, ['config', 'user.name', 'maintainability stage test']);
     git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
     await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-    git(repo, ['add', 'base.mjs']);
+    await seedEvidenceWaiver(repo);
+    git(repo, ['add', '-A']);
     git(repo, ['commit', '-q', '-m', 'base']);
     await writeFile(path.join(repo, 'notes.md'), '# notes\n');
     git(repo, ['add', 'notes.md']);

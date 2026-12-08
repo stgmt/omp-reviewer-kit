@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.2] - 2026-12-08
+### Added
+- Mandatory evidence gate (variant A): every change, documentation included, needs a base-revision `evidence/manifest.json` with measured records, or an owner-approved waiver inside the manifest. A base revision without either refuses the commit before any model with `review: EVIDENCE_REQUIRED`, naming the changed paths, the required files, the schema, the sha256 rule and the bootstrap commands.
+- `loadBaseEvidence` returns distinct states (`valid`, `missing`, `failed`, `waived`, `not-applicable` for an unborn HEAD); the manifest scope must cover every changed path, and evidence paths are rejected as staged evidence rather than counted as a scope miss.
+- An owner waiver (`source: owner-waived`; owner, reason, scope, expiry) allows the review without the evidence stage and is recorded in the report.
+- `--evidence init` writes the manifest/records template; a change that adds only the evidence is the bootstrap and is exempt from the gate.
+- Evidence and waivers are read only from the base revision; staged evidence and staged waivers never certify a change. The base-evidence reads use the caller's pinned Git environment, so a review started from a subdirectory keeps working.
+
 ## [0.39.1] - 2026-12-08
 ### Fixed
 - Claude Code delivery now enables the plugin after an update and treats `already enabled`/`already_in_goal_state` (including the stderr-only refusal) as success, so a release cannot leave the host disabled. The install plan ends at `claude plugin install`, which enables by default; the README and release procedure record the already-enabled result.

@@ -141,9 +141,9 @@ export async function runNativeReview({
     // Evidence is part of the review identity: a verdict produced against one base-revision
     // evidence set must never answer a review whose evidence changed. The records are re-read
     // below from the same base revision; the hash here only decides the journal key.
-    const baseEvidence = await loadEvidence({ repo, changedPaths });
+    const baseEvidence = await loadEvidence({ repo, changedPaths, env });
     const evidenceIdentity = baseEvidence
-      ? `${baseEvidence.sha256 ?? baseEvidence.status ?? 'none'}:${JSON.stringify(baseEvidence.manifest ?? null)}`
+      ? `${baseEvidence.status}:${baseEvidence.sha256 ?? ''}:${JSON.stringify(baseEvidence.manifest ?? null)}`
       : 'none';
     const identity = {
       repoIdentity: repoIdentity(repo),
@@ -317,39 +317,58 @@ export async function runNativeReview({
     let evidenceResult = null;
     let evidenceManifest = null;
     let evidenceStage = null;
-    const evidenceApplicable = baseEvidence !== null && perStageRunner !== null;
+    // A change that adds only the evidence is the bootstrap: it becomes the base revision for the
+    // change it measures, so it cannot be certified by a manifest the base revision does not have.
+    // Staged evidence inside any other change stays rejected (evidence must come from the base).
+    const evidenceOnly = changedPaths.length > 0
+      && changedPaths.every(file => file === 'evidence/manifest.json' || file.startsWith('evidence/'));
+    const evidenceApplicable = baseEvidence?.status === 'valid' && !evidenceOnly && perStageRunner !== null;
     if (evidenceApplicable) {
       evidenceManifest = baseEvidence.manifest ?? null;
-      if (baseEvidence.status === 'not_proven') {
-        evidenceResult = { status: 'not_proven', checks: [], reason: baseEvidence.reason };
+      const stored = stageJournal ? await stageJournal.read(EVIDENCE_STAGE) : null;
+      if (stored && stageEntryValid(stored, { key: journal.key, stageId: EVIDENCE_STAGE })) {
+        evidenceStage = stored.evidence;
+        onProgress('review: evidence stage reused (journal)');
       } else {
-        const stored = stageJournal ? await stageJournal.read(EVIDENCE_STAGE) : null;
-        if (stored && stageEntryValid(stored, { key: journal.key, stageId: EVIDENCE_STAGE })) {
-          evidenceStage = stored.evidence;
-          onProgress('review: evidence stage reused (journal)');
-        } else {
-          const evidenceDir = await materializeEvidence(dir, baseEvidence);
-          onProgress(`review: evidence ${baseEvidence.manifest.provider ?? 'base'} ${baseEvidence.sha256.slice(0, 12)} ...`);
-          const outcome = await runner.run('review-evidence-reconciler', 'Evidence', evidenceTask({
-            snapshotDir: dir,
-            evidenceDir,
-            manifest: baseEvidence.manifest,
-            changedPaths,
-          }));
-          evidenceStage = outcome.evidence ?? null;
-          if (evidenceStage && stageJournal) await stageJournal.write(EVIDENCE_STAGE, evidenceStage);
-        }
-        const data = evidenceStage?.data;
-        evidenceResult = data && typeof data === 'object'
-          ? data
-          : {
-            status: 'not_proven',
-            checks: [],
-            reason: evidenceStage?.timedOut === true ? 'evidence stage stopped at its deadline' : 'no structured evidence result',
-          };
-        onProgress(`review: evidence ${evidenceResult.status} (${Array.isArray(evidenceResult.checks) ? evidenceResult.checks.length : 0} check(s))`);
+        const evidenceDir = await materializeEvidence(dir, baseEvidence);
+        onProgress(`review: evidence ${baseEvidence.manifest.provider ?? 'base'} ${baseEvidence.sha256.slice(0, 12)} ...`);
+        const outcome = await runner.run('review-evidence-reconciler', 'Evidence', evidenceTask({
+          snapshotDir: dir,
+          evidenceDir,
+          manifest: baseEvidence.manifest,
+          changedPaths,
+        }));
+        evidenceStage = outcome.evidence ?? null;
+        if (evidenceStage && stageJournal) await stageJournal.write(EVIDENCE_STAGE, evidenceStage);
       }
+      const data = evidenceStage?.data;
+      evidenceResult = data && typeof data === 'object'
+        ? data
+        : {
+          status: 'not_proven',
+          checks: [],
+          reason: evidenceStage?.timedOut === true ? 'evidence stage stopped at its deadline' : 'no structured evidence result',
+        };
+      onProgress(`review: evidence ${evidenceResult.status} (${Array.isArray(evidenceResult.checks) ? evidenceResult.checks.length : 0} check(s))`);
       assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
+    } else if (evidenceOnly) {
+      evidenceResult = { status: 'not-applicable', checks: [], reason: 'this change adds the evidence; the base revision cannot carry it' };
+      onProgress('review: evidence bootstrap (the change adds only the evidence)');
+      assignmentInput.evidence = evidenceResult;
+    } else if (baseEvidence?.status === 'waived') {
+      evidenceManifest = baseEvidence.manifest ?? null;
+      evidenceResult = { status: 'waived', checks: [], waiver: baseEvidence.waiver };
+      onProgress(`review: evidence waived by ${baseEvidence.waiver.owner}: ${baseEvidence.waiver.reason}`);
+      assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
+    } else if (baseEvidence?.status === 'missing' || baseEvidence?.status === 'failed') {
+      evidenceManifest = baseEvidence.manifest ?? null;
+      evidenceResult = { status: baseEvidence.status, checks: [], reason: baseEvidence.reason };
+      onProgress(`review: evidence ${baseEvidence.status}: ${baseEvidence.reason}`);
+      assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
+    } else if (baseEvidence?.status === 'not-applicable') {
+      evidenceResult = { status: 'not-applicable', checks: [], reason: baseEvidence.reason };
+      onProgress('review: evidence not applicable (unborn HEAD)');
+      assignmentInput.evidence = evidenceResult;
     } else if (baseEvidence) {
       onProgress('review: evidence stage skipped (whole-run seam cannot execute a single stage)');
     }
@@ -413,8 +432,8 @@ export async function runNativeReview({
         planned: maintainability.planned,
       },
       evidenceReconciliation: evidenceResult,
-      evidenceRequired: evidenceApplicable,
-      stagedEvidencePaths,
+      evidenceRequired: evidenceOnly ? false : baseEvidence?.status === 'missing' || baseEvidence?.status === 'failed' || evidenceApplicable,
+      stagedEvidencePaths: evidenceOnly ? [] : stagedEvidencePaths,
       evidenceCitationReasons,
       contract,
       recheck,

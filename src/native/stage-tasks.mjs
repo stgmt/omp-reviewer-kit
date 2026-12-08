@@ -104,6 +104,11 @@ export function appendEvidenceReport(text, evidence, manifest) {
     `- Status: ${sanitizePromptToken(evidence.status ?? 'unknown')}; source: ${sanitizePromptToken(manifest?.source ?? 'base-commit')}; sha256: ${sanitizePromptToken(String(manifest?.sha256 ?? '').slice(0, 12))}.`,
   ];
   if (evidence.reason) lines.push(`- Reason: ${sanitizePromptToken(evidence.reason)}`);
+  if (evidence.waiver) {
+    const waiver = evidence.waiver;
+    const scope = Array.isArray(waiver.scope) ? waiver.scope.join(', ') : '';
+    lines.push(`- Waiver: owner ${sanitizePromptToken(waiver.owner ?? '?')}; reason ${sanitizePromptToken(waiver.reason ?? '')}; scope ${sanitizePromptToken(scope)}; expiry ${sanitizePromptToken(waiver.expiry ?? '')}.`);
+  }
   for (const check of Array.isArray(evidence.checks) ? evidence.checks : []) {
     const id = sanitizePromptToken(check.id ?? 'E?');
     const verdict = sanitizePromptToken(check.verdict ?? 'unknown');
