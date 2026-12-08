@@ -4002,7 +4002,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bee1c6060cd9214876006f1606e95451f0958f08528488185c9228c8cf7b22f6",
-      "testHash": "f1679561b4da27b9d12785849e9ebd90fb83fada42c64d262a9ed0c46a0ed3d4"
+      "testHash": "54b3c2a3ccc8fe0734545788a1753320a2f918c873c41fd4d163e3bdfdaf3861"
     },
     "deliver-release-marker-accepted": {
       "testFile": "tests/deliver.test.mjs",
@@ -4011,7 +4011,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b586125327aca66e13fcdb5efe4c57252c35452bdd78c3ca4351fdee6c1619cd",
-      "testHash": "f1679561b4da27b9d12785849e9ebd90fb83fada42c64d262a9ed0c46a0ed3d4"
+      "testHash": "54b3c2a3ccc8fe0734545788a1753320a2f918c873c41fd4d163e3bdfdaf3861"
     },
     "layout-deliver-not-required": {
       "testFile": "tests/layout-required.test.mjs",
@@ -4038,7 +4038,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ba4edee19eb4cffe5bb9f06a1b76f7ea76c06cbf0bcce0eb8cebfa2ff276e843",
-      "testHash": "f1679561b4da27b9d12785849e9ebd90fb83fada42c64d262a9ed0c46a0ed3d4"
+      "testHash": "54b3c2a3ccc8fe0734545788a1753320a2f918c873c41fd4d163e3bdfdaf3861"
     },
     "hook-legacy-marker-not-owned": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -4137,7 +4137,7 @@
       ],
       "ancestors": [],
       "mutantHash": "eead5162f7cd0fb1751b064b39161abda33f0564670c4aa1716d6bca7c398cc5",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "layout-stale-manifest-throw-removed": {
       "testFile": "tests/host-delivery-cli.test.mjs",
@@ -4200,7 +4200,7 @@
       ],
       "ancestors": [],
       "mutantHash": "9cd2626ba7c9b47e86b39afeeddd1e003863539075f9491c3378f5a69a05eb4a",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "plugin-writer-comment-brackets-counted": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4209,7 +4209,7 @@
       ],
       "ancestors": [],
       "mutantHash": "f650149ca465c2709d9f33931ab720a24d3b77abe11b04cdd10ca6bbc67b50e9",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "plugin-tuple-options-flattened": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4218,7 +4218,7 @@
       ],
       "ancestors": [],
       "mutantHash": "d2625c8525c5404b5c5ac86beba08fa8096871a2c56ddf48263270b403158f63",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "host-doctor-json-conflict-healthy": {
       "testFile": "tests/host-doctor.test.mjs",
@@ -4254,7 +4254,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2c999d3f4d8848b03b0a7306c89b7f1c01457e2b50e3eba2f12d20064182acda",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "hook-guard-subshell-not-unwrapped": {
       "testFile": "tests/host-hook-guard.test.mjs",
@@ -4308,7 +4308,7 @@
       ],
       "ancestors": [],
       "mutantHash": "3569108188a50033bab4d00498a6146b01f79b04ccf9d3d81df2429d857c3f2e",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "opencode-hook-ignores-tool-workdir": {
       "testFile": "tests/opencode-project-directory.test.mjs",
@@ -4389,7 +4389,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2dd47155ded6691d176aadf9b613e07e8b26a664f5a54218409b5ccc9b60cbbd",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "opencode-install-created-files-not-tracked": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4398,7 +4398,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b54d68a993a85d54c70899a0babff0bbadf7a27f02c16b2117670187c4e8926a",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "opencode-install-rollback-skipped": {
       "testFile": "tests/host-install-plan.test.mjs",
@@ -4407,7 +4407,7 @@
       ],
       "ancestors": [],
       "mutantHash": "a34529cae11f8b9791f58b63131d01f25268e54e791bfbcbf345058ef75b93c0",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "opencode-plugin-review-git-unregistered": {
       "testFile": "tests/opencode-plugin.test.mjs",
@@ -4472,7 +4472,7 @@
       ],
       "ancestors": [],
       "mutantHash": "cad05cecd7ebc601f731ebfa9be9ad64858c39fcf05849d04419a2f8d593bf89",
-      "testHash": "fe055b37c0ad64637986d222cf243a18b3ecc55c51029123cf2e8ce6e4ce5218"
+      "testHash": "0924afad341963ec86a35ea4bd6abdd030f52b088b541de5d99e0f37dbfa87e4"
     },
     "process-tree-win32-kill-escalation-skipped": {
       "testFile": "tests/process-tree.test.mjs",
