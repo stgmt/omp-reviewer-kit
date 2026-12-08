@@ -1,0 +1,9 @@
+{
+  "schema": "omp-spec-kit/spec-binding@1",
+  "project": "stgmt/omp-reviewer-kit",
+  "spec": "mandatory-evidence-gate",
+  "repo": "https://github.com/stgmt/omp-reviewer-kit.git",
+  "branch": "spec-mandatory-evidence-gate",
+  "createdAt": "2026-12-08T16:34:24.349Z",
+  "owner": "stgmt"
+}
