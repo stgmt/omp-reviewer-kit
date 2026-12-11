@@ -196,6 +196,27 @@ test('Given a BLOCK, When the host saves the report, Then the header says which 
   });
 });
 
+test('Given the reviewer passes but the evidence gate blocks, When the host saves the report, Then it separates the two decisions', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const reasons = ['evidence E1 test path missing from the snapshot: unchanged.test.mjs'];
+    const code = await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      stderr,
+      stdout: sink(),
+      runReview: async () => ({
+        ...reviewed({ pass: false, reasons, text: '## Review\n\nREVIEW_RESULT=PASS' }),
+        verdict: { pass: false, verdict: 'BLOCK', reasons, notes: [], blockKind: 'evidence', markerVerdict: 'PASS' },
+      }),
+    });
+    assert.equal(code, 1);
+    const reportPath = stderr.text().match(/^review: report (.+)$/m)[1];
+    const body = await readFile(reportPath, 'utf8');
+    assert.match(body, /^# reviewer-kit review: BLOCK$/m);
+    assert.match(body, /^- Reviewer result: PASS; host decision: BLOCK \(evidence gate\)$/m);
+  });
+});
+
 test('Given an unprobed environment claim in the report, When the host saves it, Then the claim is recorded as unknown', async () => {
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();

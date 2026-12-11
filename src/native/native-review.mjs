@@ -412,7 +412,6 @@ export async function runNativeReview({
       ? validateEvidenceCitations({
         checks: evidenceResult.checks,
         snapshotDir: dir,
-        changedPaths,
         records: baseEvidence.records,
         recordsName: baseEvidence.manifest?.records,
       })

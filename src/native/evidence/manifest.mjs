@@ -5,7 +5,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -177,18 +177,20 @@ export async function materializeEvidence(snapshotDir, evidence) {
 
 /**
  * Validates the evidence checks' citations against the staged snapshot and the measured records.
- * A check must name a staged test path, a line inside that file, and a record from the measured
- * records; a citation the host cannot find is a block, never a note.
+ * A check must name a test path whose resolved target stays in that snapshot, a line inside that file,
+ * and a record from the measured records; unchanged tests are valid citations, while missing or
+ * escaping paths still block.
  *
- * @param {{ checks?: object[], snapshotDir: string, changedPaths?: string[], records?: string, recordsName?: string }} input
+ * @param {{ checks?: object[], snapshotDir: string, records?: string, recordsName?: string }} input
  * @returns {string[]}
  */
-export function validateEvidenceCitations({ checks, snapshotDir, changedPaths = [], records = '', recordsName = '' } = {}) {
+export function validateEvidenceCitations({ checks, snapshotDir, records = '', recordsName = '' } = {}) {
   const reasons = [];
-  const staged = new Set((Array.isArray(changedPaths) ? changedPaths : []).map(file => String(file).replaceAll('\\', '/')));
   const name = typeof recordsName === 'string' ? recordsName : '';
   const measured = typeof records === 'string' ? records : '';
   const root = path.resolve(snapshotDir);
+  let realRoot = null;
+  try { realRoot = realpathSync(root); } catch { /* a missing snapshot cannot prove any citation */ }
   for (const check of Array.isArray(checks) ? checks : []) {
     const id = String(check?.id ?? '').trim() || '?';
     const testPath = typeof check?.test_path === 'string' ? check.test_path.replaceAll('\\', '/') : '';
@@ -197,10 +199,22 @@ export function validateEvidenceCitations({ checks, snapshotDir, changedPaths = 
     if (!testPath) { reasons.push(`evidence ${id} has no test path`); continue; }
     const resolved = path.resolve(root, testPath);
     if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) { reasons.push(`evidence ${id} test path escapes the snapshot: ${testPath}`); continue; }
-    if (staged.size > 0 && !staged.has(testPath)) { reasons.push(`evidence ${id} test path is not staged: ${testPath}`); continue; }
+    if (!realRoot) { reasons.push(`evidence ${id} test path missing from the snapshot: ${testPath}`); continue; }
+    let realPath;
+    try {
+      realPath = realpathSync(resolved);
+    } catch {
+      reasons.push(`evidence ${id} test path missing from the snapshot: ${testPath}`);
+      continue;
+    }
+    const relativeToRoot = path.relative(realRoot, realPath);
+    if (relativeToRoot === '..' || relativeToRoot.startsWith(`..${path.sep}`) || path.isAbsolute(relativeToRoot)) {
+      reasons.push(`evidence ${id} test path escapes the snapshot: ${testPath}`);
+      continue;
+    }
     let lineCount = 0;
     try {
-      lineCount = readFileSync(resolved, 'utf8').split('\n').length;
+      lineCount = readFileSync(realPath, 'utf8').split('\n').length;
     } catch {
       reasons.push(`evidence ${id} test path missing from the snapshot: ${testPath}`);
       continue;

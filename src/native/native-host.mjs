@@ -226,6 +226,9 @@ function prepareReport(repo, result, env) {
     `- Diff SHA-256: ${result.diffHash}`,
     `- Profile: ${result.profile}; lanes: ${result.lanes.join(', ')}`,
     ...(result.verdict.blockKind ? [`- Block kind: ${result.verdict.blockKind}`] : []),
+    ...(result.verdict.blockKind === 'evidence' && result.verdict.markerVerdict === 'PASS'
+      ? ['- Reviewer result: PASS; host decision: BLOCK (evidence gate)']
+      : []),
     `- Reviewer role/model (OMP resolved): ${result.provenance.role ?? 'none'} / ${result.provenance.model ?? 'none'}`,
     ...fallbackLines(result.fallback, { verdictProduced: result.verdict.markerVerdict != null }),
     `- Staged paths: ${result.changedPaths.length}`,

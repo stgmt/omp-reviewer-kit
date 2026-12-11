@@ -32,22 +32,27 @@ function reviewerWithYield(data) {
   };
 }
 
-async function stagedRepo() {
+async function stagedRepo({ includeUnchangedTest = false } = {}) {
   const repo = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-repo-'));
   git(repo, ['init', '-q']);
   git(repo, ['config', 'user.email', 'test@example.invalid']);
   git(repo, ['config', 'user.name', 'native review evidence test']);
   git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
   await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-  git(repo, ['add', 'base.mjs']);
+  const basePaths = ['base.mjs'];
+  if (includeUnchangedTest) {
+    await writeFile(path.join(repo, 'unchanged.test.mjs'), 'export const assertion = true;\n');
+    basePaths.push('unchanged.test.mjs');
+  }
+  git(repo, ['add', ...basePaths]);
   git(repo, ['commit', '-q', '-m', 'base']);
   await writeFile(path.join(repo, 'feature.mjs'), 'export const feature = 2;\n');
   git(repo, ['add', 'feature.mjs']);
   return repo;
 }
 
-async function stagedRepoWithEvidence(records) {
-  const repo = await stagedRepo();
+async function stagedRepoWithEvidence(records, options = {}) {
+  const repo = await stagedRepo(options);
   const manifest = { schema: 'review-evidence@1', scope: ['feature.mjs'], records: 'records.json', sha256: sha256(records), source: 'human' };
   await mkdir(path.join(repo, 'evidence'), { recursive: true });
   await writeFile(path.join(repo, 'evidence', 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
@@ -174,6 +179,29 @@ test('Given a conflict evidence result, When the review runs, Then the evidence 
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given evidence cites an unchanged base test, When the review runs, Then the citation does not block', async () => {
+  const repo = await stagedRepoWithEvidence('records\n', { includeUnchangedTest: true });
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  const evidence = {
+    status: 'ok',
+    checks: [{ id: 'E1', record: 'records', test_path: 'unchanged.test.mjs', test_line: 1, verdict: 'ok' }],
+  };
+  try {
+    const result = await runNativeReview({
+      repo,
+      kitRoot: KIT_ROOT,
+      parentDir: parent,
+      env: {},
+      stageRunner: stageRunnerWithEvidence(evidence, []),
+    });
+    assert.equal(result.verdict.pass, true, result.verdict.reasons.join('; '));
+    assert.deepEqual(result.verdict.reasons, []);
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
