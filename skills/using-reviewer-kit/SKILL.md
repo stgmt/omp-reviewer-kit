@@ -62,6 +62,25 @@ If an unanswered context request is possible, run `--context show` first; this s
   change.
 - `... stage did not finish within <duration> and was stopped` — the review stalled; the change was
   not judged. Commit again; never report a stall as a finding.
+- `review: EVIDENCE_REQUIRED (...)` or `review: EVIDENCE_STAGED (...)` — the review has not
+  started and no model ran. Evidence is read only from the base revision (HEAD), never from the
+  change being committed, so a manifest or records file staged together with code certifies
+  nothing. Follow the printed steps: run the tests or probe, append the measured rows to the
+  records file named in `evidence/manifest.json`, set the manifest `sha256` to the SHA-256 of
+  the exact records bytes, commit ONLY `evidence/manifest.json` and the records file as a
+  separate base commit, then repeat the original commit. For a merge commit, land that evidence
+  commit on the current branch BEFORE the merge commit, then redo the merge/commit. An
+  owner-approved waiver inside a base manifest (`source: "owner-waived"` with owner, reason,
+  scope and expiry) is the alternative to measured records.
+- `evidence not proven: <ids>`, `evidence contradicted: <ids>` or `evidence reconciliation
+  not proven: <reason>` — a full review ran and the base records do not prove (or contradict) a
+  staged test's expected behaviour; there may be zero code findings. The host prints up to
+  twelve `review: evidence <id> ...` lines (test path and line, and why; any further checks
+  are counted in one more line), and the report's `### Evidence` section carries expected
+  vs observed. The fix is the same
+  evidence-first sequence as above: measure, update the records and the manifest `sha256`,
+  commit only the evidence files first (before a merge commit), then repeat the original commit.
+  Staging the updated records together with the change cannot work — the review reads HEAD.
 
 Never pass `--no-verify` to get past a finding. The single exception is a procedural BLOCK with zero
 findings (for example, the review host itself failed): the bypass covers that one commit and the

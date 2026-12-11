@@ -150,11 +150,19 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     // The verdict line stays byte-identical for every consumer that parses it (`^review: PASS$`,
     // `^review: BLOCK`); a note is an observation of the run and gets its own line.
     log(verdict.pass ? 'review: PASS' : `review: BLOCK (${verdict.reasons.join('; ')})`);
+    // An evidence block names its checks by opaque id (E1, E2, …) in the verdict line; the caller
+    // cannot act on an id, so each unproven or contradicted check is spelled out on its own line
+    // next to the verdict instead of only at the end of the report.
+    const evidenceBlock = !verdict.pass && verdict.blockKind === 'evidence';
+    if (evidenceBlock) for (const line of evidenceCheckLines(result.evidenceReconciliation)) log(line);
     for (const note of Array.isArray(verdict.notes) ? verdict.notes : []) log(`review: note ${note}`);
     log(`review: report ${reportPath}`);
     log(verdict.pass
       ? 'review: next - this commit continues; no action needed'
-      : 'review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused');
+      : evidenceBlock
+        ? 'review: next - evidence first: run the named test(s), append the measured rows to the records file named in evidence/manifest.json, update the manifest sha256 of the exact records bytes, and commit ONLY evidence/manifest.json and the records file first; then repeat this commit, fixing any confirmed findings above in the same repeat'
+        : 'review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused');
+    if (evidenceBlock) log('review: next - for a merge commit, land that evidence commit on the current branch BEFORE the merge commit, then redo the merge/commit; a manifest or records file staged with this change never certifies it, because the review reads evidence only from the base revision (HEAD)');
     log('review: next - never bypass the gate with --no-verify to get past a finding; a stage stopped at its deadline is a stall of the review, not a finding about the change');
     // In context on purpose: the tempting mistake after a BLOCK is to recalibrate an expensive
     // mutation gate for a diff that is about to change again. The gate belongs after the PASS.
@@ -191,6 +199,35 @@ function logRunRecord(log, run) {
   } catch {
     log('review: run record unavailable');
   }
+}
+
+/**
+ * One stderr line per unproven or contradicted evidence check, so the caller sees which test,
+ * which line and why — the BLOCK line itself carries only the check ids. Bounded like the other
+ * rendered evidence: the report's `### Evidence` section keeps every check with expected vs
+ * observed values.
+ *
+ * @param {object|null|undefined} evidence
+ * @returns {string[]}
+ */
+function evidenceCheckLines(evidence) {
+  if (!evidence || typeof evidence !== 'object') return [];
+  const oneLine = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const alarming = (Array.isArray(evidence.checks) ? evidence.checks : [])
+    .filter(check => check?.verdict === 'conflict' || check?.verdict === 'not_proven');
+  const lines = [];
+  if (alarming.length === 0 && evidence.reason && evidence.status !== 'ok') {
+    lines.push(`review: evidence ${oneLine(evidence.status ?? 'unknown')}: ${oneLine(evidence.reason)}`);
+  }
+  for (const check of alarming.slice(0, 12)) {
+    const test = check.test_path
+      ? `; test ${oneLine(check.test_path)}${Number.isSafeInteger(check.test_line) ? `:${check.test_line}` : ''}`
+      : '';
+    const reason = check.reason ? ` - ${oneLine(check.reason)}` : '';
+    lines.push(`review: evidence ${oneLine(check.id ?? 'E?')} ${check.verdict === 'conflict' ? 'contradicted' : 'not proven'}${test}${reason}`);
+  }
+  if (alarming.length > 12) lines.push(`review: evidence ... and ${alarming.length - 12} more check(s) in the report`);
+  return lines;
 }
 
 let cachedKitVersion;

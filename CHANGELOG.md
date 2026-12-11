@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.4] - 2026-12-11
+### Added
+- A manifest or records file staged together with any other change now refuses the commit before any model with `review: EVIDENCE_STAGED`, naming the staged evidence paths and the evidence-first sequence (measure, update the records and the manifest `sha256`, commit only the evidence files first — on the current branch before a merge commit — then repeat the original commit). The verdict still blocks staged evidence when the host is invoked directly.
+### Fixed
+- An evidence BLOCK now prints one `review: evidence <id> ...` line per unproven or contradicted check (up to twelve, test path and line included) and an evidence-first next step, instead of opaque check ids and the generic fix-the-findings line at zero code findings. The structured evidence result is persisted in the review journal, so a replayed verdict still names its checks.
+- The caller-facing contract — the injected instructions and the `using-reviewer-kit` skill — now documents the evidence-first sequence for `EVIDENCE_REQUIRED`, `EVIDENCE_STAGED` and `evidence not proven` blocks, merge order included; the OMP status line recognises the pre-model evidence refusals.
 ## [0.39.3] - 2026-12-11
 ### Fixed
 - Evidence citations may point to unchanged tests present in the frozen staged snapshot; missing and out-of-snapshot paths still block.

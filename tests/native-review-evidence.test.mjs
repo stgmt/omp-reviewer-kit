@@ -257,6 +257,33 @@ test('Given two base evidence sets and one tree, When the review runs, Then the 
   }
 });
 
+test('Given a blocked evidence verdict is journaled, When the same bytes are reviewed again, Then the reused result still carries the unproven checks', async () => {
+  const repo = await stagedRepoWithEvidence('records\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const env = { OMP_REVIEW_KIT_JOURNAL_DIR: path.join(parent, 'journal') };
+    const evidence = {
+      status: 'not_proven',
+      reason: 'records do not cover the feature behaviour',
+      checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'y', verdict: 'not_proven', reason: 'no measured row' }],
+    };
+    const firstCalls = [];
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, firstCalls) });
+    assert.equal(first.verdict.pass, false, first.verdict.reasons.join('; '));
+    assert.equal(first.evidenceReconciliation?.checks?.[0]?.id, 'E1');
+    const secondCalls = [];
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, secondCalls) });
+    assert.equal(second.journal.hit, true, 'the second run must answer from the journal');
+    assert.deepEqual(secondCalls, [], 'a journal hit runs no stage');
+    assert.equal(second.verdict.pass, false);
+    assert.equal(second.evidenceReconciliation?.status, 'not_proven');
+    assert.equal(second.evidenceReconciliation?.checks?.[0]?.id, 'E1');
+    assert.equal(second.evidenceReconciliation?.checks?.[0]?.reason, 'no measured row');
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
 test('Given a whole-run seam and base evidence, When the review runs, Then the seam receives the review assignment', async () => {
   const repo = await stagedRepoWithEvidence('records\n');
   const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
