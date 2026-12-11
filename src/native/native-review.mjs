@@ -9,7 +9,7 @@ import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolv
 import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from './stage-tasks.mjs';
 import { loadBaseEvidence, materializeEvidence, validateEvidenceCitations } from './evidence/manifest.mjs';
 import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
-import { readFallbackEvidence } from './fallback-evidence.mjs';
+import { readFallbackEvidence, readStageTranscript } from './fallback-evidence.mjs';
 import { BUDGET_REASONS, assessDiff, readDiffBudget } from '../domain/diff-budget.mjs';
 import { classifyFilePath } from '../domain/file-class.mjs';
 import { centralizationGroupIds } from '../domain/maintainability-centralization.mjs';
@@ -176,7 +176,7 @@ export async function runNativeReview({
       const stored = await readJournal(journalRoot, key);
       if (verdictReusable(stored, { key })) {
         onProgress(`review: journal hit ${key.slice(0, 12)} (${stored.verdict.verdict}, ${stored.finishedAt ?? 'unknown'})`);
-        return reusedResult({ record: stored, journal: { ...journal, hit: true }, ignoredStagedPaths, startedMs, now });
+        return reusedResult({ record: stored, journal: { ...journal, hit: true, finishedAt: stored.finishedAt ?? null }, ignoredStagedPaths, startedMs, now });
       }
       onProgress(`review: journal miss ${key.slice(0, 12)}`);
     }
@@ -493,6 +493,22 @@ export async function runNativeReview({
     );
     text = appendEvidenceReport(text, evidenceResult, evidenceManifest);
     const finishedMs = now();
+    // Provider-failure diagnostics for the stages that did not complete, read from their own
+    // session transcripts (the synthesis transcript alone cannot say whether a stage's model
+    // chain was walked, or what ended it). Observation only: a missing or unreadable transcript
+    // adds nothing and never changes a verdict or an exit code.
+    const stageDiagnostics = new Map();
+    await Promise.all(stages
+      .filter(stage => stage.recheck !== true && !stageCompleted(stage))
+      .map(async stage => {
+        const parsed = await readStageTranscript(stage.sessionFile ?? null);
+        if (parsed) stageDiagnostics.set(stage, parsed);
+      }));
+    const attemptedModelsOf = diagnostic => [...new Set(
+      (diagnostic?.attempts ?? [])
+        .map(attempt => (attempt.provider && attempt.model ? `${attempt.provider}/${attempt.model}` : null))
+        .filter(Boolean),
+    )].slice(0, 8);
     const stageSummaries = stages.map(stage => ({
       agent: stage.agent,
       lane: stage.lane ?? null,
@@ -510,6 +526,9 @@ export async function runNativeReview({
       requests: stage.requests ?? null,
       contextTokens: stage.contextTokens ?? null,
       counts: stageCounts(stage.data),
+      providerError: stageDiagnostics.get(stage)?.error ?? null,
+      attemptedModels: attemptedModelsOf(stageDiagnostics.get(stage)),
+      fallbackChainLength: stageDiagnostics.get(stage)?.chainLength ?? null,
     }));
     // The journal is written after the verdict and before the caller sees it: a killed run keeps the
     // stages it finished, and a finished review answers the next identical tree in milliseconds.
@@ -521,7 +540,24 @@ export async function runNativeReview({
     if (stalledStage && journalPolicy !== 'off') {
       onProgress(`review: verdict not stored for reuse (${stalledStage.agent ?? 'a stage'} was stopped at its deadline); the next attempt resumes from it`);
     }
-    if (journal.key !== null && journalPolicy !== 'off' && !stalledStage) {
+    // An infrastructure verdict is not stored either: replaying it would answer the next attempt
+    // with the same provider failure in milliseconds and masquerade as a fresh review. Completed
+    // stages are journaled one by one, so the next attempt resumes from the first failed stage.
+    const incompleteStage = stages.find(stage => stage.timedOut === true
+      || stage.aborted === true
+      || (typeof stage.exitCode === 'number' && stage.exitCode !== 0)
+      || stage.structuredStatus === 'unavailable');
+    const reviewerFailed = !reviewerView || reviewer?.aborted === true || reviewer?.exitCode !== 0 || reviewerView.yieldStatus !== 'success' || reviewerView.text == null;
+    // The whole-run seam replays whatever stages its runner reported, failed fixtures included;
+    // the exclusion below is about real stage executions, so it applies only to the host pipeline.
+    const infraStage = perStageRunner !== null ? incompleteStage : null;
+    const infraReviewer = perStageRunner !== null && reviewerFailed;
+    if (!stalledStage && infraStage && journalPolicy !== 'off') {
+      onProgress(`review: verdict not stored for reuse (${infraStage.agent ?? 'a stage'} did not complete); the next attempt resumes from it`);
+    } else if (!stalledStage && !infraStage && infraReviewer && journalPolicy !== 'off') {
+      onProgress('review: verdict not stored for reuse (the reviewer task failed); the next attempt resumes from it');
+    }
+    if (journal.key !== null && journalPolicy !== 'off' && !stalledStage && !infraStage && !infraReviewer) {
       await writeJournal(journalRoot, journal.key, {
         schema: JOURNAL_SCHEMA,
         key: journal.key,
@@ -579,6 +615,16 @@ export async function runNativeReview({
       // The structured evidence result rides along so the host can name the unproven checks on
       // stderr; the verdict alone carries only their opaque ids.
       evidenceReconciliation: evidenceResult,
+      stageFailures: stages.flatMap(stage => {
+        const diagnostic = stageDiagnostics.get(stage);
+        if (!diagnostic) return [];
+        return [{
+          agent: stage.agent ?? null,
+          providerError: diagnostic.error,
+          attemptedModels: attemptedModelsOf(diagnostic),
+          fallbackChainLength: diagnostic.chainLength,
+        }];
+      }),
       runSummary: {
         startedAt: new Date(startedMs).toISOString(),
         finishedAt: new Date(finishedMs).toISOString(),

@@ -304,7 +304,8 @@ export function formatRunDetail(record) {
     lines.push('', 'Stage | Status | Duration | Tokens | Requests | Counts', '--- | --- | --- | --- | --- | ---');
     for (const stage of stages) {
       const counts = Object.entries(stage.counts ?? {}).map(([key, value]) => `${key} ${value}`).join(', ');
-      lines.push(`${stage.agent ?? 'stage'} | ${stage.status ?? 'unknown'} | ${formatDuration(stage.durationMs)} | ${stage.tokens ?? 'unknown'} | ${stage.requests ?? 'unknown'} | ${counts || '-'}`);
+      const failure = stage.providerError ? ` | error: ${stage.providerError}${stage.attemptedModels?.length ? `; attempted ${stage.attemptedModels.join(', ')}` : ''}` : '';
+      lines.push(`${stage.agent ?? 'stage'} | ${stage.status ?? 'unknown'} | ${formatDuration(stage.durationMs)} | ${stage.tokens ?? 'unknown'} | ${stage.requests ?? 'unknown'} | ${counts || '-'}${failure}`);
     }
   }
   if (reasons.length > 0) {

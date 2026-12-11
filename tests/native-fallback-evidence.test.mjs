@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { parseFallbackEvidence, readFallbackEvidence, summarizeProviderError } from '../src/native/fallback-evidence.mjs';
+import { parseFallbackEvidence, parseStageTranscript, readFallbackEvidence, readStageTranscript, summarizeProviderError } from '../src/native/fallback-evidence.mjs';
 
 const CHAIN = '{"type":"session_init","retryFallback":{"primary":"anthropic/claude-haiku-5-5:medium","chain":["openai-codex/gpt-6-luna:xhigh","openrouter/openrouter/free"]}}';
 const ERROR = '{"type":"message","message":{"role":"assistant","stopReason":"error","errorMessage":"403 {\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"permission_error\\"}}"}}';
@@ -60,3 +60,37 @@ test('Given a multi-line provider error, When summarized, Then it becomes one bo
   assert.equal(long.length, 200);
   assert.match(long, /\.\.\.$/);
 });
+const CHAIN5 = '{"type":"session_init","retryFallback":{"primary":"opencode-2/deepseek-v4.1-flash:low","chain":["ripple-deepseek-2/deepseek-v4.1-flash:low","opencode-go/deepseek-v4.1-flash:low","openai-codex/gpt-6-luna:low","opencode-go/subq-savant-1.4-free:low","opencode-go/muse-ember-1.1-free:low"]}}';
+
+test('Given a stage transcript whose chain was walked, When parsed, Then every attempted model and the last provider error are read', () => {
+  const lines = [
+    CHAIN5,
+    '{"type":"message","message":{"role":"user","content":[{"type":"text","text":"verify"}]}}',
+    '{"type":"message","message":{"role":"assistant","provider":"opencode-2","model":"deepseek-v4.1-flash","stopReason":"error","errorStatus":429,"errorMessage":"429 OpenCode Go usage limit reached (monthly)"}}',
+    '{"type":"message","message":{"role":"assistant","provider":"ripple-deepseek-2","model":"deepseek-v4.1-flash","stopReason":"error","errorStatus":429,"errorMessage":"429 OpenCode Go usage limit reached (weekly)"}}',
+    '{"type":"message","message":{"role":"assistant","provider":"openai-codex","model":"gpt-6-luna","stopReason":"toolUse","content":[]}}',
+  ];
+  const parsed = parseStageTranscript(lines.join('\n'));
+  assert.equal(parsed.chainLength, 5);
+  assert.deepEqual(parsed.attempts.map(attempt => `${attempt.provider}/${attempt.model}`), ['opencode-2/deepseek-v4.1-flash', 'ripple-deepseek-2/deepseek-v4.1-flash', 'openai-codex/gpt-6-luna']);
+  assert.match(parsed.error, /^429 .*weekly/);
+});
+
+test('Given a stage that died on its first attempt, When parsed, Then exactly one attempt and its error are reported', () => {
+  const parsed = parseStageTranscript([CHAIN5, '{"type":"message","message":{"role":"assistant","provider":"opencode-2","model":"deepseek-v4.1-flash","stopReason":"error","errorStatus":429,"errorMessage":"429 quota"}}'].join('\n'));
+  assert.equal(parsed.chainLength, 5);
+  assert.equal(parsed.attempts.length, 1);
+  assert.equal(parsed.attempts[0].errorStatus, 429);
+  assert.match(parsed.error, /^429 quota$/);
+});
+
+test('Given an empty or malformed transcript, When parsed, Then nothing is invented', () => {
+  assert.deepEqual(parseStageTranscript(''), { chainLength: null, attempts: [], error: null });
+  assert.deepEqual(parseStageTranscript('not json\n{"type":"message","message":{"role":"user","content":[]}}'), { chainLength: null, attempts: [], error: null });
+});
+
+test('Given a stage transcript path that does not exist, When read, Then it is unknown rather than empty', async () => {
+  assert.equal(await readStageTranscript(null), null);
+  assert.equal(await readStageTranscript(path.join(tmpdir(), 'no-such-stage-session.jsonl')), null);
+});
+

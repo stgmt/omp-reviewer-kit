@@ -25,6 +25,7 @@ export function reviewInstructions({ skill = true } = {}) {
     '- If the commit call is killed or returns no output, never guess PASS or BLOCK and never use `--no-verify`. The review may still be running or already finished: read the newest record in `~/.omp/review-kit-runs/` (`state`, `verdict`, `reasons`, `reportPath`) and open the report.',
     '- No finished verdict? Commit again: finished stages are reused, so the review continues from the first unfinished stage instead of starting over.',
     '- Evidence is read only from the base revision (HEAD), never from the staged change: on `EVIDENCE_REQUIRED`, `EVIDENCE_STAGED` or `evidence not proven`, measure, update the records and the manifest `sha256`, commit only `evidence/*` first (before a merge commit), then repeat the original commit; staging records with the change certifies nothing.',
+    '- An infrastructure BLOCK is a provider/model failure, not a finding: the `review: stage ... failed` lines name the error, the attempted models and the fallback chain — quote them, fix quota or routing, and commit again; never kill the host process or pass `--no-verify`. A `review: journal replay` line means the verdict came from the journal without running models.',
     '- Never bypass a finding with `--no-verify`; the one exception is a procedural BLOCK with zero findings, with the reason in the commit message.',
   ];
   if (skill) lines.push('- Full procedure: the `using-reviewer-kit` skill.');

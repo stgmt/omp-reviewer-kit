@@ -155,13 +155,19 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     // next to the verdict instead of only at the end of the report.
     const evidenceBlock = !verdict.pass && verdict.blockKind === 'evidence';
     if (evidenceBlock) for (const line of evidenceCheckLines(result.evidenceReconciliation)) log(line);
+    // A failed stage names its provider error and its actually-attempted models here, next to the
+    // verdict: the caller must not have to open session transcripts to learn whether fallback ran.
+    if (!verdict.pass) for (const line of stageFailureLines(result)) log(line);
+    if (result.journal?.hit) log(`review: journal replay (verdict stored ${result.journal.finishedAt ?? 'unknown'}; OMP_REVIEW_KIT_JOURNAL=off forces fresh stages)`);
     for (const note of Array.isArray(verdict.notes) ? verdict.notes : []) log(`review: note ${note}`);
     log(`review: report ${reportPath}`);
     log(verdict.pass
       ? 'review: next - this commit continues; no action needed'
       : evidenceBlock
         ? 'review: next - evidence first: run the named test(s), append the measured rows to the records file named in evidence/manifest.json, update the manifest sha256 of the exact records bytes, and commit ONLY evidence/manifest.json and the records file first; then repeat this commit, fixing any confirmed findings above in the same repeat'
-        : 'review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused');
+        : verdict.blockKind === 'infrastructure'
+          ? 'review: next - infrastructure failure, not a finding about the change: fix the provider/model error above and commit again; completed stages are reused'
+          : 'review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused');
     if (evidenceBlock) log('review: next - for a merge commit, land that evidence commit on the current branch BEFORE the merge commit, then redo the merge/commit; a manifest or records file staged with this change never certifies it, because the review reads evidence only from the base revision (HEAD)');
     log('review: next - never bypass the gate with --no-verify to get past a finding; a stage stopped at its deadline is a stall of the review, not a finding about the change');
     // In context on purpose: the tempting mistake after a BLOCK is to recalibrate an expensive
@@ -210,6 +216,46 @@ function logRunRecord(log, run) {
  * @param {object|null|undefined} evidence
  * @returns {string[]}
  */
+/** Collapse a diagnostic value to one bounded stderr line: model output is never trusted multiline. */
+function singleLine(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+/**
+ * One stderr line per stage that did not complete, from its own transcript diagnostics: the
+ * provider error that ended it, the models actually attempted, and the fallback chain OMP had
+ * installed for it. A caller must never have to guess whether fallback was walked, or invent a
+ * wait time the transcript does not contain. On a journal replay the same lines are rebuilt
+ * from the stored stage summaries, which carry the same fields.
+ *
+ * @param {object} result
+ * @returns {string[]}
+ */
+function stageFailureLines(result) {
+  const lines = [];
+  const failures = Array.isArray(result?.stageFailures) && result.stageFailures.length > 0
+    ? result.stageFailures
+    : (Array.isArray(result?.stages)
+      ? result.stages.filter(stage => stage?.providerError)
+        .map(stage => ({ agent: stage.agent, providerError: stage.providerError, attemptedModels: stage.attemptedModels, fallbackChainLength: stage.fallbackChainLength }))
+      : []);
+  for (const failure of failures.slice(0, 6)) {
+    const attempted = Array.isArray(failure?.attemptedModels) ? failure.attemptedModels : [];
+    const parts = [`review: stage ${singleLine(failure?.agent ?? 'unknown')} failed: ${singleLine(failure?.providerError ?? 'no provider error recorded')}`];
+    if (attempted.length > 0) parts.push(`attempted ${attempted.map(singleLine).join(', ')}`);
+    if (typeof failure?.fallbackChainLength === 'number') parts.push(`fallback chain ${failure.fallbackChainLength}, attempted ${attempted.length} model(s)`);
+    lines.push(parts.join('; '));
+  }
+  const fallback = result?.fallback;
+  if (fallback?.error) {
+    const parts = [`review: reviewer failed: ${singleLine(fallback.error)}`];
+    if (fallback.requested) parts.push(`requested ${singleLine(fallback.requested)}`);
+    if (typeof fallback.chainLength === 'number') parts.push(`fallback chain ${fallback.chainLength}, applied=${fallback.applied === true}`);
+    lines.push(parts.join('; '));
+  }
+  return lines;
+}
+
 function evidenceCheckLines(evidence) {
   if (!evidence || typeof evidence !== 'object') return [];
   const oneLine = value => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -412,5 +458,12 @@ export function interruptOnSignals(run, options = {}) {
 }
 
 if (isMainModule(import.meta.url)) {
-  process.exitCode = await main(process.argv.slice(2), { interrupts: true, requirePreparedContext: true });
+  const code = await main(process.argv.slice(2), { interrupts: true, requirePreparedContext: true });
+  process.exitCode = code;
+  // The verdict, the published report and the run record are complete when main settles. OMP
+  // session timers/sockets can keep Bun's event loop alive long past that point (a linger
+  // observed after provider-fallback sessions), which leaves the launcher — and the calling
+  // commit — hanging on a verdict that already exists. Exit explicitly after a short flush
+  // grace instead of lingering until killed; an unref'd timer still fires while the loop is held.
+  setTimeout(() => process.exit(code), 250).unref();
 }

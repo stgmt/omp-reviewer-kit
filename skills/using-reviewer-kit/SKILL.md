@@ -82,6 +82,18 @@ If an unanswered context request is possible, run `--context show` first; this s
   commit only the evidence files first (before a merge commit), then repeat the original commit.
   Staging the updated records together with the change cannot work — the review reads HEAD.
 
+- An infrastructure BLOCK (`reviewer task exit 1`, `review: stage ... failed: ...` lines,
+  `fallback chain ...`) is a provider/model failure, not a finding about your change. The host
+  prints, per failed stage, the provider error, the models actually attempted and the installed
+  fallback chain length — quote those lines instead of guessing a wait time or a quota.
+  `applied=false` with `attempted 1 model(s)` means no fallback model was tried (candidates may
+  be suppressed after earlier failures in the same run; a new commit starts a new host process).
+  A `review: journal replay ...` line means the verdict came from the journal without running
+  models; `OMP_REVIEW_KIT_JOURNAL=off` forces fresh stages. Infrastructure verdicts are not
+  journaled, so a plain recommit resumes from the first failed stage. Never kill host processes
+  to unstick a commit: if the verdict is already printed, read the newest run record in
+  `~/.omp/review-kit-runs/` and report its exact diagnostic.
+
 Never pass `--no-verify` to get past a finding. The single exception is a procedural BLOCK with zero
 findings (for example, the review host itself failed): the bypass covers that one commit and the
 reason is recorded in the commit message.

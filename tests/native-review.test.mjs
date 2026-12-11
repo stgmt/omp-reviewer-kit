@@ -134,7 +134,7 @@ test('Given the reviewer passes with every stage completed, When the review runs
     assert.deepEqual(result.verdict.reasons, []);
     assert.deepEqual(result.provenance, { role: 'task', model: 'm' });
     assert.deepEqual(result.fallback, { applied: false, requested: null, chainLength: null, error: null });
-    const timing = { durationMs: null, tokens: null, requests: null, contextTokens: null, timedOut: false, timeoutMs: null };
+    const timing = { durationMs: null, tokens: null, requests: null, contextTokens: null, timedOut: false, timeoutMs: null, providerError: null, attemptedModels: [], fallbackChainLength: null };
     assert.deepEqual(result.stages, [
       { agent: 'review-context-scout', lane: null, exitCode: 0, aborted: false, structuredStatus: 'valid', role: 'task', model: 'm', ...timing, counts: {} },
       { agent: 'review-risk-hunter', lane: null, exitCode: 0, aborted: false, structuredStatus: 'valid', role: 'task', model: 'm', ...timing, counts: {} },

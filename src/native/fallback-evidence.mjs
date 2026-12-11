@@ -60,6 +60,63 @@ export function parseFallbackEvidence(text) {
 }
 
 /**
+ * Reads one stage's session log the same fail-open way: an unreadable log is unknown evidence,
+ * never a claim that the stage had no provider error.
+ *
+ * @param {string|null|undefined} file
+ * @returns {Promise<{ chainLength: number|null, attempts: Array<{ provider: string|null, model: string|null, errorStatus: number|null, error: string|null }>, error: string|null }|null>}
+ */
+export async function readStageTranscript(file) {
+  if (!file) return null;
+  let text;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch {
+    return null;
+  }
+  return parseStageTranscript(text);
+}
+
+/**
+ * One stage transcript reduced to what a caller needs after a failure: the fallback chain OMP
+ * installed for the task, every model actually attempted (in order), and the last provider error
+ * summarized to one bounded line. Ready-made counts keep the caller from inventing them.
+ *
+ * @param {string} text
+ * @returns {{ chainLength: number|null, attempts: Array<{ provider: string|null, model: string|null, errorStatus: number|null, error: string|null }>, error: string|null }}
+ */
+export function parseStageTranscript(text) {
+  let chainLength = null;
+  const attempts = [];
+  let error = null;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const chain = record?.retryFallback?.chain;
+    if (chainLength === null && record?.type === 'session_init' && Array.isArray(chain)) {
+      chainLength = chain.length;
+    }
+    const message = record?.type === 'message' ? record.message : undefined;
+    if (message?.role !== 'assistant') continue;
+    const failed = message.stopReason === 'error';
+    const summarized = failed ? summarizeProviderError(message.errorMessage) : null;
+    attempts.push({
+      provider: typeof message.provider === 'string' ? message.provider : null,
+      model: typeof message.model === 'string' ? message.model : null,
+      errorStatus: typeof message.errorStatus === 'number' ? message.errorStatus : null,
+      error: summarized,
+    });
+    if (summarized) error = summarized;
+  }
+  return { chainLength, attempts, error };
+}
+
+/**
  * One bounded line: the status and the provider's own message, collapsed to a single line so it
  * fits a report header. The request id and the rest of the body are dropped by the cut.
  *

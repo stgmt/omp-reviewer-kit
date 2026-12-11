@@ -2787,7 +2787,7 @@
       ],
       "ancestors": [],
       "mutantHash": "9978c912b3a77fb8e46ec008b5ed0dd567d520ecabf126cd3d6f14fff216b0d7",
-      "testHash": "99bbc82618557f69455db6a2ed5c9885bc3bdaa77f04bc282b29f6d06de239af"
+      "testHash": "1d8360496c0f4f18beacc88ff6d5c2dae6a4704dab618186cb4c414e3ffc31fa"
     },
     "run-record-block-recorded-passed": {
       "testFile": "tests/review-run-summary.test.mjs",
@@ -2796,7 +2796,7 @@
       ],
       "ancestors": [],
       "mutantHash": "84e7e361af85fb84d67e7b7be5ef96477784b56c366b7b56b3fb05d4aefa5341",
-      "testHash": "99bbc82618557f69455db6a2ed5c9885bc3bdaa77f04bc282b29f6d06de239af"
+      "testHash": "1d8360496c0f4f18beacc88ff6d5c2dae6a4704dab618186cb4c414e3ffc31fa"
     },
     "run-record-array-counts-lost": {
       "testFile": "tests/review-run-summary.test.mjs",
@@ -2805,7 +2805,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8504fce87aaee86af7676f0b7e4ff0cc98b75cc7fdcc060bd722ac4ba797c77d",
-      "testHash": "99bbc82618557f69455db6a2ed5c9885bc3bdaa77f04bc282b29f6d06de239af"
+      "testHash": "1d8360496c0f4f18beacc88ff6d5c2dae6a4704dab618186cb4c414e3ffc31fa"
     },
     "run-record-legacy-schema-accepted": {
       "testFile": "tests/review-run-store.test.mjs",
@@ -2841,7 +2841,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ac5d7f589327d34127a38e934dffc79978a22553dc170edb7a6bffb31c9992aa",
-      "testHash": "80d364eecfa6e48ef13c4676aed758edb45155989aa09b5cf4ad85e62785b8db"
+      "testHash": "0a7723abd000cbcca02f3929b2874f44534db91628acc37785cf1b827ef2bad7"
     },
     "run-record-newest-pruned": {
       "testFile": "tests/mutation-certificate-store.test.mjs",
@@ -3129,7 +3129,7 @@
       ],
       "ancestors": [],
       "mutantHash": "a81ec57b055de1f11192ebd1ab50d909d7a023758bb280036fbac8eebc5cd6d3",
-      "testHash": "99bbc82618557f69455db6a2ed5c9885bc3bdaa77f04bc282b29f6d06de239af"
+      "testHash": "1d8360496c0f4f18beacc88ff6d5c2dae6a4704dab618186cb4c414e3ffc31fa"
     },
     "layout-required-report-envelope-missing": {
       "testFile": "tests/layout-required.test.mjs",
@@ -4589,7 +4589,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bdc9c5d7b6d3d41d6fe222bbc4e349f3e8ea0c0d4d93f53d46f05f50527b203c",
-      "testHash": "80d364eecfa6e48ef13c4676aed758edb45155989aa09b5cf4ad85e62785b8db"
+      "testHash": "0a7723abd000cbcca02f3929b2874f44534db91628acc37785cf1b827ef2bad7"
     },
     "native-verdict-still-present-ignored": {
       "testFile": "tests/native-verdict.test.mjs",
@@ -4607,7 +4607,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8a326e407ab8b4a5ab74bbd032a5e25daeda545e5afdf1a7cdd56b329d43e178",
-      "testHash": "302d59928145b931eac1717e0ba8a023f4d1180c7f39c83a6699331656e7aa15"
+      "testHash": "fd989fea054d448d5dfa7b4eec364eaf5adda16b2370c965ee0cd695a77365a9"
     },
     "verifier-duplicates-dropped": {
       "testFile": "tests/stage-tasks.test.mjs",
@@ -4769,7 +4769,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bea800f9b459b3439a36f1bfc16940e385d4d40f4c63a294e945238f9e0d3c03",
-      "testHash": "302d59928145b931eac1717e0ba8a023f4d1180c7f39c83a6699331656e7aa15"
+      "testHash": "fd989fea054d448d5dfa7b4eec364eaf5adda16b2370c965ee0cd695a77365a9"
     },
     "verdict-coverage-decision-counted": {
       "testFile": "tests/native-verdict.test.mjs",
@@ -4805,7 +4805,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b9b49e52666136c2783c169bd69a237a4a4c3e4bd5a9ed7e70ea484bd62e971f",
-      "testHash": "302d59928145b931eac1717e0ba8a023f4d1180c7f39c83a6699331656e7aa15"
+      "testHash": "fd989fea054d448d5dfa7b4eec364eaf5adda16b2370c965ee0cd695a77365a9"
     },
     "maintainability-precision-foreign-ignored": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -5076,7 +5076,7 @@
       ],
       "ancestors": [],
       "mutantHash": "6c18ef846a06c659c9a7fc3bef5ff2a34e0c7ff190c7114995da646976c3426d",
-      "testHash": "80d364eecfa6e48ef13c4676aed758edb45155989aa09b5cf4ad85e62785b8db"
+      "testHash": "0a7723abd000cbcca02f3929b2874f44534db91628acc37785cf1b827ef2bad7"
     },
     "agent-tool-error-unknown-rule-removed": {
       "testFile": "tests/agent-contract.test.mjs",
@@ -5139,7 +5139,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c3433f44b072dd9c9fe113fd1825a4b31012b8bf94063da0e5ad5e18bc564f27",
-      "testHash": "9b601d739275e68c704a973720cb477756af12b67b04e3aedb42f591874138c2"
+      "testHash": "f8d10c19770a519bb009643a13d4a56c11bcdf829d5d10a1a79d93a59eba95e4"
     },
     "native-review-evidence-citations-dropped": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5148,7 +5148,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8421d4eb32d070b0732aa67211ad9056ddd8ea3946081f3cb3d3e91173974ae9",
-      "testHash": "9b601d739275e68c704a973720cb477756af12b67b04e3aedb42f591874138c2"
+      "testHash": "f8d10c19770a519bb009643a13d4a56c11bcdf829d5d10a1a79d93a59eba95e4"
     },
     "evidence-task-records-hash": {
       "testFile": "tests/evidence-verdict.test.mjs",
@@ -5175,7 +5175,7 @@
       ],
       "ancestors": [],
       "mutantHash": "5eb67e8c66e12d579a1bf6f246a95cae3ab4e9e81e56af592e8a062f56c8418b",
-      "testHash": "9b601d739275e68c704a973720cb477756af12b67b04e3aedb42f591874138c2"
+      "testHash": "f8d10c19770a519bb009643a13d4a56c11bcdf829d5d10a1a79d93a59eba95e4"
     },
     "manifest-invalid-json-null": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5229,7 +5229,7 @@
       ],
       "ancestors": [],
       "mutantHash": "4961916e07833f92592f674fdd9c1a13a2cbe2ed5a27dff6c588a1427b978671",
-      "testHash": "9b601d739275e68c704a973720cb477756af12b67b04e3aedb42f591874138c2"
+      "testHash": "f8d10c19770a519bb009643a13d4a56c11bcdf829d5d10a1a79d93a59eba95e4"
     },
     "manifest-evidence-git-env-dropped": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5247,7 +5247,7 @@
       ],
       "ancestors": [],
       "mutantHash": "36562372d52a7266cbf7267ccc7a0b874287c68cea3ba00533a4f4ce494983e7",
-      "testHash": "9b601d739275e68c704a973720cb477756af12b67b04e3aedb42f591874138c2"
+      "testHash": "f8d10c19770a519bb009643a13d4a56c11bcdf829d5d10a1a79d93a59eba95e4"
     },
     "native-review-evidence-unborn-head-mislabeled": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5256,7 +5256,7 @@
       ],
       "ancestors": [],
       "mutantHash": "71e3165790ac16277bde55265181e2816c819aaca4bb6959521de7342ec9cb0f",
-      "testHash": "9b601d739275e68c704a973720cb477756af12b67b04e3aedb42f591874138c2"
+      "testHash": "f8d10c19770a519bb009643a13d4a56c11bcdf829d5d10a1a79d93a59eba95e4"
     },
     "evidence-citation-missing-test-accepted": {
       "testFile": "tests/evidence-manifest.test.mjs",
