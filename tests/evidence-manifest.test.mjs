@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -106,16 +106,16 @@ test('an unreadable repository is failed, while a missing manifest is missing', 
   }
 });
 
-test('citations must name a staged test line and a measured record', () => {
+test('Given evidence citations, When test paths are checked against the staged snapshot, Then unchanged paths are accepted only if present and line and record checks still apply', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'review-evidence-citation-'));
   try {
     mkdirSync(path.join(dir, 'gateway', 'service'), { recursive: true });
     writeFileSync(path.join(dir, 'gateway', 'service', 'cache_history_test.go'), 'one\ntwo\nthree\n');
+    writeFileSync(path.join(dir, 'b.mjs'), 'unchanged test line\n');
     const records = '{"forecast_before":800,"next_cached":3584}\n';
     const valid = validateEvidenceCitations({
       checks: [{ id: 'E1', record: '{"forecast_before":800', test_path: 'gateway/service/cache_history_test.go', test_line: 2, verdict: 'conflict' }],
       snapshotDir: dir,
-      changedPaths: ['gateway/service/cache_history_test.go'],
       records,
       recordsName: 'records.json',
     });
@@ -123,24 +123,28 @@ test('citations must name a staged test line and a measured record', () => {
     const invalid = validateEvidenceCitations({
       checks: [{ id: 'E9', record: 'FAKE ROW', test_path: 'gateway/service/cache_history_test.go', test_line: 999999, verdict: 'conflict' }],
       snapshotDir: dir,
-      changedPaths: ['gateway/service/cache_history_test.go'],
       records,
       recordsName: 'records.json',
     });
     assert.match(invalid.join('\n'), /test line 999999/);
     assert.match(invalid.join('\n'), /record citation is not a measured excerpt from records\.json/);
-    const notStaged = validateEvidenceCitations({
+    const unchanged = validateEvidenceCitations({
       checks: [{ id: 'E2', record: '{"forecast_before":800', test_path: 'b.mjs', test_line: 1, verdict: 'ok' }],
       snapshotDir: dir,
-      changedPaths: ['gateway/service/cache_history_test.go'],
       records,
       recordsName: 'records.json',
     });
-    assert.match(notStaged.join('\n'), /test path is not staged/);
-    const escaped = validateEvidenceCitations({
-      checks: [{ id: 'E3', record: '{"forecast_before":800', test_path: '../outside_test.go', test_line: 1, verdict: 'ok' }],
+    assert.deepEqual(unchanged, [], 'an unchanged test in the staged snapshot can support the evidence citation');
+    const missing = validateEvidenceCitations({
+      checks: [{ id: 'E3', test_path: 'missing.mjs', test_line: 1, verdict: 'ok' }],
       snapshotDir: dir,
-      changedPaths: ['gateway/service/cache_history_test.go'],
+      records,
+      recordsName: 'records.json',
+    });
+    assert.match(missing.join('\n'), /test path missing from the snapshot: missing\.mjs/);
+    const escaped = validateEvidenceCitations({
+      checks: [{ id: 'E4', record: '{"forecast_before":800', test_path: '../outside_test.go', test_line: 1, verdict: 'ok' }],
+      snapshotDir: dir,
       records,
       recordsName: 'records.json',
     });
@@ -148,7 +152,6 @@ test('citations must name a staged test line and a measured record', () => {
     const emptyPath = validateEvidenceCitations({
       checks: [{ id: 'E4', record: '{"forecast_before":800', test_path: '', test_line: 1, verdict: 'ok' }],
       snapshotDir: dir,
-      changedPaths: ['gateway/service/cache_history_test.go'],
       records,
       recordsName: 'records.json',
     });
@@ -156,13 +159,29 @@ test('citations must name a staged test line and a measured record', () => {
     const okShort = validateEvidenceCitations({
       checks: [{ id: 'E5', record: 'row 1', test_path: 'gateway/service/cache_history_test.go', test_line: 1, verdict: 'ok' }],
       snapshotDir: dir,
-      changedPaths: ['gateway/service/cache_history_test.go'],
       records,
       recordsName: 'records.json',
     });
     assert.deepEqual(okShort, []);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given a test path through a snapshot link, When evidence is validated, Then an external target is rejected', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'review-evidence-symlink-snapshot-'));
+  const outside = mkdtempSync(path.join(tmpdir(), 'review-evidence-symlink-outside-'));
+  try {
+    writeFileSync(path.join(outside, 'outside.test.mjs'), 'outside test\n');
+    symlinkSync(outside, path.join(dir, 'linked-tests'), 'junction');
+    const reasons = validateEvidenceCitations({
+      checks: [{ id: 'E8', test_path: 'linked-tests/outside.test.mjs', test_line: 1, verdict: 'ok' }],
+      snapshotDir: dir,
+    });
+    assert.match(reasons.join('\\n'), /escapes the snapshot/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmSync(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
