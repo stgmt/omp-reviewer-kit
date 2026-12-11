@@ -1,4 +1,4 @@
-// omp-reviewer-kit runner v0.39.3
+// omp-reviewer-kit runner v0.39.4
 // omp-reviewer-kit runner: the Node launcher of the native review. The review runs under Bun in
 // src/native/native-host.mjs because OMP's library is a Bun package. The launcher checks Bun and
 // prepares the pinned library outside the repository when a host install does not include it.
@@ -250,6 +250,22 @@ function evidenceRequired({ reason, changedPaths, launcher }) {
   ].join('\n'));
 }
 
+function evidenceStaged({ stagedPaths, changedPaths, launcher }) {
+  process.stderr.write([
+    `review: EVIDENCE_STAGED (${stagedPaths.join(', ')}); review has not started`,
+    'Evidence is read only from the base revision (HEAD): a manifest or records file staged with this change cannot certify it, so the review has not started and no model ran.',
+    `Changed paths: ${changedPaths.join(', ')}`,
+    'Do this instead, in order:',
+    '  1. Run the tests or probe that measure the changed behaviour and append the measured rows to the records file named in evidence/manifest.json (no manifest yet? create the template with the bootstrap command below).',
+    '  2. Set the manifest sha256 to the SHA-256 of the exact records bytes.',
+    '  3. Commit ONLY evidence/manifest.json and its records file, as a separate base commit.',
+    '  4. For a merge commit: land that evidence commit on the current branch BEFORE the merge commit, then redo the merge/commit.',
+    '  5. Repeat the original commit.',
+    `Bootstrap template (only when no manifest exists yet): ${launcher} --evidence init`,
+    '',
+  ].join('\n'));
+}
+
 async function evidenceInit({ repo, env }) {
   const scope = await captureStagedScope({ repo, env });
   const changed = scope.paths.filter(file => file !== 'evidence/manifest.json' && !file.startsWith('evidence/'));
@@ -305,6 +321,15 @@ async function main(argv) {
     const evidenceOnly = changedPaths.length > 0
       && changedPaths.every(file => file === 'evidence/manifest.json' || file.startsWith('evidence/'));
     if (!evidenceOnly && changedPaths.length > 0) {
+      // Staged evidence mixed into another change can never certify it (the host reads HEAD only),
+      // and that fact is deterministic: refuse before any model with the evidence-first recipe
+      // instead of spending a full review to say the same thing at the verdict.
+      const stagedEvidencePaths = changedPaths.filter(file => file === 'evidence/manifest.json' || file.startsWith('evidence/'));
+      if (stagedEvidencePaths.length > 0) {
+        evidenceStaged({ stagedPaths: stagedEvidencePaths, changedPaths, launcher: launcherFor(scope.repo) });
+        process.exitCode = 1;
+        return;
+      }
       const evidence = loadBaseEvidence({ repo: scope.repo, changedPaths, env });
       if (evidence.status === 'missing' || evidence.status === 'failed') {
         evidenceRequired({ reason: evidence.reason, changedPaths, launcher: launcherFor(scope.repo) });

@@ -552,6 +552,9 @@ export async function runNativeReview({
         stages: stageSummaries,
         maintainability,
         contract,
+        // Persisted with the verdict so a journal replay can still name the unproven checks:
+        // the stored record is the only evidence a reused result has.
+        evidenceReconciliation: evidenceResult,
       });
       pruneJournals(journalRoot).catch(() => {});
     }
@@ -573,6 +576,9 @@ export async function runNativeReview({
       verdict,
       maintainability,
       contract,
+      // The structured evidence result rides along so the host can name the unproven checks on
+      // stderr; the verdict alone carries only their opaque ids.
+      evidenceReconciliation: evidenceResult,
       runSummary: {
         startedAt: new Date(startedMs).toISOString(),
         finishedAt: new Date(finishedMs).toISOString(),
@@ -744,6 +750,7 @@ function reusedResult({ record, journal, ignoredStagedPaths, startedMs, now }) {
     verdict: record?.verdict ?? { pass: false, verdict: 'BLOCK', reasons: ['journal verdict missing'] },
     maintainability: record?.maintainability ?? null,
     contract: record?.contract ?? null,
+    evidenceReconciliation: record?.evidenceReconciliation ?? null,
     runSummary: {
       startedAt: new Date(startedMs).toISOString(),
       finishedAt: new Date(finishedMs).toISOString(),

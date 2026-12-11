@@ -17,7 +17,7 @@ function sink() {
   return { write: text => written.push(text), text: () => written.join('') };
 }
 
-function reviewed({ pass, reasons = [], notes = [], text, fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
+function reviewed({ pass, reasons = [], notes = [], text, blockKind, evidenceReconciliation = null, fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
   const marker = typeof text === 'string' && /^REVIEW_RESULT=(?:PASS|BLOCK)$/m.test(text) ? (pass ? 'PASS' : 'BLOCK') : null;
   return {
     staged: true,
@@ -29,7 +29,8 @@ function reviewed({ pass, reasons = [], notes = [], text, fallback = { applied: 
     fallback,
     stages: [{ agent: 'review-context-scout', exitCode: 0, aborted: false, structuredStatus: 'valid', role: 'task', model: 'resolved-model' }],
     text,
-    verdict: { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, blockKind: pass ? null : 'finding', markerVerdict: marker },
+    verdict: { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, blockKind: pass ? null : (blockKind ?? 'finding'), markerVerdict: marker },
+    evidenceReconciliation,
   };
 }
 
@@ -95,6 +96,33 @@ test('Given the review blocks, When the host runs, Then it exits 1 and names eve
     assert.equal(code, 1);
     assert.match(stderr.text(), /^review: BLOCK \(reviewer verdict BLOCK; no completed stage evidence for review-finding-verifier\)$/m);
     assert.match(stderr.text(), /^review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused$/m);
+  });
+});
+
+test('Given an evidence block, When the host runs, Then it names the unproven checks and the evidence-first next step instead of the generic fix line', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const code = await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({
+        pass: false,
+        reasons: ['evidence not proven: E3'],
+        blockKind: 'evidence',
+        evidenceReconciliation: {
+          status: 'not_proven',
+          reason: 'records do not cover the repeated seed',
+          checks: [{ id: 'E3', record: 'records.md: seed row', test_path: 'provision_test.go', test_line: 412, expected: 'second seed keeps the row', observed: 'no row', verdict: 'not_proven', reason: 'no measured row for the repeated seed' }],
+        },
+        text: '## Review\n\nREVIEW_RESULT=BLOCK',
+      }),
+    });
+    assert.equal(code, 1);
+    assert.match(stderr.text(), /^review: evidence E3 not proven; test provision_test\.go:412 - no measured row for the repeated seed$/m);
+    assert.match(stderr.text(), /^review: next - evidence first:.*commit ONLY evidence\/manifest\.json and the records file first/m);
+    assert.match(stderr.text(), /BEFORE the merge commit/);
+    assert.doesNotMatch(stderr.text(), /^review: next - fix the confirmed findings/m);
   });
 });
 

@@ -208,6 +208,29 @@ test('Given a base revision without a manifest or waiver, When a documentation-o
   }
 });
 
+test('Given evidence staged together with a code change, When a commit runs, Then the hook refuses with EVIDENCE_STAGED before any model', async () => {
+  const fx = await hookRepo({ OMP_REVIEW_KIT_BUN: path.join(tmpdir(), 'omp-e2e-no-such-bun', 'bun') });
+  try {
+    const head = git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim();
+    await writeFile(path.join(fx.repo, 'feature.mjs'), 'export const value = 1;\n');
+    const manifestPath = path.join(fx.repo, 'evidence', 'manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    manifest.waiver.reason = 'updated waiver';
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    assert.equal(git(fx.repo, ['add', 'feature.mjs', 'evidence/manifest.json']).status, 0);
+    const commit = git(fx.repo, ['commit', '-q', '-m', 'feature with staged evidence'], fx.envWith);
+    assert.notEqual(commit.status, 0);
+    const output = `${commit.stdout}${commit.stderr}`;
+    assert.match(output, /^review: EVIDENCE_STAGED \(evidence\/manifest\.json\); review has not started$/m);
+    assert.match(output, /Commit ONLY evidence\/manifest\.json and its records file/);
+    assert.match(output, /BEFORE the merge commit/);
+    assert.doesNotMatch(output, /bun is required|CONTEXT_REQUIRED/);
+    assert.equal(git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim(), head, 'a refused gate never creates a commit');
+  } finally {
+    await fx.cleanup();
+  }
+});
+
 test('Given no evidence, When the caller runs --evidence init and commits only the evidence, Then the bootstrap commit and the original commit pass the evidence gate', async () => {
   const fx = await hookRepo({ OMP_REVIEW_KIT_BUN: path.join(tmpdir(), 'omp-e2e-no-such-bun', 'bun') }, { evidence: false });
   try {
