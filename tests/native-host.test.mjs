@@ -7,6 +7,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import { main, interruptOnSignals } from '../src/native/native-host.mjs';
 import { readRunRecords } from '../src/infra/review-run-store.mjs';
 
@@ -17,7 +18,7 @@ function sink() {
   return { write: text => written.push(text), text: () => written.join('') };
 }
 
-function reviewed({ pass, reasons = [], notes = [], text, blockKind, evidenceReconciliation = null, fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
+function reviewed({ pass, reasons = [], notes = [], text, blockKind, evidenceReconciliation = null, journal = null, stageFailures = null, fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
   const marker = typeof text === 'string' && /^REVIEW_RESULT=(?:PASS|BLOCK)$/m.test(text) ? (pass ? 'PASS' : 'BLOCK') : null;
   return {
     staged: true,
@@ -31,6 +32,8 @@ function reviewed({ pass, reasons = [], notes = [], text, blockKind, evidenceRec
     text,
     verdict: { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, blockKind: pass ? null : (blockKind ?? 'finding'), markerVerdict: marker },
     evidenceReconciliation,
+    journal,
+    stageFailures,
   };
 }
 
@@ -126,6 +129,57 @@ test('Given an evidence block, When the host runs, Then it names the unproven ch
   });
 });
 
+test('Given an infrastructure block, When the host runs, Then it names the failed stage, its provider error and the attempted models instead of the generic fix line', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const code = await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({
+        pass: false,
+        reasons: ['reviewer task exit 1', 'no completed stage evidence for review-finding-verifier'],
+        blockKind: 'infrastructure',
+        fallback: { applied: false, requested: 'opencode-2/deepseek-v4.1-flash:low', chainLength: 5, error: '429 OpenCode Go usage limit reached (monthly, resets in 6d 10h)' },
+        stageFailures: [{ agent: 'review-finding-verifier', providerError: '429 OpenCode Go usage limit reached (monthly, resets in 6d 10h)', attemptedModels: ['opencode-2/deepseek-v4.1-flash'], fallbackChainLength: 5 }],
+        text: '## Review\n\nREVIEW_RESULT=BLOCK',
+      }),
+    });
+    assert.equal(code, 1);
+    assert.ok(stderr.text().includes('review: stage review-finding-verifier failed: 429 OpenCode Go usage limit reached (monthly, resets in 6d 10h); attempted opencode-2/deepseek-v4.1-flash; fallback chain 5, attempted 1 model(s)'), stderr.text());
+    assert.ok(stderr.text().includes('review: reviewer failed: 429 OpenCode Go usage limit reached (monthly, resets in 6d 10h); requested opencode-2/deepseek-v4.1-flash:low; fallback chain 5, applied=false'), stderr.text());
+    assert.match(stderr.text(), /^review: next - infrastructure failure, not a finding about the change/m);
+    assert.doesNotMatch(stderr.text(), /^review: next - fix the confirmed findings/m);
+  });
+});
+
+test('Given a verdict replayed from the journal, When the host runs, Then it says so next to the verdict line', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const code = await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({ pass: true, text: '## Review\n\nREVIEW_RESULT=PASS', journal: { hit: true, finishedAt: '2026-12-11T15:52:17.000Z' } }),
+    });
+    assert.equal(code, 0);
+    assert.match(stderr.text(), /^review: journal replay \(verdict stored 2026-12-11T15:52:17\.000Z; OMP_REVIEW_KIT_JOURNAL=off forces fresh stages\)$/m);
+  });
+});
+
+test('Given the native host as a process, When it stops without prepared context, Then it exits promptly instead of lingering', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const run = spawnSync('bun', [path.join(import.meta.dirname, '..', 'src', 'native', 'native-host.mjs'), repo], {
+      encoding: 'utf8',
+      timeout: 20000,
+      windowsHide: true,
+      env: { ...process.env, OMP_REVIEW_KIT_RUNS_DIR: runs, OMP_REVIEW_KIT_REPORTS_DIR: reports },
+    });
+    assert.equal(run.error, undefined);
+    assert.equal(run.status, 1);
+    assert.match(`${run.stdout}${run.stderr}`, /CONTEXT_CHANGED|Invalid prepared commit context/);
+  });
+});
 test('Given a passing review with no reasons, When the host saves the report, Then the report carries the diff hash, the reviewer text and "none" for the reasons, outside the repository', async () => {
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();

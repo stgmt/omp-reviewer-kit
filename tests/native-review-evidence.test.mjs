@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -279,6 +279,53 @@ test('Given a blocked evidence verdict is journaled, When the same bytes are rev
     assert.equal(second.evidenceReconciliation?.status, 'not_proven');
     assert.equal(second.evidenceReconciliation?.checks?.[0]?.id, 'E1');
     assert.equal(second.evidenceReconciliation?.checks?.[0]?.reason, 'no measured row');
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+test('Given a verifier stage that fails on its provider, When the review runs, Then the verdict is not journaled and the failure diagnostics are carried', async () => {
+  const repo = await stagedRepoWithEvidence('records\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const journalDir = path.join(parent, 'journal');
+    const env = { OMP_REVIEW_KIT_JOURNAL_DIR: journalDir };
+    const transcript = path.join(parent, 'FindingVerifier.jsonl');
+    await writeFile(transcript, [
+      '{"type":"session_init","retryFallback":{"primary":"opencode-2/deepseek-v4.1-flash:low","chain":["ripple-deepseek-2/deepseek-v4.1-flash:low","opencode-go/deepseek-v4.1-flash:low","openai-codex/gpt-6-luna:low","opencode-go/subq-savant-1.4-free:low","opencode-go/muse-ember-1.1-free:low"]}}',
+      '{"type":"message","message":{"role":"assistant","provider":"opencode-2","model":"deepseek-v4.1-flash","stopReason":"error","errorStatus":429,"errorMessage":"429 OpenCode Go usage limit reached (monthly, resets in 6d 10h)"}}',
+      '',
+    ].join('\n'), 'utf8');
+    const okEvidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'x', verdict: 'ok', reason: 'matches' }] };
+    const runner = calls => ({
+      async run(agent, name) {
+        calls.push(name);
+        if (name === 'Evidence') return { evidence: completed('review-evidence-reconciler', okEvidence) };
+        if (name === 'ContextScout') return { evidence: completed('review-context-scout', { test_harness: 'present', changed_paths: ['feature.mjs'], relevant_consumers: [] }) };
+        if (name.startsWith('RiskHunter')) return { evidence: completed('review-risk-hunter', { lane: 'correctness', candidates: [], coverage_gaps: [] }) };
+        if (name === 'FindingVerifier') return { evidence: { agent: 'review-finding-verifier', lane: null, exitCode: 1, aborted: false, structuredStatus: 'unavailable', data: null, sessionFile: transcript } };
+        if (name === 'Synthesis') return { result: reviewerWithYield(PASS_REPORT), evidence: completed('reviewer-kit', {}) };
+        return { evidence: completed(agent, {}) };
+      },
+    });
+    const firstCalls = [];
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: runner(firstCalls) });
+    assert.equal(first.verdict.pass, false, first.verdict.reasons.join('; '));
+    assert.equal(first.stageFailures.length, 1);
+    assert.equal(first.stageFailures[0].agent, 'review-finding-verifier');
+    assert.match(first.stageFailures[0].providerError, /^429 /);
+    assert.deepEqual(first.stageFailures[0].attemptedModels, ['opencode-2/deepseek-v4.1-flash']);
+    assert.equal(first.stageFailures[0].fallbackChainLength, 5);
+    const summary = first.stages.find(stage => stage.agent === 'review-finding-verifier');
+    assert.match(summary.providerError, /^429 /);
+    assert.deepEqual(summary.attemptedModels, ['opencode-2/deepseek-v4.1-flash']);
+    assert.equal(summary.fallbackChainLength, 5);
+    assert.equal(existsSync(path.join(journalDir, first.journal.key, 'journal.json')), false, 'an infrastructure verdict must not be journaled for replay');
+    const secondCalls = [];
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: runner(secondCalls) });
+    assert.equal(second.verdict.pass, false);
+    assert.ok(secondCalls.includes('FindingVerifier'), 'the failed stage re-runs instead of replaying the verdict');
+    assert.equal(secondCalls.includes('ContextScout'), false, 'the completed scout stage is still reused');
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(parent, { recursive: true, force: true });

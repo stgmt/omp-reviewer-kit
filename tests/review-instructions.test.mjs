@@ -16,6 +16,8 @@ test('Given the injected contract, When an agent reads it before committing, The
   assert.match(text, /EVIDENCE_STAGED/);
   assert.match(text, /only `evidence\/\*` first \(before a merge commit\)/);
   assert.match(text, /staging records with the change certifies nothing/);
+  assert.match(text, /journal replay/);
+  assert.match(text, /never kill the host process/);
 });
 
 test('Given the skill procedure, When it explains a BLOCK, Then every evidence block shape has its fix', async () => {
@@ -24,4 +26,7 @@ test('Given the skill procedure, When it explains a BLOCK, Then every evidence b
   assert.match(skill, /evidence not proven/);
   assert.match(skill, /### Evidence/);
   assert.match(skill, /BEFORE the merge commit/);
+  assert.match(skill, /infrastructure BLOCK/);
+  assert.match(skill, /attempted 1 model\(s\)/);
+  assert.match(skill, /OMP_REVIEW_KIT_JOURNAL=off/);
 });

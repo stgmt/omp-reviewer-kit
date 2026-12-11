@@ -111,3 +111,22 @@ test('Given a refused run, When its terminality is read, Then it is terminal so 
   assert.equal(isTerminalRun({ state: 'running' }), false);
   assert.equal(isTerminalRun(undefined), false);
 });
+
+test('Given a stage with provider failure fields, When it is normalized, Then they survive bounded and malformed values drop out', () => {
+  const [stage] = normalizeRunRecord({
+    stages: [{
+      agent: 'review-finding-verifier',
+      status: 'failed',
+      providerError: '  429 quota reached  ',
+      attemptedModels: ['opencode-2/deepseek-v4.1-flash', 42, 'openai-codex/gpt-6-luna'],
+      fallbackChainLength: 5,
+    }],
+  }).stages;
+  assert.equal(stage.providerError, '429 quota reached');
+  assert.deepEqual(stage.attemptedModels, ['opencode-2/deepseek-v4.1-flash', 'openai-codex/gpt-6-luna']);
+  assert.equal(stage.fallbackChainLength, 5);
+  const [bare] = normalizeRunRecord({ stages: [{ agent: 'review-context-scout' }] }).stages;
+  assert.equal(bare.providerError, null);
+  assert.deepEqual(bare.attemptedModels, []);
+  assert.equal(bare.fallbackChainLength, null);
+});

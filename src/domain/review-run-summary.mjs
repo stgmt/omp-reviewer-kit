@@ -107,6 +107,12 @@ export function normalizeStage(stage) {
     contextTokens: finiteOrNull(entry.contextTokens),
     role: textOrNull(entry.role),
     model: textOrNull(entry.model),
+    // Provider-failure observation, additive within schema v2: the summarized provider error,
+    // the models a stage actually attempted, and the fallback chain length OMP installed.
+    // Older readers drop them; newer readers default them to null/[] on older records.
+    providerError: textOrNull(entry.providerError),
+    attemptedModels: stringList(entry.attemptedModels).slice(0, 8),
+    fallbackChainLength: finiteOrNull(entry.fallbackChainLength),
     counts: countMap(entry.counts),
   };
 }

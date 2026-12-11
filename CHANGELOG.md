@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.5] - 2026-12-11
+### Added
+- Failed stages now name themselves on stderr next to the BLOCK line: the provider error that ended the stage (summarized from its own session transcript), the models actually attempted, and the fallback chain length OMP installed; the reviewer failure line carries the same evidence for synthesis. Run records carry `providerError`, `attemptedModels` and `fallbackChainLength` per stage (additive within record schema v2), and `review-runs` prints the error and attempted models in the stage table.
+### Fixed
+- Infrastructure verdicts (a stage or the reviewer task failing on its provider) are no longer stored in the review journal: replaying them answered the next attempt with the same failure in milliseconds and masqueraded as a fresh review. Completed stages are still journaled one by one, so a recommit resumes from the first failed stage. A `review: journal replay ...` line now sits next to the verdict whenever a stored verdict answers, with the `OMP_REVIEW_KIT_JOURNAL=off` remedy named.
+- The native host exits explicitly (short flush grace) after the verdict, report and run record are published, instead of lingering on OMP session timers with only `process.exitCode` set — a hang observed after provider-fallback sessions, which left the launcher and the calling commit waiting on a verdict that already existed.
+- The caller-facing contract documents infrastructure BLOCKs: which lines to quote, what `applied=false` with one attempted model means, journal replay semantics, and never killing host processes to unstick a commit.
 ## [0.39.4] - 2026-12-11
 ### Added
 - A manifest or records file staged together with any other change now refuses the commit before any model with `review: EVIDENCE_STAGED`, naming the staged evidence paths and the evidence-first sequence (measure, update the records and the manifest `sha256`, commit only the evidence files first — on the current branch before a merge commit — then repeat the original commit). The verdict still blocks staged evidence when the host is invoked directly.

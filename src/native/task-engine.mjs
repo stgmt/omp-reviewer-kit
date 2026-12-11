@@ -318,6 +318,9 @@ export function evidenceFromResult(result) {
     data: result?.structuredOutput?.data ?? null,
     role: result?.modelRole ?? null,
     model: result?.resolvedModel ?? null,
+    // The stage's own session log, when OMP reports an output path for it. Failure diagnostics
+    // are read from it after the fact; a completed stage never needs it read.
+    sessionFile: reviewerTranscript(result),
     durationMs: result?.durationMs ?? null,
     tokens: result?.tokens ?? null,
     requests: result?.requests ?? null,
