@@ -64,7 +64,12 @@ function evidenceLine(evidence) {
   ];
   if (evidence.reason) lines.push(`- Reason: ${sanitizePromptToken(evidence.reason)}`);
   for (const check of checks) {
-    lines.push(`- ${sanitizePromptToken(check.id ?? 'E?')} [${sanitizePromptToken(check.verdict ?? 'unknown')}]: record ${sanitizePromptToken(check.record ?? '')}; test ${sanitizePromptToken(check.test_path ?? '')}:${Number.isSafeInteger(check.test_line) ? check.test_line : '?'}; expected ${sanitizePromptToken(check.expected ?? '')}; observed ${sanitizePromptToken(check.observed ?? '')}.`);
+    const behavior = check.behavior_kind ? `; behavior ${sanitizePromptToken(check.behavior_kind)}` : '';
+    const recordId = check.record_id ? `; record_id ${sanitizePromptToken(check.record_id)}` : '';
+    lines.push(`- ${sanitizePromptToken(check.id ?? 'E?')} [${sanitizePromptToken(check.verdict ?? 'unknown')}]: record ${sanitizePromptToken(check.record ?? '')}; test ${sanitizePromptToken(check.test_path ?? '')}:${Number.isSafeInteger(check.test_line) ? check.test_line : '?'}; expected ${sanitizePromptToken(check.expected ?? '')}; observed ${sanitizePromptToken(check.observed ?? '')}${behavior}${recordId}.`);
+  }
+  for (const check of Array.isArray(evidence.suppressed) ? evidence.suppressed : []) {
+    lines.push(`- ${sanitizePromptToken(check.id ?? 'E?')} [suppressed]: ${sanitizePromptToken(check.suppression ?? 'not blocking')}`);
   }
   return lines.join('\n');
 }

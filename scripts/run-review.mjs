@@ -1,4 +1,4 @@
-// omp-reviewer-kit runner v0.39.5
+// omp-reviewer-kit runner v0.40.0
 // omp-reviewer-kit runner: the Node launcher of the native review. The review runs under Bun in
 // src/native/native-host.mjs because OMP's library is a Bun package. The launcher checks Bun and
 // prepares the pinned library outside the repository when a host install does not include it.
@@ -152,7 +152,7 @@ export function runHost({
     proc.on(signal, handler);
   }
   child.on('error', error => {
-    stderr.write(`review: BLOCK (cannot start the native review host: ${error.message})\n`);
+    stderr.write(`review: BLOCK [PROCEDURAL] (cannot start the native review host: ${error.message})\n`);
     settle(1);
   });
   child.on('close', code => settle(code ?? 1));
@@ -246,6 +246,8 @@ function evidenceRequired({ reason, changedPaths, launcher }) {
     '  2. Fill evidence/records.md with measured observations; set provider, records, scope and the sha256 of the exact records bytes in evidence/manifest.json.',
     '  3. Commit only evidence/manifest.json and its records file into a base commit.',
     '  4. Repeat the original commit.',
+    `Preview coverage, the records hash and the record sections without committing: ${launcher} --evidence preview [--paths a.mjs,b.mjs]`,
+    'Scope patterns: exact paths, `*` inside one path segment (e.g. dir/billing_*.go), a whole `**` segment, or `**` alone. Records sections carry stable ids (E-<slug>-<n>) and may declare `Behavior: internal-test|external-provider|deployment-execution`.',
     '',
   ].join('\n'));
 }
@@ -294,10 +296,32 @@ async function evidenceInit({ repo, env }) {
   ].join('\n'));
 }
 
+async function evidencePreview({ repo, args, env }) {
+  let paths = null;
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === '--paths') {
+      paths = (args[index + 1] ?? '').split(',').map(value => value.trim()).filter(Boolean);
+      index += 1;
+    } else if (args[index].startsWith('--paths=')) {
+      paths = args[index].slice('--paths='.length).split(',').map(value => value.trim()).filter(Boolean);
+    } else {
+      throw new Error('usage: --evidence preview [--paths a.mjs,b.mjs]');
+    }
+  }
+  const changedPaths = paths ?? [...(await captureStagedScope({ repo, env })).paths];
+  // Loaded on demand: the preview is an auxiliary command, and a launcher copied without it
+  // (a partial runtime tree) must still start a review.
+  const { formatEvidencePreview } = await import('./evidence-preview.mjs');
+  const { lines, ok } = formatEvidencePreview({ repo, changedPaths, env });
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  process.exitCode = ok ? 0 : 1;
+}
+
 async function evidenceCommand({ repo, args, env }) {
   const [action] = args;
   if (action === 'init' && args.length === 1) return evidenceInit({ repo, env });
-  throw new Error('usage: --evidence init');
+  if (action === 'preview') return evidencePreview({ repo, args: args.slice(1), env });
+  throw new Error('usage: --evidence init | --evidence preview [--paths a.mjs,b.mjs]');
 }
 
 async function main(argv) {
@@ -312,7 +336,7 @@ async function main(argv) {
     env = await pinGitInvocationPaths(repo, env);
     if (args[0] === '--context') return await contextCommand({ repo, args: args.slice(1), env });
     if (args[0] === '--evidence') return await evidenceCommand({ repo, args: args.slice(1), env });
-    if (args.length !== 0) throw new Error('usage: node run-review.mjs [repository] [--context command | --evidence init]');
+    if (args.length !== 0) throw new Error('usage: node run-review.mjs [repository] [--context command | --evidence init | --evidence preview [--paths a.mjs,b.mjs]]');
     const scope = await captureStagedScope({ repo, env });
     const changedPaths = [...scope.paths];
     // The mandatory evidence gate runs before the context request and before any model: a base

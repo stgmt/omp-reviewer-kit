@@ -404,6 +404,93 @@ test('Given a base revision with a broken manifest, When the native review runs,
   }
 });
 
+test('Given a synthetic internal check about a test outside this diff, When the review runs, Then it is suppressed and the neighbour commit passes', async () => {
+  const records = '# Records\n\n## Калибровка прогноза кэша\n\nBehavior: internal-test\n\n- cache_forecast_guard_test.go PASS; независимого внешнего наблюдения третьего запроса нет.\n';
+  const repo = await stagedRepoWithEvidence(records);
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const evidence = {
+      status: 'not_proven',
+      checks: [{
+        id: 'E1', record_id: 'E-kalibrovka-prognoza-kesha-1', behavior_kind: 'internal-test',
+        record: 'независимого внешнего наблюдения третьего запроса нет',
+        test_path: 'gateway/service/cache_forecast_guard_test.go', test_line: 42,
+        expected: 'next forecast 0', observed: 'test PASS (internal run)', verdict: 'not_proven',
+        reason: 'no independent external observation of the third provider request exists',
+      }],
+    };
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, []) });
+    assert.equal(result.verdict.pass, true, result.verdict.reasons.join('; '));
+    assert.deepEqual(result.verdict.reasons, []);
+    assert.equal(result.evidenceReconciliation?.status, 'ok');
+    assert.equal(result.evidenceReconciliation?.suppressed?.length, 1);
+    assert.match(result.text, /E1 \[suppressed\]/);
+    assert.match(result.verdict.notes.join('\n'), /evidence E1 suppressed/);
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given the same evidence question twice with the journal off, When the review runs again, Then the reconciliation cache hits and the stage does not re-run', async () => {
+  const repo = await stagedRepoWithEvidence('records\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const env = {
+      OMP_REVIEW_KIT_JOURNAL: 'off',
+      OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'evidence-cache'),
+    };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+    const firstCalls = [];
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, firstCalls) });
+    assert.equal(first.evidenceCache?.hit, false, 'the first run is a cache miss');
+    assert.ok(firstCalls.includes('Evidence'), 'the first run executes the evidence stage');
+    const secondCalls = [];
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, secondCalls) });
+    assert.equal(second.evidenceCache?.hit, true, 'the identical question is a cache hit');
+    assert.equal(secondCalls.includes('Evidence'), false, 'a cache hit does not re-run the reconciler');
+    assert.equal(second.verdict.pass, true, second.verdict.reasons.join('; '));
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given a synthesis without a verdict marker, When the review runs twice on the same bytes, Then the invalid verdict is not journaled and the synthesis re-runs while finished stages are reused', async () => {
+  const repo = await stagedRepoWithEvidence('records\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const journalDir = path.join(parent, 'journal');
+    const env = { OMP_REVIEW_KIT_JOURNAL_DIR: journalDir };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'x', verdict: 'ok', reason: 'matches' }] };
+    const runner = calls => ({
+      async run(agent, name) {
+        calls.push(name);
+        if (name === 'Evidence') return { evidence: completed('review-evidence-reconciler', evidence) };
+        if (name === 'ContextScout') return { evidence: completed('review-context-scout', { test_harness: 'present', changed_paths: ['feature.mjs'], relevant_consumers: [] }) };
+        if (name.startsWith('RiskHunter')) return { evidence: completed('review-risk-hunter', { lane: 'correctness', candidates: [], coverage_gaps: [] }) };
+        if (name === 'FindingVerifier') return { evidence: completed('review-finding-verifier', { lane: 'correctness', confirmed_findings: [], confirmed_coverage_gaps: [] }) };
+        if (name === 'Synthesis') return { result: reviewerWithYield('A report without any verdict marker.'), evidence: completed('reviewer-kit', {}) };
+        return { evidence: completed(agent, {}) };
+      },
+    });
+    const firstCalls = [];
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: runner(firstCalls) });
+    assert.equal(first.verdict.pass, false);
+    assert.equal(first.verdict.blockKind, 'stage-invalid', first.verdict.reasons.join('; '));
+    assert.equal(first.verdict.verdictClass, 'PROCEDURAL');
+    assert.equal(existsSync(path.join(journalDir, first.journal.key, 'journal.json')), false, 'an unstable synthesis verdict must not be replayed for identical bytes');
+    const secondCalls = [];
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: runner(secondCalls) });
+    assert.equal(second.verdict.pass, false);
+    assert.ok(secondCalls.includes('Synthesis'), 'the retry re-runs the synthesis instead of replaying the stored verdict');
+    assert.equal(secondCalls.includes('ContextScout'), false, 'completed stages are still reused from the journal');
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test('Given an unborn repository, When the native review runs, Then it is not refused and the report names not-applicable', async () => {
   const repo = await unbornRepo();
   const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));

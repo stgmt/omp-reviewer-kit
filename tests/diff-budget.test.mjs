@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_PATHS, assessDiff, formatDiffSize, readDiffBudget } from '../src/domain/diff-budget.mjs';
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_PATHS, assessDiff, formatDiffSize, formatSplitSuggestion, readDiffBudget, suggestSplit } from '../src/domain/diff-budget.mjs';
 
 test('Given no configuration, When the budget is read, Then it is the documented default', () => {
   assert.deepEqual(readDiffBudget({ env: {} }), { ok: true, enabled: true, maxPaths: DEFAULT_MAX_PATHS, maxBytes: DEFAULT_MAX_BYTES, raw: '' });
@@ -48,6 +48,39 @@ test('Given a disabled budget, When any diff is assessed, Then it is never refus
   const budget = readDiffBudget({ env: { OMP_REVIEW_KIT_MAX_DIFF: 'off' } });
   assert.deepEqual(assessDiff({ paths: 5000, bytes: 999_999_999 }, budget), { refused: false, reason: null, paths: 5000, bytes: 999_999_999, maxPaths: null, maxBytes: null });
   assert.equal(assessDiff({ paths: 5000, bytes: 1 }, budget).refused, false);
+});
+
+test('Given 46 paths over a 40-path budget, When a split is suggested, Then chunks fit the budget, cover every path, and keep directories together', () => {
+  const paths = [
+    ...Array.from({ length: 30 }, (_, i) => `gateway/model/file_${i}.go`),
+    ...Array.from({ length: 16 }, (_, i) => `web/src/page_${i}.tsx`),
+  ];
+  const suggestion = suggestSplit(paths, { maxPaths: 40 });
+  assert.ok(suggestion);
+  assert.equal(suggestion.totalPaths, 46);
+  assert.ok(suggestion.chunks.every(chunk => chunk.count <= 40), JSON.stringify(suggestion.chunks.map(c => c.count)));
+  assert.equal(suggestion.chunks.reduce((sum, chunk) => sum + chunk.count, 0), 46);
+  assert.deepEqual(suggestion.chunks.map(chunk => chunk.count), [30, 16]);
+  assert.match(suggestion.chunks[0].label, /gateway/);
+  assert.match(suggestion.chunks[1].label, /web/);
+  const lines = formatSplitSuggestion(suggestion);
+  assert.match(lines[0], /46 path\(s\) in 2 commit\(s\) of at most 40 paths each/);
+  assert.match(lines[1], /commit 1: 30 path\(s\)/);
+});
+
+test('Given one directory larger than the budget, When a split is suggested, Then it is chunked in order at the budget', () => {
+  const paths = Array.from({ length: 85 }, (_, i) => `src/file_${String(i).padStart(2, '0')}.mjs`);
+  const suggestion = suggestSplit(paths, { maxPaths: 40 });
+  assert.deepEqual(suggestion.chunks.map(chunk => chunk.count), [40, 40, 5]);
+  assert.equal(suggestion.chunks[0].paths[0], 'src/file_00.mjs');
+  assert.equal(suggestion.chunks[1].paths[0], 'src/file_40.mjs');
+});
+
+test('Given no usable budget or paths, When a split is suggested, Then none is offered', () => {
+  assert.equal(suggestSplit([], { maxPaths: 40 }), null);
+  assert.equal(suggestSplit(['a.mjs'], { maxPaths: null }), null);
+  assert.equal(suggestSplit(['a.mjs'], { maxPaths: 0 }), null);
+  assert.deepEqual(formatSplitSuggestion(null), []);
 });
 
 test('Given byte counts, When they are formatted, Then they are readable and never NaN', () => {

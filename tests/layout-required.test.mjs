@@ -29,6 +29,8 @@ const PINNED_PATHS = [
   'src/native/contract/python.mjs',
   'src/native/contract/probe_python.py',
   'src/native/evidence/manifest.mjs',
+  'src/native/evidence/cache.mjs',
+  'scripts/evidence-preview.mjs',
   'agents/review-evidence-reconciler.md',
   'src/native/analysis/artifact.mjs',
 ];

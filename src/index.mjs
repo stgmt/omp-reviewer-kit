@@ -5,7 +5,9 @@
 export { runNativeReview } from './native/native-review.mjs';
 export { materializeStagedSnapshot, readStagedChange, removeSnapshot } from './native/snapshot.mjs';
 export { buildAssignment } from './native/assignment.mjs';
-export { evaluateReview, readVerdictMarker, PASS_MARKER, BLOCK_MARKER, MAINTAINABILITY_AGENT, maintainabilityBlocks } from './native/verdict.mjs';
+export { evaluateReview, readVerdictMarker, classifyVerdict, VERDICT_CLASSES, PASS_MARKER, BLOCK_MARKER, MAINTAINABILITY_AGENT, maintainabilityBlocks } from './native/verdict.mjs';
+export { loadBaseEvidence, previewBaseEvidence, scopeMatches, scopeCoverage, parseRecordSections, buildRecordIndex, filterEvidenceChecks, evidenceBehaviorOf } from './native/evidence/manifest.mjs';
+export { evidenceCacheKey, evidenceCacheDir, readEvidenceCache, writeEvidenceCache } from './native/evidence/cache.mjs';
 export { runMaintainabilityAnalysis, analyzeTree, ANALYSIS_RELATIVE_PATH } from './native/maintainability/analyze.mjs';
 export { resolvePolicy, resolveConfig, DEFAULT_CONFIG, POLICY_ENV } from './native/maintainability/config.mjs';
 export { extractSignatures, collectExecutableFiles } from './native/maintainability/extract.mjs';
@@ -33,7 +35,7 @@ export {
 } from './infra/review-run-store.mjs';
 
 export { ENVELOPE_REASONS, readReportEnvelope } from './domain/report-envelope.mjs';
-export { BUDGET_REASONS, DEFAULT_MAX_BYTES, DEFAULT_MAX_PATHS, assessDiff, formatDiffSize, readDiffBudget } from './domain/diff-budget.mjs';
+export { BUDGET_REASONS, DEFAULT_MAX_BYTES, DEFAULT_MAX_PATHS, assessDiff, formatDiffSize, readDiffBudget, suggestSplit, formatSplitSuggestion } from './domain/diff-budget.mjs';
 
 export { DiffIdentity } from './domain/diff-identity.mjs';
 export { classifyFilePath, classifyChangedPaths, reviewProfileFor, riskLanesFor } from './domain/file-class.mjs';

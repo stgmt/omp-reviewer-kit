@@ -18,8 +18,10 @@ function sink() {
   return { write: text => written.push(text), text: () => written.join('') };
 }
 
-function reviewed({ pass, reasons = [], notes = [], text, blockKind, evidenceReconciliation = null, journal = null, stageFailures = null, fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
+function reviewed({ pass, reasons = [], notes = [], text, blockKind, verdictClass, evidenceReconciliation = null, journal = null, stageFailures = null, fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
   const marker = typeof text === 'string' && /^REVIEW_RESULT=(?:PASS|BLOCK)$/m.test(text) ? (pass ? 'PASS' : 'BLOCK') : null;
+  const kind = pass ? null : (blockKind ?? 'finding');
+  const derivedClass = verdictClass ?? (pass ? 'PASS' : kind === 'evidence' ? 'EVIDENCE_GAP' : ['finding', 'coverage', 'maintainability'].includes(kind) ? 'FINDINGS' : 'PROCEDURAL');
   return {
     staged: true,
     diffHash: DIFF_HASH,
@@ -30,7 +32,7 @@ function reviewed({ pass, reasons = [], notes = [], text, blockKind, evidenceRec
     fallback,
     stages: [{ agent: 'review-context-scout', exitCode: 0, aborted: false, structuredStatus: 'valid', role: 'task', model: 'resolved-model' }],
     text,
-    verdict: { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, blockKind: pass ? null : (blockKind ?? 'finding'), markerVerdict: marker },
+    verdict: { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, blockKind: kind, markerVerdict: marker, verdictClass: derivedClass },
     evidenceReconciliation,
     journal,
     stageFailures,
@@ -97,7 +99,7 @@ test('Given the review blocks, When the host runs, Then it exits 1 and names eve
       }),
     });
     assert.equal(code, 1);
-    assert.match(stderr.text(), /^review: BLOCK \(reviewer verdict BLOCK; no completed stage evidence for review-finding-verifier\)$/m);
+    assert.match(stderr.text(), /^review: BLOCK \[FINDINGS\] \(reviewer verdict BLOCK; no completed stage evidence for review-finding-verifier\)$/m);
     assert.match(stderr.text(), /^review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused$/m);
   });
 });
@@ -148,7 +150,8 @@ test('Given an infrastructure block, When the host runs, Then it names the faile
     assert.equal(code, 1);
     assert.ok(stderr.text().includes('review: stage review-finding-verifier failed: 429 OpenCode Go usage limit reached (monthly, resets in 6d 10h); attempted opencode-2/deepseek-v4.1-flash; fallback chain 5, attempted 1 model(s)'), stderr.text());
     assert.ok(stderr.text().includes('review: reviewer failed: 429 OpenCode Go usage limit reached (monthly, resets in 6d 10h); requested opencode-2/deepseek-v4.1-flash:low; fallback chain 5, applied=false'), stderr.text());
-    assert.match(stderr.text(), /^review: next - infrastructure failure, not a finding about the change/m);
+    assert.match(stderr.text(), /^review: BLOCK \[PROCEDURAL\] \(reviewer task exit 1; no completed stage evidence for review-finding-verifier\)$/m);
+    assert.match(stderr.text(), /^review: next - procedural failure, not a finding about the change: commit the same staged bytes again/m);
     assert.doesNotMatch(stderr.text(), /^review: next - fix the confirmed findings/m);
   });
 });
@@ -485,7 +488,7 @@ test('Given the review throws, When the host runs, Then the run is recorded as f
       },
     });
     assert.equal(code, 1);
-    assert.match(stderr.text(), /^review: BLOCK \(host error: snapshot exploded\)$/m);
+    assert.match(stderr.text(), /^review: BLOCK \[PROCEDURAL\] \(host error: snapshot exploded\)$/m);
     assert.match(stderr.text(), /^review: run \S+ failed \S+$/m);
     const records = await readRunRecords({ dir: runs });
     assert.equal(records.length, 1);
@@ -585,7 +588,7 @@ test('Given a block whose verdict carries a note, When the host runs, Then the n
       }),
     });
     assert.equal(code, 1);
-    assert.match(stderr.text(), /^review: BLOCK \(reviewer verdict BLOCK\)$/m);
+    assert.match(stderr.text(), /^review: BLOCK \[FINDINGS\] \(reviewer verdict BLOCK\)$/m);
     assert.match(stderr.text(), /^review: note re-verification confirmed 1 finding\(s\) the report raised$/m);
   });
 });

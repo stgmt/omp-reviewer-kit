@@ -14,7 +14,7 @@ import { repoReportsDir } from '../infra/filesystem-report-store-adapter.mjs';
 import { prepareAtomicFile } from '../infra/atomic-json-file.mjs';
 import { formatDuration } from '../domain/review-run-summary.mjs';
 import { createRunRecorder, formatStageEvent } from './review-telemetry.mjs';
-import { formatDiffSize } from '../domain/diff-budget.mjs';
+import { formatDiffSize, formatSplitSuggestion } from '../domain/diff-budget.mjs';
 import { runNativeReview } from './native-review.mjs';
 import { readPreparedCommitContext, sameCommitContextScope } from '../application/commit-context.mjs';
 import { captureStagedIdentity } from '../infra/git-index-identity.mjs';
@@ -109,6 +109,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       log(refused.reason === 'invalid-budget'
         ? `review: ${refused.error ?? 'diff budget invalid'}; the diff was not reviewed`
         : `review: diff too large (${refused.paths} paths, ${formatDiffSize(refused.bytes)}; budget ${refused.maxPaths} paths, ${formatDiffSize(refused.maxBytes)})`);
+      for (const line of formatSplitSuggestion(refused.suggestion)) log(`review: ${line}`);
       await observe(() => run.complete({ result }));
       logRunRecord(log, run);
       return 1;
@@ -147,9 +148,11 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       await observe(() => run.complete({ result, reportPath, reportMs }));
     }
     stdout.write(result.text ? `${result.text}\n` : '');
-    // The verdict line stays byte-identical for every consumer that parses it (`^review: PASS$`,
-    // `^review: BLOCK`); a note is an observation of the run and gets its own line.
-    log(verdict.pass ? 'review: PASS' : `review: BLOCK (${verdict.reasons.join('; ')})`);
+    // The PASS line stays byte-identical for every consumer that parses it (`^review: PASS$`), and
+    // a BLOCK line still starts `^review: BLOCK`; between them sits the verdict class —
+    // FINDINGS, EVIDENCE_GAP or PROCEDURAL — so a host failure (429, no marker, a stall) never
+    // has to be told apart from a defect by reading the whole report.
+    log(verdict.pass ? 'review: PASS' : `review: BLOCK [${verdict.verdictClass ?? 'BLOCK'}] (${verdict.reasons.join('; ')})`);
     // An evidence block names its checks by opaque id (E1, E2, …) in the verdict line; the caller
     // cannot act on an id, so each unproven or contradicted check is spelled out on its own line
     // next to the verdict instead of only at the end of the report.
@@ -159,15 +162,18 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     // verdict: the caller must not have to open session transcripts to learn whether fallback ran.
     if (!verdict.pass) for (const line of stageFailureLines(result)) log(line);
     if (result.journal?.hit) log(`review: journal replay (verdict stored ${result.journal.finishedAt ?? 'unknown'}; OMP_REVIEW_KIT_JOURNAL=off forces fresh stages)`);
+    if (result.evidenceCache?.key) log(`review: evidence cache ${result.evidenceCache.hit ? 'hit' : 'miss'} ${String(result.evidenceCache.key).slice(0, 12)}`);
     for (const note of Array.isArray(verdict.notes) ? verdict.notes : []) log(`review: note ${note}`);
     log(`review: report ${reportPath}`);
     log(verdict.pass
       ? 'review: next - this commit continues; no action needed'
       : evidenceBlock
         ? 'review: next - evidence first: run the named test(s), append the measured rows to the records file named in evidence/manifest.json, update the manifest sha256 of the exact records bytes, and commit ONLY evidence/manifest.json and the records file first; then repeat this commit, fixing any confirmed findings above in the same repeat'
-        : verdict.blockKind === 'infrastructure'
-          ? 'review: next - infrastructure failure, not a finding about the change: fix the provider/model error above and commit again; completed stages are reused'
-          : 'review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused');
+        : verdict.verdictClass === 'PROCEDURAL'
+          ? 'review: next - procedural failure, not a finding about the change: commit the same staged bytes again; completed stages are reused journaled stages and the retry gets its chance to pass — no --no-verify bypass is needed to retry'
+          : verdict.blockKind === 'infrastructure'
+            ? 'review: next - infrastructure failure, not a finding about the change: fix the provider/model error above and commit again; completed stages are reused'
+            : 'review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused');
     if (evidenceBlock) log('review: next - for a merge commit, land that evidence commit on the current branch BEFORE the merge commit, then redo the merge/commit; a manifest or records file staged with this change never certifies it, because the review reads evidence only from the base revision (HEAD)');
     log('review: next - never bypass the gate with --no-verify to get past a finding; a stage stopped at its deadline is a stall of the review, not a finding about the change');
     // In context on purpose: the tempting mistake after a BLOCK is to recalibrate an expensive
@@ -179,7 +185,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     await observe(() => run.fail(error));
     logRunRecord(log, run);
     log('review: next - the review did not finish; commit again to resume; never guess a verdict');
-    stderr.write(`review: BLOCK (host error: ${error instanceof Error ? error.message : String(error)})\n`);
+    stderr.write(`review: BLOCK [PROCEDURAL] (host error: ${error instanceof Error ? error.message : String(error)})\n`);
     return 1;
   } finally {
     releaseSignals?.();
@@ -309,6 +315,7 @@ function prepareReport(repo, result, env) {
     `- Diff SHA-256: ${result.diffHash}`,
     `- Profile: ${result.profile}; lanes: ${result.lanes.join(', ')}`,
     ...(result.verdict.blockKind ? [`- Block kind: ${result.verdict.blockKind}`] : []),
+    ...(result.verdict.verdictClass ? [`- Verdict class: ${result.verdict.verdictClass}`] : []),
     ...(result.verdict.blockKind === 'evidence' && result.verdict.markerVerdict === 'PASS'
       ? ['- Reviewer result: PASS; host decision: BLOCK (evidence gate)']
       : []),
@@ -316,6 +323,7 @@ function prepareReport(repo, result, env) {
     ...fallbackLines(result.fallback, { verdictProduced: result.verdict.markerVerdict != null }),
     `- Staged paths: ${result.changedPaths.length}`,
     `- Journal: ${result.journal?.hit ? 'hit' : 'miss'} ${result.journal?.key ?? 'unavailable'}`,
+    ...(result.evidenceCache?.key ? [`- Evidence cache: ${result.evidenceCache.hit ? 'hit' : 'miss'} ${String(result.evidenceCache.key).slice(0, 12)}`] : []),
     ...(Array.isArray(result.ignoredStagedPaths) && result.ignoredStagedPaths.length > 0
       ? [`- Staged paths ignored by .gitignore: ${result.ignoredStagedPaths.join(', ')}`]
       : []),

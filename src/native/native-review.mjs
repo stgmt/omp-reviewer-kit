@@ -2,15 +2,17 @@
 // Every step is deterministic except the single native task, which OMP runs.
 
 import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 
 import { stageCounts } from '../domain/review-run-summary.mjs';
 import { removeSnapshot, materializeStagedSnapshot } from './snapshot.mjs';
 import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolveStageTimeout, reviewerTranscript, reviewerYield } from './task-engine.mjs';
 import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from './stage-tasks.mjs';
-import { loadBaseEvidence, materializeEvidence, validateEvidenceCitations } from './evidence/manifest.mjs';
+import { filterEvidenceChecks, loadBaseEvidence, materializeEvidence, validateEvidenceCitations } from './evidence/manifest.mjs';
+import { evidenceCacheDir, evidenceCacheKey, readEvidenceCache, writeEvidenceCache } from './evidence/cache.mjs';
 import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
 import { readFallbackEvidence, readStageTranscript } from './fallback-evidence.mjs';
-import { BUDGET_REASONS, assessDiff, readDiffBudget } from '../domain/diff-budget.mjs';
+import { BUDGET_REASONS, assessDiff, readDiffBudget, suggestSplit } from '../domain/diff-budget.mjs';
 import { classifyFilePath } from '../domain/file-class.mjs';
 import { centralizationGroupIds } from '../domain/maintainability-centralization.mjs';
 import { isTestPath } from '../domain/suspicion-map.mjs';
@@ -125,7 +127,14 @@ export async function runNativeReview({
         maxBytes: null,
         error: budgetConfig.error,
       };
-    if (budget.refused) return { staged: true, refused: budget };
+    if (budget.refused) {
+      // A path-count refusal names the split instead of a dead end: the author stages the chunks
+      // the message lists and each chunk is reviewed on its own, with the same evidence base.
+      const refused = budget.reason === BUDGET_REASONS.paths
+        ? { ...budget, suggestion: suggestSplit(changedPaths, { maxPaths: budget.maxPaths }) }
+        : budget;
+      return { staged: true, refused };
+    }
     // The identity of this exact staged state: the index tree, the diff, and the kit that asks the
     // question. A stored verdict for this key answers the review without running it; a different
     // tree (including staged junk that an ignore rule would have kept out) never reuses one.
@@ -317,6 +326,7 @@ export async function runNativeReview({
     let evidenceResult = null;
     let evidenceManifest = null;
     let evidenceStage = null;
+    let evidenceCache = null;
     // A change that adds only the evidence is the bootstrap: it becomes the base revision for the
     // change it measures, so it cannot be certified by a manifest the base revision does not have.
     // Staged evidence inside any other change stays rejected (evidence must come from the base).
@@ -326,29 +336,71 @@ export async function runNativeReview({
     if (evidenceApplicable) {
       evidenceManifest = baseEvidence.manifest ?? null;
       const stored = stageJournal ? await stageJournal.read(EVIDENCE_STAGE) : null;
+      // The reconciliation cache answers the same question across commits: same base revision,
+      // same records bytes, same changed test files. A hit reuses the settled result (the host
+      // filter below still applies per commit); a miss runs the stage once and stores it.
+      const cacheTestFiles = await changedTestFiles(dir, fileClasses, changedPaths);
+      const cacheKey = evidenceCacheKey({
+        baseSha: baseEvidence.baseSha ?? null,
+        recordsSha256: baseEvidence.sha256,
+        testFiles: cacheTestFiles,
+      });
+      const cacheDir = evidenceCacheDir({ env });
+      evidenceCache = { key: cacheKey, hit: false, journalHit: false };
       if (stored && stageEntryValid(stored, { key: journal.key, stageId: EVIDENCE_STAGE })) {
         evidenceStage = stored.evidence;
+        evidenceCache = { ...evidenceCache, hit: true, journalHit: true };
         onProgress('review: evidence stage reused (journal)');
       } else {
-        const evidenceDir = await materializeEvidence(dir, baseEvidence);
-        onProgress(`review: evidence ${baseEvidence.manifest.provider ?? 'base'} ${baseEvidence.sha256.slice(0, 12)} ...`);
-        const outcome = await runner.run('review-evidence-reconciler', 'Evidence', evidenceTask({
-          snapshotDir: dir,
-          evidenceDir,
-          manifest: baseEvidence.manifest,
-          changedPaths,
-        }));
-        evidenceStage = outcome.evidence ?? null;
-        if (evidenceStage && stageJournal) await stageJournal.write(EVIDENCE_STAGE, evidenceStage);
+        const cached = await readEvidenceCache(cacheDir, cacheKey);
+        if (cached) {
+          evidenceStage = {
+            agent: 'review-evidence-reconciler',
+            lane: null,
+            exitCode: 0,
+            aborted: false,
+            structuredStatus: 'valid',
+            data: cached,
+          };
+          evidenceCache = { ...evidenceCache, hit: true };
+          onProgress(`review: evidence cache hit ${cacheKey.slice(0, 12)}`);
+        } else {
+          onProgress(`review: evidence cache miss ${cacheKey.slice(0, 12)}`);
+          const evidenceDir = await materializeEvidence(dir, baseEvidence);
+          onProgress(`review: evidence ${baseEvidence.manifest.provider ?? 'base'} ${baseEvidence.sha256.slice(0, 12)} ...`);
+          const outcome = await runner.run('review-evidence-reconciler', 'Evidence', evidenceTask({
+            snapshotDir: dir,
+            evidenceDir,
+            manifest: baseEvidence.manifest,
+            changedPaths,
+          }));
+          evidenceStage = outcome.evidence ?? null;
+          if (evidenceStage && stageJournal) await stageJournal.write(EVIDENCE_STAGE, evidenceStage);
+          if (evidenceStage && stageCompleted(evidenceStage) && evidenceStage.data && typeof evidenceStage.data === 'object') {
+            await writeEvidenceCache(cacheDir, cacheKey, evidenceStage.data);
+          }
+        }
       }
       const data = evidenceStage?.data;
-      evidenceResult = data && typeof data === 'object'
+      const rawEvidence = data && typeof data === 'object'
         ? data
         : {
           status: 'not_proven',
           checks: [],
           reason: evidenceStage?.timedOut === true ? 'evidence stage stopped at its deadline' : 'no structured evidence result',
         };
+      // The host settles relevance and behavior before any prose reaches synthesis or the
+      // verdict: a check about a test outside this diff, and an internal/deployment check that
+      // only lacks an external observation, are recorded as suppressed — never as blockers that
+      // poison every following commit on the branch.
+      const filtered = filterEvidenceChecks(rawEvidence, {
+        changedPaths,
+        sections: Array.isArray(baseEvidence.sections) ? baseEvidence.sections : [],
+      });
+      evidenceResult = { ...filtered.evidence, sections: Array.isArray(baseEvidence.sections) ? baseEvidence.sections : [] };
+      if (filtered.suppressed.length > 0) {
+        onProgress(`review: evidence ${filtered.suppressed.length} check(s) suppressed (unrelated to this diff or internal measurement; see report notes)`);
+      }
       onProgress(`review: evidence ${evidenceResult.status} (${Array.isArray(evidenceResult.checks) ? evidenceResult.checks.length : 0} check(s))`);
       assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
     } else if (evidenceOnly) {
@@ -552,12 +604,19 @@ export async function runNativeReview({
     // the exclusion below is about real stage executions, so it applies only to the host pipeline.
     const infraStage = perStageRunner !== null ? incompleteStage : null;
     const infraReviewer = perStageRunner !== null && reviewerFailed;
+    // A stage-invalid verdict (no valid marker, or a BLOCK no stage confirmed) is an unstable
+    // synthesis outcome, not a property of the bytes: storing it would replay the identical
+    // BLOCK on every recommit of the same tree and the retry could never pass. The stages are
+    // journaled one by one, so the next attempt reuses them and re-runs only the synthesis.
+    const unstableVerdict = perStageRunner !== null && verdict.blockKind === 'stage-invalid';
     if (!stalledStage && infraStage && journalPolicy !== 'off') {
       onProgress(`review: verdict not stored for reuse (${infraStage.agent ?? 'a stage'} did not complete); the next attempt resumes from it`);
     } else if (!stalledStage && !infraStage && infraReviewer && journalPolicy !== 'off') {
       onProgress('review: verdict not stored for reuse (the reviewer task failed); the next attempt resumes from it');
+    } else if (!stalledStage && !infraStage && !infraReviewer && unstableVerdict && journalPolicy !== 'off') {
+      onProgress('review: verdict not stored for reuse (the synthesis verdict was invalid); the next attempt reuses the finished stages and re-runs the synthesis');
     }
-    if (journal.key !== null && journalPolicy !== 'off' && !stalledStage && !infraStage && !infraReviewer) {
+    if (journal.key !== null && journalPolicy !== 'off' && !stalledStage && !infraStage && !infraReviewer && !unstableVerdict) {
       await writeJournal(journalRoot, journal.key, {
         schema: JOURNAL_SCHEMA,
         key: journal.key,
@@ -591,6 +650,7 @@ export async function runNativeReview({
         // Persisted with the verdict so a journal replay can still name the unproven checks:
         // the stored record is the only evidence a reused result has.
         evidenceReconciliation: evidenceResult,
+        evidenceCache,
       });
       pruneJournals(journalRoot).catch(() => {});
     }
@@ -615,6 +675,7 @@ export async function runNativeReview({
       // The structured evidence result rides along so the host can name the unproven checks on
       // stderr; the verdict alone carries only their opaque ids.
       evidenceReconciliation: evidenceResult,
+      evidenceCache,
       stageFailures: stages.flatMap(stage => {
         const diagnostic = stageDiagnostics.get(stage);
         if (!diagnostic) return [];
@@ -797,6 +858,7 @@ function reusedResult({ record, journal, ignoredStagedPaths, startedMs, now }) {
     maintainability: record?.maintainability ?? null,
     contract: record?.contract ?? null,
     evidenceReconciliation: record?.evidenceReconciliation ?? null,
+    evidenceCache: record?.evidenceCache ?? null,
     runSummary: {
       startedAt: new Date(startedMs).toISOString(),
       finishedAt: new Date(finishedMs).toISOString(),
@@ -849,6 +911,32 @@ function summarizeMaintainability({ policy, skipped, reason, analysis }) {
     truncated: analysis.scan?.truncated === true,
     planned: analysis.status === 'analyzed',
   };
+}
+
+/**
+ * The changed test-class files of the snapshot with their staged bytes — the assertion surface the
+ * reconciliation cache key is taken over. A file that cannot be read is left out (a miss re-runs
+ * the stage; a wrong hit never can, because the key then differs).
+ *
+ * @param {string} snapshotDir
+ * @param {Array<{ path: string, fileClass: string }>} fileClasses
+ * @param {string[]} changedPaths
+ * @returns {Promise<Array<{ path: string, content: string }>>}
+ */
+async function changedTestFiles(snapshotDir, fileClasses, changedPaths) {
+  const classes = new Map((Array.isArray(fileClasses) ? fileClasses : []).map(entry => [entry.path, entry.fileClass]));
+  const testPaths = (Array.isArray(changedPaths) ? changedPaths : [])
+    .filter(file => classes.get(file) === 'test')
+    .sort();
+  const files = [];
+  for (const file of testPaths) {
+    try {
+      files.push({ path: file, content: await readFile(path.join(snapshotDir, file), 'utf8') });
+    } catch {
+      // Unreadable in the snapshot: excluded from the key, so the stage re-runs.
+    }
+  }
+  return files;
 }
 
 /**
