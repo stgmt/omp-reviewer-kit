@@ -2,7 +2,7 @@
 // launcher itself is the unit under test, and its diagnostics are the observable behavior.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,6 +18,29 @@ test('Given a staged commit with context and no Bun, the launcher refuses it wit
   const result = spawnSync(process.execPath, [launcher], { cwd: repo, env, encoding: 'utf8' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /review: BLOCK \(bun is required for the native review/);
+});
+
+test('Given a context submitted for an ancestor tree, When the staged tree changes, Then CONTEXT_REQUIRED prints the ancestor context for reuse', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'launcher-test-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const repo = path.join(root, 'repo');
+  await stageLauncherFixture(repo);
+  const env = { ...process.env, OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context') };
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args]);
+  git('commit', '-qm', 'establish actual ancestry');
+  await mkdir(path.join(repo, 'evidence'));
+  const file = 'evidence/feature.md';
+  await writeFile(path.join(repo, file), '# Initial staged notes\n');
+  git('add', file);
+  attachContext(repo, env);
+  await writeFile(path.join(repo, file), '# A changed staged change\n');
+  git('add', file);
+  const result = spawnSync(process.execPath, [launcher], { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /review: CONTEXT_REQUIRED \S+ \(missing\)/);
+  assert.match(result.stderr, /already submitted for an ancestor commit/);
+  assert.match(result.stderr, /"intent":\{"status":"unknown"/);
+  assert.match(result.stderr, /--context submit \S+ <file-or->/);
 });
 
 test('Given the OMP library is missing and its runtime cannot be prepared, When the launcher runs, Then it blocks the review', async () => {

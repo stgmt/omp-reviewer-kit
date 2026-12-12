@@ -23,6 +23,7 @@ test('Given the same base, records and test bytes, When the key is taken twice, 
 
 test('Given a changed records hash, base or test byte, When the key is taken, Then it differs', () => {
   const key = evidenceCacheKey(base);
+  assert.notEqual(evidenceCacheKey({ ...base, inputs: ['different policy'] }), key);
   assert.notEqual(evidenceCacheKey({ ...base, recordsSha256: 'c'.repeat(64) }), key);
   assert.notEqual(evidenceCacheKey({ ...base, baseSha: 'd'.repeat(40) }), key);
   assert.notEqual(evidenceCacheKey({ ...base, testFiles: [{ path: 'x_test.go', content: 'assert 2\n' }] }), key);

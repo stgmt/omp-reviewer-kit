@@ -3,7 +3,7 @@
 // record and onto the hook log. Every write is fail-open: a record that cannot be written never
 // changes a verdict, an exit code or a stage outcome.
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 
 import {
@@ -73,6 +73,7 @@ export function recordStages(stages) {
     timedOut: stage?.timedOut === true,
     timeoutMs: stage?.timeoutMs ?? null,
     structure: stage?.structuredStatus ?? null,
+    reused: stage?.reused === true,
     durationMs: stage?.durationMs ?? null,
     tokens: stage?.tokens ?? null,
     requests: stage?.requests ?? null,
@@ -103,6 +104,25 @@ function refusalReason(refused) {
   return `${refused.reason}: ${refused.paths} paths, ${formatDiffSize(refused.bytes)} (max ${refused.maxPaths} paths, ${formatDiffSize(refused.maxBytes)})`;
 }
 
+// The response belongs to its own store. Never copy a blocker, an objection or its author.
+function responseMetadata(response) {
+  if (!response) return {};
+  const count = value => Array.isArray(value) ? value.length : null;
+  return {
+    taskHash: typeof response.taskId === 'string' && response.taskId.length > 0
+      ? createHash('sha256').update(response.taskId).digest('hex') : null,
+    previousRunHash: typeof response.previousRunId === 'string' && response.previousRunId.length > 0
+      ? createHash('sha256').update(response.previousRunId).digest('hex') : null,
+    round: response.round,
+    followUp: Boolean(response.previousRunId) || response.round > 1,
+    actions: response.actions,
+    blockerCount: count(response.blockers),
+    unresolvedCount: count(response.unresolved),
+    objectionCount: count(response.objections),
+    noProgress: response.noProgress,
+  };
+}
+
 export function buildRunRecord({ runId, record, result, reportPath = null, reportMs = null, finishedAt, durationMs }) {
   const state = runStateFor(result?.verdict, result);
   return normalizeRunRecord({
@@ -111,8 +131,10 @@ export function buildRunRecord({ runId, record, result, reportPath = null, repor
     runId,
     state,
     verdict: result?.verdict?.verdict ?? (result?.refused ? 'REFUSED' : null),
-    reasons: result?.refused ? [refusalReason(result.refused)] : result?.verdict?.reasons ?? [],
-    notes: result?.refused ? [] : result?.verdict?.notes ?? [],
+    verdictClass: result?.verdict?.verdictClass,
+    reasons: result?.refused ? [refusalReason(result.refused)] : result?.response ? [] : result?.verdict?.reasons ?? [],
+    notes: result?.refused || result?.response ? [] : result?.verdict?.notes ?? [],
+    ...responseMetadata(result?.response),
     finishedAt,
     durationMs,
     profile: result?.profile ?? null,
@@ -123,6 +145,7 @@ export function buildRunRecord({ runId, record, result, reportPath = null, repor
     journalKey: result?.journal?.key ?? null,
     treeOid: result?.journal?.treeOid ?? null,
     journalHit: result?.journal?.hit === true,
+    historicalDurationMs: result?.journal?.durationMs ?? null,
     ignoredStagedPaths: Array.isArray(result?.ignoredStagedPaths) ? result.ignoredStagedPaths : [],
     reviewer: {
       role: result?.provenance?.role ?? null,
@@ -269,10 +292,15 @@ export function createRunRecorder({
       const lane = event.lane ?? null;
       if (!agent) return;
       const existing = record.stages.find(stage => stage.agent === agent && stage.lane === lane);
+      const status = event.status ?? 'running';
+      const at = now();
+      const started = status === 'running' && existing?.status !== 'running';
+      const age = Number.isFinite(event.durationMs) && event.durationMs >= 0 && event.durationMs <= at ? event.durationMs : 0;
       const patch = {
         agent,
         lane,
-        status: event.status ?? 'running',
+        status,
+        startedAt: started ? new Date(at - age).toISOString() : existing?.startedAt ?? null,
         durationMs: event.durationMs ?? null,
         tokens: event.tokens ?? null,
         requests: event.requests ?? null,
@@ -282,8 +310,7 @@ export function createRunRecorder({
       };
       if (existing) Object.assign(existing, patch);
       else record.stages.push(normalizeRunRecord({ stages: [patch] }).stages[0]);
-      const finished = event.status && event.status !== 'running';
-      if (!finished && now() - lastWriteAt < LIVE_WRITE_INTERVAL_MS) return;
+      if (!started && status === 'running' && at - lastWriteAt < LIVE_WRITE_INTERVAL_MS) return;
       await persist();
     },
     /**
@@ -330,8 +357,9 @@ export function createRunRecorder({
       };
     },
     /** A run that threw before a verdict: recorded as failed, so the log never hides a crash. */
-    async fail(error) {
+    async fail(error, response = null) {
       if (isTerminalRun(record)) return file;
+      Object.assign(record, responseMetadata(response));
       record.state = 'failed';
       record.verdict = 'FAILED';
       record.reasons = [error instanceof Error ? error.message : String(error)].slice(0, 1);

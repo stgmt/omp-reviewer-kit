@@ -4,7 +4,7 @@
 // history, the target registry and the session heal - so the rule lives here once instead of being
 // re-derived (and re-broken) in each of them.
 
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -29,6 +29,21 @@ export function repoIdentity(value) {
     // Keep the resolved spelling: the checkout may be gone while its state is still readable.
   }
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+// Resolve existing ancestors before any mkdir, including junction aliases and missing suffixes.
+export function externalStorage(repo, root) {
+  let parent = root;
+  while (!lstatSync(parent, { throwIfNoEntry: false })) {
+    if (path.dirname(parent) === parent) throw new Error('Unresolvable storage root.');
+    parent = path.dirname(parent);
+  }
+  const resolved = path.join(realpathSync.native(parent), path.relative(parent, root));
+  const relative = path.relative(repoIdentity(repo), resolved);
+  if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)) {
+    throw new Error('Private review state must be stored outside the repository.');
+  }
+  return resolved;
 }
 
 /**

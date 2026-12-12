@@ -354,6 +354,22 @@ test('Given a stalled native task, When a stage runs with a deadline, Then the s
   assert.match(progress.join(' '), /review-context-scout reached the 25ms deadline; stopped it/);
 });
 
+test('Given runReviewerTask with a caller deadline, When the native task stalls, Then the deadline is forwarded and the task is stopped', async () => {
+  const stalled = createStubEngine({ execute: () => new Promise(() => {}) });
+  const progress = [];
+  const result = await runReviewerTask({
+    cwd: path.resolve('C:/snapshot/staged-abc'),
+    kitRoot: path.resolve('kit-root-fixture'),
+    assignment: 'ASSIGNMENT',
+    loadEngine: async () => stalled.engine,
+    stageTimeoutMs: 25,
+    onProgress: line => progress.push(line),
+  });
+  assert.equal(result.reviewer, undefined);
+  assert.equal(stalled.abortSignals[0].aborted, true, 'the caller deadline reached the native task');
+  assert.match(progress.join(' '), /reviewer-kit reached the 25ms deadline; stopped it/);
+});
+
 test('Given the staged snapshot as the working directory, When a stage runs, Then OMP session discovery starts in that snapshot, never in the live repository', async () => {
   const snapshot = path.resolve('C:/Users/example/AppData/Local/Temp/staged-abc');
   const stub = createStubEngine({ execute: async () => ({ details: { results: [{ agent: 'review-context-scout', exitCode: 0, aborted: false, structuredOutput: { status: 'valid', data: { test_harness: 'present' } } }] } }) });

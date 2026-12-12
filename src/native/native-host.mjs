@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { readObjections } from '../application/review-objections.mjs';
+import { reviewResponse } from '../domain/review-response.mjs';
+import { claimSnapshot, prepareResponse, previousResponse } from '../infra/review-session.mjs';
 import { isMainModule } from '../infra/main-module.mjs';
 import { repoReportsDir } from '../infra/filesystem-report-store-adapter.mjs';
 import { prepareAtomicFile } from '../infra/atomic-json-file.mjs';
@@ -55,22 +58,21 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       // A broken recorder never reaches the review.
     }
   };
-  // Installed before the first write: a signal in the window between the record and the review must
-  // still leave a terminal record behind, and the remover runs when main returns.
-  const releaseSignals = interrupts ? interruptOnSignals(run) : null;
-  await observe(() => run.start());
+  let releaseSignals;
   const contextChanged = async error => {
     await observe(() => run.fail(error));
     log(`review: CONTEXT_CHANGED (${error instanceof Error ? error.message : String(error)}); repeat the commit for the current context`);
     logRunRecord(log, run);
     return 1;
   };
+  let preparedContext = null;
+  let lease;
+  let responseDraft;
+  const previewCoverage = argv[4] === '--preview-coverage';
   let reportDraft;
   let recordDraft;
-  log(`review: run ${run.runId} started`);
   try {
     const binding = { repo, id: argv[1], requestDigest: argv[2], contextDigest: argv[3], env };
-    let preparedContext = null;
     if (requirePreparedContext || argv.length > 1) {
       try {
         preparedContext = readPreparedCommitContext(binding);
@@ -78,7 +80,20 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
         return await contextChanged(error);
       }
     }
+    if (preparedContext) {
+      lease = await claimSnapshot({ scope: preparedContext.scope, env, runId: run.runId });
+      if (!lease.release) {
+        log(lease.action === 'WAIT' ? 'review: WAIT - review already running; follow ' + lease.runId
+          : 'review: ESCALATE - stale ownership, PID may have been reused; inspect --status for ' + lease.runId);
+        return 1;
+      }
+    }
+    // A waiter owns no run: a newer failed record would hide the executor's actual verdict.
+    releaseSignals = interrupts ? interruptOnSignals(run) : null;
+    await observe(() => run.start());
+    log(`review: run ${run.runId} started`);
     const result = await runReview({
+      previewCoverage,
       repo,
       kitRoot: KIT_ROOT,
       parentDir: tmpdir(),
@@ -96,6 +111,11 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
         log(formatStageEvent(status === 'running' ? { agent: event.agent, lane: event.lane, status } : event));
       },
     });
+    if (previewCoverage && result.preview) {
+      stdout.write(JSON.stringify(result) + '\n');
+      await observe(() => run.complete({ result }));
+      return result.ok ? 0 : 1;
+    }
     if (!result.staged) {
       if (preparedContext) return await contextChanged(new Error('the prepared staged diff is no longer available'));
       log('review: SKIPPED (no staged changes)');
@@ -126,24 +146,33 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     const reportStarted = Date.now();
     reportDraft = await prepareReport(repo, result, env);
     const reportPath = reportDraft.file;
+    if (result.response) responseDraft = await prepareResponse({ repo, env, runId: run.runId, response: result.response, reportPath });
     const reportMs = Date.now() - reportStarted;
     if (verdict.pass && preparedContext) {
       recordDraft = await observe(() => run.prepareCompletion({ result, reportPath, reportMs }));
       // The final context read is the admission point. Slow report and record writes happen
       // before it; publish the prepared artifacts and emit the decision without yielding.
       try {
+        if (result.receipts) {
+          const hashes = (await readObjections({ scope: preparedContext.scope, env })).map(row => row.hash);
+          if (JSON.stringify(hashes) !== JSON.stringify(result.receipts)) throw new Error('objections changed during review');
+        }
         const identity = await captureStagedIdentity({ repo, env });
         if (!sameCommitContextScope(preparedContext.scope, identity)) throw new Error('the staged tree or HEAD changed during review');
         readPreparedCommitContext(binding);
       } catch (error) {
         return await contextChanged(error);
       }
+      responseDraft?.publish();
+      responseDraft = null;
       reportDraft.publish();
       reportDraft = null;
       recordDraft?.publish();
       recordDraft = null;
     } else {
       await reportDraft.publishWithRetry();
+      await responseDraft?.publishWithRetry();
+      responseDraft = null;
       reportDraft = null;
       await observe(() => run.complete({ result, reportPath, reportMs }));
     }
@@ -156,12 +185,20 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     // An evidence block names its checks by opaque id (E1, E2, …) in the verdict line; the caller
     // cannot act on an id, so each unproven or contradicted check is spelled out on its own line
     // next to the verdict instead of only at the end of the report.
-    const evidenceBlock = !verdict.pass && verdict.blockKind === 'evidence';
+    const evidenceBlock = !verdict.pass && (verdict.blockKind === 'evidence' || result.response?.actions.includes('ADD_EVIDENCE'));
+    if (result.response) {
+      log('review: result --result ' + run.runId + ' --json');
+      for (const entry of [...result.response.blockers, ...result.response.unresolved]) {
+        log('review: ' + entry.id + ' ' + entry.rule + ' ' + JSON.stringify(entry.paths) + ': ' + JSON.stringify(entry.observed) + ' → ' + JSON.stringify(entry.closingCheck));
+      }
+      if (!verdict.pass) log('review: actions ' + result.response.actions.join(', '));
+      if (result.response.actions.includes('ESCALATE')) log('review: STOP - two substantive rounds without progress. Escalate with evidence; do not loop.');
+    }
     if (evidenceBlock) for (const line of evidenceCheckLines(result.evidenceReconciliation)) log(line);
     // A failed stage names its provider error and its actually-attempted models here, next to the
     // verdict: the caller must not have to open session transcripts to learn whether fallback ran.
     if (!verdict.pass) for (const line of stageFailureLines(result)) log(line);
-    if (result.journal?.hit) log(`review: journal replay (verdict stored ${result.journal.finishedAt ?? 'unknown'}; OMP_REVIEW_KIT_JOURNAL=off forces fresh stages)`);
+    if (result.journal?.hit) log(`review: journal replay (verdict stored ${result.journal.finishedAt ?? 'unknown'}; unchanged inputs reuse the decision)`);
     if (result.evidenceCache?.key) log(`review: evidence cache ${result.evidenceCache.hit ? 'hit' : 'miss'} ${String(result.evidenceCache.key).slice(0, 12)}`);
     for (const note of Array.isArray(verdict.notes) ? verdict.notes : []) log(`review: note ${note}`);
     log(`review: report ${reportPath}`);
@@ -170,10 +207,10 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       : evidenceBlock
         ? 'review: next - evidence first: run the named test(s), append the measured rows to the records file named in evidence/manifest.json, update the manifest sha256 of the exact records bytes, and commit ONLY evidence/manifest.json and the records file first; then repeat this commit, fixing any confirmed findings above in the same repeat'
         : verdict.verdictClass === 'PROCEDURAL'
-          ? 'review: next - procedural failure, not a finding about the change: commit the same staged bytes again; completed stages are reused journaled stages and the retry gets its chance to pass — no --no-verify bypass is needed to retry'
+          ? 'review: next - resume unfinished checks after correcting the procedural failure; other blockers still apply'
           : verdict.blockKind === 'infrastructure'
             ? 'review: next - infrastructure failure, not a finding about the change: fix the provider/model error above and commit again; completed stages are reused'
-            : 'review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused');
+            : 'review: next - fix and test the confirmed findings, or dispute by id with evidence; do not retry an unchanged BLOCK');
     if (evidenceBlock) log('review: next - for a merge commit, land that evidence commit on the current branch BEFORE the merge commit, then redo the merge/commit; a manifest or records file staged with this change never certifies it, because the review reads evidence only from the base revision (HEAD)');
     log('review: next - never bypass the gate with --no-verify to get past a finding; a stage stopped at its deadline is a stall of the review, not a finding about the change');
     // In context on purpose: the tempting mistake after a BLOCK is to recalibrate an expensive
@@ -182,13 +219,29 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     logRunRecord(log, run);
     return verdict.pass ? 0 : 1;
   } catch (error) {
-    await observe(() => run.fail(error));
+    const response = preparedContext && !previewCoverage && await observe(async () => {
+      const reason = 'host error: ' + (error instanceof Error ? error.message : String(error));
+      const verdict = { pass: false, verdict: 'BLOCK', verdictClass: 'PROCEDURAL', causes: [{ kind: 'infrastructure', reason }] };
+      const { headOid, treeOid } = preparedContext.scope;
+      const previous = await previousResponse({ repo, env, context: preparedContext.context });
+      return reviewResponse({ verdict, headOid, treeOid, taskId: preparedContext.context?.task_id, previous });
+    });
+    await observe(() => run.fail(error, response));
     logRunRecord(log, run);
+    if (response) {
+      await observe(async () => {
+        const draft = await prepareResponse({ repo, env, runId: run.runId, response, reportPath: null });
+        await draft.publishWithRetry();
+        log('review: result --result ' + run.runId + ' --json');
+      });
+    }
     log('review: next - the review did not finish; commit again to resume; never guess a verdict');
     stderr.write(`review: BLOCK [PROCEDURAL] (host error: ${error instanceof Error ? error.message : String(error)})\n`);
     return 1;
   } finally {
     releaseSignals?.();
+    await lease?.release?.();
+    if (responseDraft) await responseDraft.discard();
     if (reportDraft) await reportDraft.discard();
     if (recordDraft) await recordDraft.discard();
   }
@@ -254,7 +307,8 @@ function stageFailureLines(result) {
   }
   const fallback = result?.fallback;
   if (fallback?.error) {
-    const parts = [`review: reviewer failed: ${singleLine(fallback.error)}`];
+    const label = fallback.applied && result.verdict?.markerVerdict ? 'requested model error (recovered)' : 'reviewer failed';
+    const parts = [`review: ${label}: ${singleLine(fallback.error)}`];
     if (fallback.requested) parts.push(`requested ${singleLine(fallback.requested)}`);
     if (typeof fallback.chainLength === 'number') parts.push(`fallback chain ${fallback.chainLength}, applied=${fallback.applied === true}`);
     lines.push(parts.join('; '));
@@ -276,7 +330,13 @@ function evidenceCheckLines(evidence) {
       ? `; test ${oneLine(check.test_path)}${Number.isSafeInteger(check.test_line) ? `:${check.test_line}` : ''}`
       : '';
     const reason = check.reason ? ` - ${oneLine(check.reason)}` : '';
-    lines.push(`review: evidence ${oneLine(check.id ?? 'E?')} ${check.verdict === 'conflict' ? 'contradicted' : 'not proven'}${test}${reason}`);
+    const missing = Array.isArray(check.missing_fields) && check.missing_fields.length > 0
+      ? `; missing: ${check.missing_fields.map(oneLine).join(', ')}`
+      : '';
+    const assertion = typeof check.assertion === 'string' && check.assertion.trim()
+      ? `; assertion: ${oneLine(check.assertion)}`
+      : '';
+    lines.push(`review: evidence ${oneLine(check.id ?? 'E?')} ${check.verdict === 'conflict' ? 'contradicted' : 'not proven'}${test}${reason}${missing}${assertion}`);
   }
   if (alarming.length > 12) lines.push(`review: evidence ... and ${alarming.length - 12} more check(s) in the report`);
   return lines;
@@ -322,6 +382,15 @@ function prepareReport(repo, result, env) {
     `- Reviewer role/model (OMP resolved): ${result.provenance.role ?? 'none'} / ${result.provenance.model ?? 'none'}`,
     ...fallbackLines(result.fallback, { verdictProduced: result.verdict.markerVerdict != null }),
     `- Staged paths: ${result.changedPaths.length}`,
+    ...(Array.isArray(result.pathBytes) && result.pathBytes.length > 0
+      ? [`- Largest staged paths: ${[...result.pathBytes].sort((a, b) => b.bytes - a.bytes).slice(0, 5).map(entry => `${entry.path} (${formatDiffSize(entry.bytes)})`).join(', ')}`]
+      : []),
+    ...(Array.isArray(result.mirrors) && result.mirrors.length > 0
+      ? [`- Synchronized mirrors: ${result.mirrors.length} group(s), ${result.mirrors.reduce((sum, group) => sum + (group.copies?.length ?? 0), 0)} cop(ies) of ${result.mirrors.map(group => group.canonical).join(', ')}`]
+      : []),
+    ...(Array.isArray(result.unreviewedPaths) && result.unreviewedPaths.length > 0
+      ? [`- Paths the scout did not review: ${result.unreviewedPaths.join(', ')}`]
+      : []),
     `- Journal: ${result.journal?.hit ? 'hit' : 'miss'} ${result.journal?.key ?? 'unavailable'}`,
     ...(result.evidenceCache?.key ? [`- Evidence cache: ${result.evidenceCache.hit ? 'hit' : 'miss'} ${String(result.evidenceCache.key).slice(0, 12)}`] : []),
     ...(Array.isArray(result.ignoredStagedPaths) && result.ignoredStagedPaths.length > 0

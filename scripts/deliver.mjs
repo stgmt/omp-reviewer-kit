@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// One command to move every host that runs this kit to the current release. A host is updated through
+// With no arguments, update the marketplace hosts. DSH is an explicit, separate target:
+//   node scripts/deliver.mjs --target dsh --release-root <verified extraction> --preview|--apply|--verify [--home <profile>]
+// Each marketplace host is updated through
 // its own versioned link — OMP's marketplace entry, Claude Code's marketplace — and repositories need
 // nothing at all: their hook carries the hook *format*, not the release, so a new release leaves it
 // byte-identical. That is why this script has no repository step: the absence of one is the feature.
@@ -106,7 +108,16 @@ export function exitCodeFor(results) {
 }
 
 const isCli = isMainModule(import.meta.url);
-if (isCli) {
+if (isCli && process.argv.length > 2) {
+  // Never fall through to marketplace upgrades on a malformed DSH request.
+  try {
+    const { runDshCli } = await import('./deliver-dsh.mjs');
+    runDshCli(process.argv.slice(2));
+  } catch (error) {
+    console.error(`FAIL DSH - ${error.message}`);
+    process.exitCode = 1;
+  }
+} else if (isCli) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
   const template = readFileSync(path.join(root, 'templates', 'githooks', 'pre-commit'), 'utf8');

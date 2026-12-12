@@ -1,4 +1,4 @@
-// omp-reviewer-kit runner v0.40.1
+// omp-reviewer-kit runner v0.41.0
 // omp-reviewer-kit runner: the Node launcher of the native review. The review runs under Bun in
 // src/native/native-host.mjs because OMP's library is a Bun package. The launcher checks Bun and
 // prepares the pinned library outside the repository when a host install does not include it.
@@ -9,12 +9,16 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { coveragePlan } from '../src/domain/coverage-plan.mjs';
 import { isMainModule } from '../src/infra/main-module.mjs';
 import { ensureReviewRuntime } from '../src/infra/ensure-review-runtime.mjs';
-import { MAX_COMMIT_CONTEXT_BYTES, requestCommitContext, showCommitContexts, submitCommitContext } from '../src/application/commit-context.mjs';
-import { loadBaseEvidence } from '../src/native/evidence/manifest.mjs';
-import { captureStagedScope, readFrozenChange } from '../src/native/snapshot.mjs';
-import { pinGitInvocationPaths, resolveRepositoryRoot } from '../src/infra/git-index-identity.mjs';
+import { MAX_COMMIT_CONTEXT_BYTES, commitContextTemplate, findAncestorContext, requestCommitContext, showCommitContexts, submitCommitContext, validateCommitContext } from '../src/application/commit-context.mjs';
+import { previewBaseEvidence } from '../src/native/evidence/manifest.mjs';
+import { formatDiffSize, formatSplitSuggestion } from '../src/domain/diff-budget.mjs';
+import { evidenceAdmission, requirements, reviewBudget, POLICY_DIGEST } from '../src/domain/review-policy.mjs';
+import { reviewProfileFor } from '../src/domain/file-class.mjs';
+import { captureStagedScope, readFrozenChange, stagedClasses } from '../src/native/snapshot.mjs';
+import { pinGitInvocationPaths, resolveRepositoryRoot, runStagedGit } from '../src/infra/git-index-identity.mjs';
 import { sameRepository } from '../src/infra/repo-identity.mjs';
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -122,6 +126,7 @@ export function runHost({
   repo,
   env,
   prepared = null,
+  previewCoverage = false,
   spawnImpl = spawn,
   proc = process,
   stderr = process.stderr,
@@ -129,6 +134,7 @@ export function runHost({
   const args = prepared
     ? [host, repo, prepared.id, prepared.requestDigest, prepared.contextDigest]
     : [host, repo];
+  if (previewCoverage) args.push('--preview-coverage');
   const child = spawnImpl(bun, args, { stdio: 'inherit', env, windowsHide: true, cwd: repo });
   const platform = proc.platform ?? process.platform;
   const signals = platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -159,11 +165,11 @@ export function runHost({
   return child;
 }
 
-function contextSummary({ state, id, scope, reason }) {
-  return { state, id, scope, reason };
+function contextSummary({ state, id, scope, reason, context, contextDigest }) {
+  return { state, id, scope, reason, ...(context ? { context, contextDigest } : {}) };
 }
 
-function contextRequired({ id, reason, scope }) {
+function contextRequired({ id, reason, scope }, ancestor = null) {
   const stub = '.omp/review-kit/run-review.mjs';
   const launcher = sameRepository(scope.repo, kitRoot)
     ? 'node scripts/run-review.mjs'
@@ -178,6 +184,12 @@ function contextRequired({ id, reason, scope }) {
     'If intent is unavailable: {"delivery":"unknown","intent":{"status":"unknown","reason":"Explain what source was unavailable"}}. Unknown intent does not skip review.',
     `Attach JSON: ${launcher} --context submit ${id} <file-or->`,
     'Then repeat the same git commit command. No review finding or verdict exists yet.',
+    ...(ancestor ? [
+      `A context was already submitted for an ancestor commit (${String(ancestor.headOid ?? 'pre-first-commit').slice(0, 12)}); compare changed paths with --prepare --json, check task intent and update this draft before explicit submission:`,
+      '```json',
+      JSON.stringify(ancestor.context),
+      '```',
+    ] : []),
     '',
   ].join('\n'));
 }
@@ -224,7 +236,22 @@ async function contextCommand({ repo, args, env }) {
     process.stdout.write(`review: CONTEXT_READY ${result.id}; normal review still required\n`);
     return;
   }
-  throw new Error('usage: --context request | show [id [--diff]] | submit <id> <file-or->');
+  if (action === 'validate' && id && args.length === 2) {
+    let verdict;
+    try {
+      verdict = validateCommitContext(await authorContextInput(id));
+    } catch (error) {
+      verdict = { ok: false, problems: [{ field: '$', reason: error instanceof Error ? error.message : String(error) }] };
+    }
+    process.stdout.write(`${JSON.stringify({ ok: verdict.ok, problems: verdict.problems })}\n`);
+    process.exitCode = verdict.ok ? 0 : 1;
+    return;
+  }
+  if (action === 'init' && args.length <= 2) {
+    process.stdout.write(`${JSON.stringify(commitContextTemplate(), null, 2)}\n`);
+    return;
+  }
+  throw new Error('usage: --context request | show [id [--diff]] | submit <id> <file-or-> | validate <file-or-> | init [id]');
 }
 
 function launcherFor(repo) {
@@ -317,6 +344,101 @@ async function evidencePreview({ repo, args, env }) {
   process.exitCode = ok ? 0 : 1;
 }
 
+async function inspectChange(scope, env, context = null) {
+  const { diff, paths } = await readFrozenChange(scope, env);
+  const base = previewBaseEvidence({ repo: scope.repo, changedPaths: paths, headOid: scope.headOid, env });
+  const admission = evidenceAdmission(paths, base, context?.evidence_ids);
+  const budget = reviewBudget(paths, diff.length, env);
+  const entries = await stagedClasses(scope, env);
+  const profile = reviewProfileFor(entries);
+  return { base, admission, budget, profile, checklist: coveragePlan({ diff, entries, profile }) };
+}
+
+// Model-free inspection never submits context. Only --prepare persists a request.
+// A file is a draft. It cannot satisfy the author's gate until this exact digest is submitted.
+async function readiness(scope, env, current, contextFile) {
+  let checked;
+  try {
+    if (contextFile) checked = validateCommitContext(await authorContextInput(contextFile));
+    else if (current.state === 'ready') checked = validateCommitContext(current.context);
+    if (checked?.context?.previous_run_id) {
+      const { previousResponse } = await import('../src/infra/review-session.mjs');
+      try { await previousResponse({ repo: scope.repo, env, context: checked.context }); }
+      catch (error) { checked.problems.push({ field: 'previous_run_id', reason: error.message }); }
+    }
+  } catch (error) {
+    checked = { problems: [{ field: '$', reason: error.message }] };
+  }
+  const inspection = await inspectChange(scope, env, checked?.context);
+  const { admission, budget } = inspection;
+  const problems = [...(checked?.problems ?? []), ...admission.problems];
+  const context = { checked: !!checked, ok: checked ? !problems.length : null, problems };
+  const needsContext = !!scope.paths.length && (!context.ok || current.state !== 'ready' || checked?.contextDigest !== current.contextDigest);
+  const actions = [];
+  if (admission.reason) actions.push('ADD_EVIDENCE');
+  if (budget.refused) actions.push('SPLIT_CHANGE');
+  if (needsContext) actions.push('SUBMIT_CONTEXT');
+  const valid = admission.ok && !budget.refused && context.ok !== false;
+  return { ...inspection, context, actions, valid, ok: valid && !needsContext };
+}
+
+async function preflightCommand({ repo, mode, args, env }) {
+  let contextFile;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--json') continue;
+    if (arg === '--context') contextFile = args[++index];
+    else if (arg.startsWith('--context=')) contextFile = arg.slice('--context='.length);
+    else throw new Error('usage: ' + mode + ' [--json] [--context <file-or->]');
+    if (!contextFile || contextFile.startsWith('--')) throw new Error('missing --context file or -');
+  }
+  const scope = await captureStagedScope({ repo, env });
+  const current = await requestCommitContext({ scope, env, inspectOnly: mode !== '--prepare' });
+  const request = mode === '--prepare' ? current : null;
+  const { ok, valid, context, actions, base, admission, budget, profile, checklist } = await readiness(scope, env, current, contextFile);
+  const output = {
+    ok, profile, coveragePlan: checklist,
+    actions,
+    policyDigest: POLICY_DIGEST, headOid: scope.headOid, treeOid: scope.treeOid,
+    requirements: requirements({ profile, evidenceOnly: admission.evidenceOnly }),
+    evidence: { ...base, sections: base.sections.map(section => section.id),
+      stagedRefused: admission.stagedRefused, evidenceOnly: admission.evidenceOnly, reason: admission.reason },
+    budget: { suggestion: null, ...budget }, context,
+    notChecked: [...(context.checked || !scope.paths.length ? [] : ['context']), 'model review'],
+  };
+  if (request) {
+    output.request = contextSummary(request);
+    if (request.state === 'required') {
+      output.template = commitContextTemplate();
+      output.ancestor = await findAncestorContext({ repo: scope.repo, headOid: scope.headOid, env }).catch(() => null);
+      if (output.ancestor) {
+        const [previous] = await showCommitContexts({ repo: scope.repo, id: output.ancestor.id, env });
+        output.ancestor.addedPaths = scope.paths.filter(file => !previous.scope.paths.includes(file));
+        output.ancestor.removedPaths = previous.scope.paths.filter(file => !scope.paths.includes(file));
+        output.ancestor.treeChanged = previous.scope.treeOid !== scope.treeOid;
+        const diff = await runStagedGit(scope.repo, env, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', previous.scope.treeOid, scope.treeOid]).catch(() => null);
+        output.ancestor.modifiedPaths = diff ? diff.toString('utf8').split('\0').filter(file => scope.paths.includes(file) && previous.scope.paths.includes(file)) : null;
+      }
+    }
+  }
+  if (args.includes('--json') || mode !== '--preflight') {
+    process.stdout.write(JSON.stringify(output, null, 2) + '\n');
+  } else {
+    const { formatEvidencePreview } = await import('./evidence-preview.mjs');
+    const lines = admission.evidenceOnly ? ['evidence: separate bootstrap; not proof for another change']
+      : formatEvidencePreview({ preview: base }).lines;
+    if (admission.stagedRefused) lines.push('staged evidence: REFUSED (EVIDENCE_STAGED)');
+    lines.push('budget: ' + (budget.refused ? 'REFUSED (' + budget.reason + ') ' : '') + budget.paths + ' paths, ' + formatDiffSize(budget.bytes));
+    lines.push(...formatSplitSuggestion(budget.suggestion));
+    if (!context.checked) lines.push('context: not checked (pass --context <file> to validate author context)');
+    else if (context.ok) lines.push('context: ok');
+    else for (const problem of context.problems) lines.push('context problem ' + problem.field + ': ' + problem.reason);
+    lines.push('preflight: ' + (ok ? 'READY' : valid ? 'SUBMIT_CONTEXT' : 'FAIL') + ' — no model ran; not a review verdict');
+    process.stdout.write(lines.join('\n') + '\n');
+  }
+  process.exitCode = (mode === '--preflight' ? ok : valid) ? 0 : 1;
+}
+
 async function evidenceCommand({ repo, args, env }) {
   const [action] = args;
   if (action === 'init' && args.length === 1) return evidenceInit({ repo, env });
@@ -325,49 +447,76 @@ async function evidenceCommand({ repo, args, env }) {
 }
 
 async function main(argv) {
-  const atRoot = argv[0] === '--context' || argv[0] === '--evidence';
+  const inspectModes = ['--preflight', '--prepare', '--requirements'];
+  const atRoot = argv[0]?.startsWith('--');
   const repo = path.resolve(atRoot ? process.cwd() : (argv[0] ?? process.cwd()));
   const args = argv.slice(atRoot ? 0 : 1);
   let env = { ...process.env };
   delete env.OMP_REVIEW_KIT_RUNTIME_ROOT;
-  if (env.OMP_REVIEW_KIT_CONTEXT_DIR) env.OMP_REVIEW_KIT_CONTEXT_DIR = path.resolve(env.OMP_REVIEW_KIT_CONTEXT_DIR);
+  // Resolve shared stores before the host switches to the repository root.
+  for (const store of ['CONTEXT', 'OBJECTIONS', 'SESSIONS', 'RUNS', 'REPORTS', 'JOURNAL', 'EVIDENCE_CACHE', 'REUSE_CACHE']) {
+    const key = `OMP_REVIEW_KIT_${store}_DIR`;
+    if (env[key]) env[key] = path.resolve(env[key]);
+  }
   let prepared;
+  const previewCoverage = args[0] === '--preview-coverage' && args.length === 2 && args[1] === '--json';
   try {
+    if (['--analytics', '--status', '--follow'].includes(args[0])) {
+      if (args[0] === '--follow') {
+        if (![2, 4].includes(args.length) || (args.length === 4 && args[2] !== '--timeout')) throw new Error('usage: --follow <runId> [--timeout <seconds>]');
+      } else if (args.slice(1).some(arg => arg !== '--json')) throw new Error('usage: ' + args[0] + ' [--json]');
+      const { main: runs } = await import('./review-runs.mjs');
+      process.exitCode = await runs([...args, '--repo', repo], { env });
+      return;
+    }
     env = await pinGitInvocationPaths(repo, env);
+    if (args[0] === '--result' || args[0] === '--dispute') {
+      const { claimSnapshot, loadResponse } = await import('../src/infra/review-session.mjs');
+      const root = await resolveRepositoryRoot({ repo, env });
+      if (args[0] === '--result' && args.length === 3 && args[2] === '--json') {
+        process.stdout.write(JSON.stringify(await loadResponse({ repo: root, env, runId: args[1] })) + '\n');
+        return;
+      }
+      if (args[0] !== '--dispute' || args.length !== 4 || args[3] !== '--json') throw new Error('usage: --result <runId> --json | --dispute <findingId> <file-or-> --json');
+      const { submitObjection } = await import('../src/application/review-objections.mjs');
+      const { runId, ...objection } = await authorContextInput(args[2]);
+      const source = await loadResponse({ repo: root, env, runId });
+      const scope = await captureStagedScope({ repo: root, env });
+      const lease = await claimSnapshot({ scope, env, runId: 'dispute-' + runId });
+      if (!lease.release) throw new Error(lease.action + ': inspect ' + lease.runId + ' before submitting a dispute');
+      try {
+        const receipt = await submitObjection({ scope, env, source, findingId: args[1], objection });
+        process.stdout.write(JSON.stringify(receipt) + '\n');
+      } finally { await lease.release(); }
+      return;
+    }
     if (args[0] === '--context') return await contextCommand({ repo, args: args.slice(1), env });
     if (args[0] === '--evidence') return await evidenceCommand({ repo, args: args.slice(1), env });
-    if (args.length !== 0) throw new Error('usage: node run-review.mjs [repository] [--context command | --evidence init | --evidence preview [--paths a.mjs,b.mjs]]');
+    if (inspectModes.includes(args[0])) return await preflightCommand({ repo, mode: args[0], args: args.slice(1), env });
+    if (args.length !== 0 && !previewCoverage) throw new Error('usage: node run-review.mjs [repository] [--context command | --evidence init | --evidence preview [--paths a.mjs,b.mjs] | --preflight [--json] [--context <file-or->]]');
     const scope = await captureStagedScope({ repo, env });
     const changedPaths = [...scope.paths];
-    // The mandatory evidence gate runs before the context request and before any model: a base
-    // revision without a manifest and without an owner waiver refuses the commit. A change that
-    // adds only the evidence is the bootstrap: it becomes the base revision it cannot read yet.
-    const evidenceOnly = changedPaths.length > 0
-      && changedPaths.every(file => file === 'evidence/manifest.json' || file.startsWith('evidence/'));
-    if (!evidenceOnly && changedPaths.length > 0) {
-      // Staged evidence mixed into another change can never certify it (the host reads HEAD only),
-      // and that fact is deterministic: refuse before any model with the evidence-first recipe
-      // instead of spending a full review to say the same thing at the verdict.
-      const stagedEvidencePaths = changedPaths.filter(file => file === 'evidence/manifest.json' || file.startsWith('evidence/'));
-      if (stagedEvidencePaths.length > 0) {
-        evidenceStaged({ stagedPaths: stagedEvidencePaths, changedPaths, launcher: launcherFor(scope.repo) });
-        process.exitCode = 1;
-        return;
-      }
-      const evidence = loadBaseEvidence({ repo: scope.repo, changedPaths, env });
-      if (evidence.status === 'missing' || evidence.status === 'failed') {
-        evidenceRequired({ reason: evidence.reason, changedPaths, launcher: launcherFor(scope.repo) });
-        process.exitCode = 1;
-        return;
-      }
+    const current = await requestCommitContext({ scope, env, inspectOnly: true });
+    const { admission, budget, context, ok } = await readiness(scope, env, current);
+    if (admission.reason) {
+      if (admission.stagedRefused) evidenceStaged({ stagedPaths: admission.stagedPaths, changedPaths, launcher: launcherFor(scope.repo) });
+      else evidenceRequired({ reason: admission.reason, changedPaths, launcher: launcherFor(scope.repo) });
     }
-    prepared = await requestCommitContext({ scope, env });
+    if (budget.refused) {
+      process.stderr.write('review: ' + (budget.error ?? ('diff too large (' + budget.paths + ' paths, ' + formatDiffSize(budget.bytes) + '; budget ' + budget.maxPaths + ' paths, ' + formatDiffSize(budget.maxBytes) + ')')) + '\n');
+      for (const line of formatSplitSuggestion(budget.suggestion)) process.stderr.write('review: ' + line + '\n');
+    }
+    if (context.problems.length) throw new Error(context.problems.map(p => p.reason).join('; '));
+    if (!admission.ok || budget.refused) { process.exitCode = 1; return; }
+    prepared = ok ? current : await requestCommitContext({ scope, env });
+    if (!ok && prepared.state !== 'required') throw new Error('Context changed during admission; inspect --preflight.');
     if (prepared.state === 'skipped') {
       process.stderr.write('review: SKIPPED (no staged changes)\n');
       return;
     }
     if (prepared.state === 'required') {
-      contextRequired(prepared);
+      const ancestor = await findAncestorContext({ repo: scope.repo, headOid: scope.headOid, env }).catch(() => null);
+      contextRequired(prepared, ancestor);
       process.exitCode = 1;
       return;
     }
@@ -396,7 +545,7 @@ async function main(argv) {
       return block(`the OMP library (@oh-my-pi/pi-coding-agent) is not installed and its runtime could not be prepared: ${error.message}`);
     }
   }
-  runHost({ bun, host, repo: prepared.scope.repo, env, prepared });
+  runHost({ bun, host, repo: prepared.scope.repo, env, prepared, previewCoverage });
 }
 
 if (isMainModule(import.meta.url)) {

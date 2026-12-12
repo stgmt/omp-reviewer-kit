@@ -1,6 +1,7 @@
 // One maintainability analysis over a staged snapshot: collect, extract, group, and write the
-// candidate file the subagent reads. Deterministic from the snapshot content alone.
+// candidate file the subagent reads. The frozen base tree can prove a repetition is old.
 
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { writeAnalysisArtifact } from '../analysis/artifact.mjs';
 import { classifyFilePath } from '../../domain/file-class.mjs';
@@ -8,6 +9,7 @@ import { analysisHeader } from '../../domain/analysis-header.mjs';
 import { SCHEMA, resolveConfig, resolvePolicy } from './config.mjs';
 import { collectExecutableFiles, extractSignatures } from './extract.mjs';
 import { groupClumps } from './group.mjs';
+import { incomplete, readBaseline, synchronizedMirrors } from './baseline.mjs';
 
 /** Where the candidate file lives inside the staged snapshot. */
 export const ANALYSIS_RELATIVE_PATH = '.review/maintainability.json';
@@ -15,6 +17,10 @@ export const ANALYSIS_RELATIVE_PATH = '.review/maintainability.json';
 /**
  * @param {{
  *   rootDir: string,
+ *   repo?: string,
+ *   baseTreeOid?: string,
+ *   mirrors?: Array<object>,
+ *   env?: object,
  *   changedPaths: string[],
  *   diffHash: string,
  *   config: object,
@@ -28,6 +34,10 @@ export const ANALYSIS_RELATIVE_PATH = '.review/maintainability.json';
  */
 export async function analyzeTree({
   rootDir,
+  repo,
+  baseTreeOid,
+  mirrors,
+  env,
   changedPaths,
   diffHash,
   config,
@@ -42,26 +52,27 @@ export async function analyzeTree({
 
   const started = now();
   const collected = await collectExecutableFiles({ rootDir, config, classify: classifyFilePath });
-  const extracted = await extractSignatures({
-    rootDir,
-    paths: collected.paths,
+  const comparePaths = new Set(repo && baseTreeOid ? changedExecutable : []);
+  const options = { rootDir, config, now, pythonBin, loadParser, spawnSync, comparePaths };
+  const extracted = await extractSignatures({ ...options, paths: collected.paths });
+  if (collected.skipped.length || collected.truncated) extracted.truncated = true;
+  const supportComplete = !extracted.truncated;
+  const baseline = incomplete(extracted)
+    ? { reason: 'incomplete-staged-scan' }
+    : await readBaseline({ repo, baseTreeOid, env, options });
+  const copies = repo || baseTreeOid
+    ? synchronizedMirrors(mirrors ?? [], baseline)
+    : await snapshotMirrors(rootDir);
+  const mirrorPaths = copies.flat();
+  const grouped = groupClumps({
+    signatures: extracted.status === 'failed' ? [] : extracted.signatures,
+    classOf: classifyFilePath,
+    changedPaths,
     config,
-    now,
-    pythonBin,
-    loadParser,
-    spawnSync,
+    supportComplete,
+    mirrorPaths,
+    baseline,
   });
-
-  const supportComplete = extracted.truncated !== true;
-  const grouped = extracted.status === 'failed'
-    ? { groups: [], excluded: [], dropped: 0, belowSignal: [], belowSignalByReason: { 'foreign-signature': 0, 'single-definition': 0, 'parameter-pair': 0 }, preVerdicts: { 'staged-declarations': 0, 'in-file-repetition': 0, 'cross-file-clump': 0, 'pass-through': 0 } }
-    : groupClumps({
-      signatures: extracted.signatures,
-      classOf: classifyFilePath,
-      changedPaths,
-      config,
-      supportComplete,
-    });
 
   const unsupported = extracted.languages.length === 0 && extracted.unparsedFiles.length > 0;
   const status = extracted.status === 'failed'
@@ -96,6 +107,8 @@ export async function analyzeTree({
       policy,
     },
     languages: extracted.languages,
+    mirrors: { groups: copies.length, copies: mirrorPaths.length },
+    delta: grouped.delta,
     unparsedFiles: extracted.unparsedFiles,
     failures: extracted.failures,
     excluded: dedupeExcluded(grouped.excluded),
@@ -167,7 +180,10 @@ export async function runMaintainabilityAnalysis(input) {
   if (policy === 'off') return { policy, skipped: true, reason: 'policy-off', analysis: null, analysisPath: null };
   let result;
   try {
-    result = await analyzeTree({ rootDir: snapshotDir, changedPaths, diffHash, config, policy, now, pythonBin, loadParser, spawnSync });
+    result = await analyzeTree({
+      rootDir: snapshotDir, changedPaths, diffHash, config, policy, now, pythonBin, loadParser, spawnSync,
+      repo: context.repo, baseTreeOid: context.snapshot.baseTreeOid, mirrors: context.snapshot.mirrors, env,
+    });
   } catch (error) {
     const failure = failureAnalysis({ diffHash, config, policy, error });
     const analysisPath = path.join(snapshotDir, ANALYSIS_RELATIVE_PATH);
@@ -196,6 +212,7 @@ function failureAnalysis({ diffHash, config, policy, error }) {
       policy,
     },
     languages: [],
+    mirrors: { groups: 0, copies: 0 },
     unparsedFiles: [],
     failures: [{ path: null, reason: 'analysis-failed', message: String(error?.message ?? error) }],
     excluded: [],
@@ -206,6 +223,16 @@ function failureAnalysis({ diffHash, config, policy, error }) {
     preVerdicts: { 'staged-declarations': 0, 'in-file-repetition': 0, 'cross-file-clump': 0, 'pass-through': 0 },
     groups: [],
   };
+}
+
+// Standalone analysis of an already exported snapshot has only its mirror manifest.
+async function snapshotMirrors(rootDir) {
+  try {
+    const mirrors = JSON.parse(await readFile(path.join(rootDir, '.review', 'mirrors.json'), 'utf8'));
+    return mirrors.groups.map(group => group.copies).filter(Array.isArray);
+  } catch {
+    return [];
+  }
 }
 
 function dedupeExcluded(entries) {

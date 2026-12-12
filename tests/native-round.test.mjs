@@ -1,0 +1,273 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { seedEvidenceWaiver, completed } from './support/stage-fixtures.mjs';
+import { captureStagedScope } from '../src/native/snapshot.mjs';
+import { main as host } from '../src/native/native-host.mjs';
+import { requestCommitContext, submitCommitContext } from '../src/application/commit-context.mjs';
+import { runNativeReview } from '../src/native/native-review.mjs';
+import { prepareResponse } from '../src/infra/review-session.mjs';
+import { readJournal, writeJournal } from '../src/infra/review-journal-store.mjs';
+import { progressEvents } from '../src/native/task-engine.mjs';
+
+const kitRoot = path.resolve(import.meta.dirname, '..');
+
+test('Given missing OMP progress lanes, When a named Hunter runs, Then status gets its planned lane without certifying the verdict', () => {
+  const progress = [{ agent: 'review-risk-hunter', status: 'running' }, { agent: 'review-risk-hunter', lane: 'security' }, { agent: 'review-context-scout' }];
+  assert.deepEqual(progressEvents({ details: { progress } }, 'RiskHunter-content-risk').map(e => e.lane), ['content-risk', 'security', null]);
+  assert.equal(progress[0].lane, undefined);
+});
+async function fixture(t) {
+  const parentDir = await mkdtemp(path.join(tmpdir(), 'kit-round-'));
+  t.after(() => rm(parentDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const repo = path.join(parentDir, 'repo');
+  await mkdir(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo });
+  git('init', '-q');
+  await seedEvidenceWaiver(repo);
+  git('add', 'evidence');
+  git('-c', 'user.name=Test', '-c', 'user.email=t@example.org', 'commit', '-qm', 'owner waiver');
+  await writeFile(path.join(repo, 'app.js'), 'export const start = () => register(app);\n');
+  git('add', 'app.js');
+  const env = { ...process.env };
+  for (const name of ['JOURNAL','OBJECTIONS','RUNS','SESSIONS','CONTEXT','REPORTS']) env[`OMP_REVIEW_KIT_${name}_DIR`] = path.join(parentDir, name);
+  const scope = await captureStagedScope({ repo, env });
+  const calls = [];
+  const cli = (args, data) => {
+    const child = spawnSync(process.execPath, [path.join(kitRoot, 'scripts/run-review.mjs'), ...args], { cwd: repo, input: JSON.stringify(data), env, encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    return JSON.parse(child.stdout);
+  };
+  const stageRunner = { async run(agent, name, task) {
+    calls.push({ name, task });
+    if (name === 'Synthesis') return { result: { exitCode: 0, extractedToolData: { yield: [{ status: 'success', data: 'REVIEW_RESULT=PASS' }] } } };
+    if (name === 'FindingVerifier') return { evidence: { ...completed(agent, stageRunner.answer ?? {}), ...stageRunner.failure } };
+    return { evidence: completed(agent, name.startsWith('RiskHunter') ? { lane: name.slice('RiskHunter-'.length), candidates: [] } : { test_harness: 'present', reviewed_paths: ['app.js'], relevant_consumers: [] }) };
+  } };
+  const review = options => runNativeReview({ repo, parentDir, kitRoot, stageRunner, env, ...options });
+  return { repo, env, review, calls, cli, scope, stageRunner, git };
+}
+
+test('Given relative review roots outside a nested repository, When the native process changes cwd, Then it sees the same receipt and journal roots', async t => {
+  const { repo, env } = await fixture(t);
+  const { copyReviewLauncher, attachContext } = await import('./support/launcher-context-fixture.mjs');
+  const cwd = path.dirname(repo);
+  await copyReviewLauncher(cwd);
+  const library = path.join(cwd, 'node_modules/@oh-my-pi/pi-coding-agent');
+  await mkdir(library, { recursive: true });
+  const { readFile } = await import('node:fs/promises');
+  const name = '@oh-my-pi/pi-coding-agent';
+  const version = JSON.parse(await readFile(path.join(cwd, 'package.json'), 'utf8')).dependencies[name];
+  await writeFile(path.join(library, 'package.json'), JSON.stringify({ name, version }));
+  const launcher = path.join(cwd, 'scripts/run-review.mjs');
+  attachContext(repo, env, { launcher });
+  const keys = ['OBJECTIONS','RUNS','SESSIONS','JOURNAL','REPORTS'].map(name => 'OMP_REVIEW_KIT_' + name + '_DIR');
+  const expected = keys.map(key => env[key]);
+  for (const key of keys) env[key] = path.relative(cwd, env[key]);
+  env.OMP_REVIEW_KIT_BUN = process.execPath;
+  await writeFile(path.join(cwd, 'src/native/native-host.mjs'), 'import path from "node:path";console.log(JSON.stringify(' + JSON.stringify(keys) + '.map(key=>path.resolve(process.env[key]))));');
+  const child = spawnSync(process.execPath, [launcher, repo], { cwd, env, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), expected);
+});
+
+test('Given an unsolicited objection answer, When the procedural failure resumes, Then only the invalid verifier and synthesis run again', async t => {
+  const { review, calls, stageRunner } = await fixture(t);
+  stageRunner.answer = { objection_answers: [{ objection_id: 'invented', status: 'upheld' }] };
+  const invalid = await review();
+  assert.match(invalid.verdict.reasons.join(), /OBJECTION_UNKNOWN/);
+  const start = calls.length;
+  stageRunner.answer = {};
+  assert.equal((await review()).verdict.pass, true);
+  assert.deepEqual(calls.slice(start).map(c => c.name), ['FindingVerifier', 'Synthesis']);
+});
+
+test('Given a disputed BLOCK, When the verifier ignores it and synthesis passes, Then the decision is refused and only the answered retry may proceed', async t => {
+  const { repo, env, review, calls, cli, stageRunner } = await fixture(t);
+  stageRunner.answer = { confirmed_findings: [{ candidate_id: 'a', title: 'missing registration', file_path: 'app.js', trigger_scenario: 'boot server', expected_behavior: 'wire handler', observed_behavior: 'handler never registered', impact: 'service unavailable' }] };
+  const first = await review();
+  assert.equal(first.verdict.pass, false);
+  const blocker = first.response.blockers[0];
+  assert.equal(blocker.observed, 'handler never registered');
+  const runId = 'original';
+  (await prepareResponse({ repo, env, runId, response: first.response, reportPath: 'original.md' })).publish();
+  assert.equal(cli(['--result', runId, '--json']).blockers[0].id, blocker.id);
+  const evidence = [{ path: 'app.js', line: 1, quote: 'register(app)' }];
+  const receipt = cli(['--dispute', blocker.id, '-', '--json'], { runId, observation: 'The current entry invokes register', counterfact: 'Omitting registration would break the boot contract', evidence });
+  const start = calls.length;
+  stageRunner.answer = {};
+  const ignored = await review();
+  assert.equal(ignored.verdict.pass, false);
+  assert.match(ignored.verdict.reasons.join(), /OBJECTION_MISSING/);
+  const task = calls.slice(start).find(c => c.name === 'FindingVerifier').task;
+  for (const term of [receipt.hash, 'handler never registered', 'Omitting registration', 'register(app)']) assert.ok(task.includes(term), term);
+  const answer = { objection_id: receipt.id, objection_hash: receipt.hash, status: 'overturned', checked_fact: 'Execution of the exported startup callback always calls register(app).', reason: 'No condition skips this invocation, disproving the claimed absent call.', evidence };
+  stageRunner.answer = { objection_answers: [answer, { ...answer, objection_id: 'invented' }] };
+  const unexpected = await review();
+  assert.equal(unexpected.verdict.pass, false);
+  assert.match(unexpected.text, /Unexpected answer: .*invented/);
+  stageRunner.answer = { objection_answers: [answer] };
+  const settled = await review();
+  assert.equal(settled.verdict.pass, true, settled.verdict.reasons.join());
+  assert.match(settled.text, /No condition skips/);
+  assert.ok(calls.filter(c => c.name === 'Synthesis').at(-1).task.includes(answer.checked_fact));
+  assert.equal((await review()).journal.hit, true);
+  const root = env.OMP_REVIEW_KIT_JOURNAL_DIR;
+  const { key } = settled.journal;
+  const stored = await readJournal(root, key);
+  for (const patch of [{ checked_fact: 'Acknowledged' }, { objection_hash: 'stale' }, { status: 'upheld' }, { evidence: [{ ...evidence[0], line: 42 }] }]) {
+    const corrupt = structuredClone(stored);
+    Object.assign(corrupt.response.objections[0].answers[0], patch);
+    await writeJournal(root, key, corrupt);
+    stageRunner.answer = {};
+    const rejected = await review();
+    assert.equal(rejected.journal.hit, false, JSON.stringify(patch));
+    assert.equal(rejected.verdict.pass, false);
+    assert.match(rejected.verdict.reasons.join(), /OBJECTION_MISSING/);
+  }
+});
+
+test('Given a real staged scope and prepared author context, When the native host publishes BLOCK, Then the CLI reads that exact private response and the same BLOCK replays', async t => {
+  const { repo, env, scope, cli, stageRunner, calls } = await fixture(t);
+  const { id } = await requestCommitContext({ scope, env });
+  const context = { task_id: 'startup', delivery: 'complete', intent: { status: 'unknown', reason: 'task source unavailable' } };
+  const state = await submitCommitContext({ repo, env, id, context });
+  const prepared = cli(['--preflight', '--json']);
+  assert.equal(prepared.context.checked, true);
+  assert.equal(prepared.coveragePlan.evidence, 'unproven');
+  assert.deepEqual(prepared.actions, []);
+  stageRunner.answer = { confirmed_findings: [{ title: 'server registration missing', file_path: 'app.js', trigger_scenario: 'boot', observed_behavior: 'no registration', expected_behavior: 'start', impact: 'server unavailable' }] };
+  const run = async () => {
+    let log = '';
+    const exit = await host([repo, id, state.requestDigest, state.contextDigest], {
+      env, stderr: { write: msg => { log += msg; } }, stdout: { write() {} },
+      runReview: options => runNativeReview({ ...options, stageRunner }),
+    });
+    assert.equal(exit, 1);
+    assert.match(log, /review: actions FIX_CODE, DISPUTE/);
+    const result = cli(['--result', log.match(/--result (\S+) --json/)[1], '--json']);
+    assert.equal(result.taskId, 'startup');
+    assert.equal(result.blockers[0].observed, 'no registration');
+    assert.equal(result.treeOid, scope.treeOid);
+    assert.ok(result.reportPath);
+    return result;
+  };
+  const blocked = await run();
+  const count = calls.length;
+  env.OMP_REVIEW_KIT_JOURNAL = 'off'; // not a new factual input to a commit
+  const replay = await run();
+  assert.equal(calls.length, count);
+  assert.equal(replay.blockers[0].id, blocked.blockers[0].id);
+  assert.notEqual(replay.runId, blocked.runId);
+  const latest = cli(['--status', '--json']);
+  assert.equal(latest[0].runId, replay.runId);
+  assert.equal(latest[0].nextAction, 'FIX_CODE');
+  assert.equal(cli(['--analytics', '--json']).byReuse.replay.blocked, 1);
+});
+
+test('Given a prior finding, When a verifier cites an absent line, Then a claimed fix is unverified and a new confirmed regression stays actionable', async t => {
+  const { repo, env, scope, review, stageRunner } = await fixture(t);
+  const task_id = 'startup';
+  const author = { task_id, delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  const runId = 'boot-block';
+  stageRunner.answer = { confirmed_findings: [{ title: 'bad wiring', file_path: 'app.js', trigger_scenario: 'boot server', observed_behavior: 'unregistered' }] };
+  const first = await review({ preparedContext: { scope, context: author, id: 'one', contextDigest: 'a' } });
+  const finding_id = first.response.blockers[0].id;
+  (await prepareResponse({ repo, env, runId, response: first.response, reportPath: 'r.md' })).publish();
+  const context = { ...author, previous_run_id: runId };
+  stageRunner.answer = { prior_checks: [{ finding_id, status: 'fixed', evidence: 'app.js:99 fixed now' }],
+    confirmed_findings: [{ title: 'double registration', file_path: 'app.js', trigger_scenario: 'boot server', observed_behavior: 'duplicate routes', introduced_by_fix_of: finding_id }] };
+  const second = await review({ preparedContext: { scope, context, id: 'two', contextDigest: 'b' } });
+  assert.equal(second.verdict.pass, false);
+  assert.equal(second.response.history[0].status, 'not_rechecked');
+  assert.equal(second.response.blockers[0].status, 'introduced_by_fix');
+});
+
+test('Given an executor failure before synthesis, When the author requests the result, Then a procedural response explains what did not run', async t => {
+  const { repo, scope, env, cli } = await fixture(t);
+  const { id } = await requestCommitContext({ scope, env });
+  const context = { task_id: 'uncertain', delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  const state = await submitCommitContext({ repo, env, id, context });
+  let log = '';
+  const exit = await host([repo, id, state.requestDigest, state.contextDigest], {
+    env, stderr: { write: msg => { log += msg; } }, stdout: { write() {} },
+    runReview: async () => { throw new Error('incomplete execution'); },
+  });
+  assert.equal(exit, 1);
+  assert.match(log, /--result /);
+  const result = cli(['--result', log.match(/--result (\S+) --json/)[1], '--json']);
+  assert.equal(result.verdict, 'BLOCK');
+  assert.equal(result.verdictClass, 'PROCEDURAL');
+  assert.deepEqual(result.actions, ['RESUME']);
+  assert.equal(result.treeOid, scope.treeOid);
+  assert.equal(result.reportPath, null);
+  assert.match(result.notChecked.join(), /incomplete execution/);
+});
+
+test('Given prior blockers in a documentation round, When its planned verifier aborts, Then even a clean synthesis cannot approve', async t => {
+  const { repo, env, review, stageRunner, git } = await fixture(t);
+  git('restore', '--staged', '--', 'app.js');
+  await writeFile(path.join(repo, 'README.md'), 'Startup wiring\n');
+  git('add', 'README.md');
+  const scope = await captureStagedScope({ repo, env });
+  const task_id = 'docs';
+  const runId = 'docs-block';
+  const prior = { id: 'F-abcd', rule: 'coverage', observed: 'unguarded at startup' };
+  const response = { taskId: task_id, verdict: 'BLOCK', blockers: [prior], unresolved: [] };
+  (await prepareResponse({ repo, env, runId, response, reportPath: 'r.md' })).publish();
+  const context = { task_id, previous_run_id: runId, delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  stageRunner.failure = { aborted: true, exitCode: 1 };
+  const options = { preparedContext: { scope, context, id: 'docs', contextDigest: 'a' } };
+  const interrupted = await review(options);
+  assert.equal(interrupted.profile, 'spec-docs');
+  assert.equal(interrupted.verdict.pass, false);
+  assert.match(interrupted.verdict.reasons.join(), /review-finding-verifier/);
+  stageRunner.failure = null;
+  stageRunner.answer = { prior_checks: [{ finding_id: prior.id, status: 'still_present', evidence: 'README.md:1 startup' }] };
+  const complete = await review(options);
+  assert.equal(complete.verdict.pass, true, 'historical coverage is not a new blocking gap');
+  assert.deepEqual(complete.response.blockers, []);
+});
+
+test('Given coverage preview, When a real review follows, Then preview has no verdict and only the matching Scout work is reused', async t => {
+  const { review, calls, env } = await fixture(t);
+  const preview = await review({ previewCoverage: true });
+  assert.equal(preview.verdict, undefined);
+  assert.deepEqual(preview.stages?.map(stage => stage.agent), ['review-context-scout']);
+  assert.equal(preview.stages[0].data, undefined);
+  assert.equal(preview.coveragePlan.evidence, 'unproven');
+  assert.deepEqual(calls.map(c => c.name), ['ContextScout']);
+  assert.match(calls[0].task, /Advisory checklist/);
+  const decision = await review();
+  assert.equal(decision.verdict.pass, true);
+  assert.equal(calls.filter(c => c.name === 'ContextScout').length, 1);
+  assert.ok(calls.some(c => c.name === 'FindingVerifier'));
+  assert.ok(calls.some(c => c.name === 'Synthesis'));
+  const root = env.OMP_REVIEW_KIT_JOURNAL_DIR;
+  const { key } = decision.journal;
+  const journal = await readJournal(root, key);
+  await writeJournal(root, key, { ...journal, text: 'incomplete' });
+  assert.equal((await review()).journal.hit, false, 'a PASS with a lost final marker is not a verdict');
+});
+
+test('Given a real prepared host preview, When Scout finishes, Then stdout is one JSON object with no verdict or report', async t => {
+  const { repo, env, scope, stageRunner, calls } = await fixture(t);
+  const { id } = await requestCommitContext({ scope, env });
+  const context = { delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  const state = await submitCommitContext({ repo, env, id, context });
+  let out = '', log = '';
+  const code = await host([repo, id, state.requestDigest, state.contextDigest, '--preview-coverage'], {
+    env, stderr: { write: msg => { log += msg; } }, stdout: { write: msg => { out += msg; } },
+    runReview: options => runNativeReview({ ...options, stageRunner }),
+  });
+  assert.equal(code, 0, log);
+  const result = JSON.parse(out);
+  assert.equal(result.preview, true);
+  assert.equal(result.verdict, undefined);
+  assert.deepEqual(result.scout.reviewed_paths, ['app.js']);
+  assert.deepEqual(calls.map(c => c.name), ['ContextScout']);
+  assert.doesNotMatch(log, /review: (?:PASS|report )/);
+});

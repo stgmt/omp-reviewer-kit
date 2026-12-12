@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.41.0] - 2026-12-13
+### Added
+- Ask the installed launcher for the rules and staged coverage checklist with `--requirements --json`. Use `--prepare --json` to create a snapshot-bound request, submit the context explicitly, then run `--preflight --json`. These checks do not start a model. An optional `--preview-coverage --json` runs Scout and any required evidence stage, never a verdict.
+- Read a run with `--result <runId> --json`. The host supplies stable finding IDs, closing checks, unresolved work and actions, plus a decision table before the final marker. Link corrections with task_id and previous_run_id. Challenge a finding with `--dispute <findingId> <file-or-> --json`: the verifier must answer every receipt against frozen citations. No receipt grants approval.
+- Follow a live executor with `--status --json` or `--follow <runId>`. `--analytics --json` separates fresh work, partial reuse and replay. Two consecutive follow-ups without substantive progress call for escalation, not another automatic attempt.
+- Deliver the five DSH skills separately from a verified, extracted release. Preview changes, back up recognized installations outside skill discovery, reject unknown edits and verify installed SHA-256 values.
+### Fixed
+- Enforce evidence before the change, including internal tests. Check stable IDs, scope and record hashes against HEAD. Compare typed observations only for the same behavior and measurement; a substring, a different service or an explicit absence is not a measurement. Large record sets can reuse a validated lookup index, not another tree's verdict.
+- Compare maintainability candidates against the pinned base. Unrelated edits do not inherit proven unchanged debt; new consumers, changed responsibilities and unknown baselines remain reviewable. Report synchronized mirrors and every path the Scout omitted, even for an empty list.
+- Resume incomplete checks, invalidate dependent stages when inputs change and replay a completed decision for identical inputs. A recovered provider error is not a failed review. Suggestions never cross an unprovable orphan-branch boundary.
+
 ## [0.40.1] - 2026-12-12
 ### Fixed
 - The evidence cache key now includes the repository identity. Two fixture repositories committed inside the same second share a base sha, records hash and staged bytes, and the release verification on ubuntu recorded another review's reconciler answer for the missing-evidence case. Supersedes 0.40.0, whose release workflow verification failed on that collision before anything was published.

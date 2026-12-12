@@ -70,6 +70,24 @@ test('Given unsupported scope forms, When matching and classifying, Then they ma
   assert.equal(isSupportedScopePattern('**'), true);
 });
 
+test('Given scope ** next to an unsupported pattern, both the gate and preview reject the manifest despite full coverage', () => {
+  const repo = makeRepo('# Records\n', { scope: ['**', 'unsupported?'] });
+  try {
+    const input = { repo, changedPaths: ['src/a.mjs'] };
+    const base = loadBaseEvidence(input);
+    const preview = previewBaseEvidence(input);
+    assert.equal(base.status, 'failed');
+    assert.match(base.reason, /unsupported scope pattern.*unsupported\?/);
+    assert.equal(preview.status, base.status);
+    assert.equal(preview.reason, base.reason);
+    assert.deepEqual(preview.uncovered, []);
+    assert.deepEqual(preview.unsupportedPatterns, ['unsupported?']);
+    assert.equal(preview.records.match, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test('Given a manifest scope and changed paths, When coverage is computed, Then each path names the pattern that covered it', () => {
   const coverage = scopeCoverage(['gateway/model/billing_*.go', 'src/a.mjs'], [
     'gateway/model/billing_foo.go',
@@ -111,6 +129,118 @@ test('Given records headings with and without explicit ids, When parsed, Then st
   assert.equal(sections[3].test_path, 'gateway/model/catalog_test.go');
 });
 
+test('Given KEY=value and JSONL observation lines, When records are parsed, Then observations travel with their section', () => {
+  const sections = parseRecordSections([
+    '## Preflight',
+    '',
+    'PREFLIGHT_CONTRACT={"fingerprint":"fnv1a64-9e48"}',
+    '- ADVERTISED=[a,b]',
+    'plain prose line',
+    '',
+  ].join('\n'));
+  assert.equal(sections.length, 1);
+  assert.deepEqual(sections[0].observations.map(observation => observation.key), ['PREFLIGHT_CONTRACT', 'ADVERTISED']);
+  assert.match(sections[0].observations[0].value, /fnv1a64-9e48/);
+  assert.equal(sections[0].observations[1].value, '[a,b]');
+});
+
+const providerRow = { scenario: 'warm-third', provider: 'api', live: true, http_status: 200, unit: 'tokens', cache: { hit: 1000 } };
+const providerCheck = {
+  id: 'E1', record_id: 'E-cache-1', test_path: 'a_test.go', test_line: 3, behavior_kind: 'external-provider',
+  scenario: 'warm-third', field: 'cache.hit', value_type: 'number', unit: 'tokens',
+  expected: '1000', observed: '', verdict: 'not_proven', reason: 'missing cache.hit', missing_fields: ['cache.hit'],
+};
+
+function reconcile(row, overrides = {}, behavior = 'external-provider') {
+  const body = typeof row === 'string' ? row : JSON.stringify(row);
+  const records = `## Cache\nBehavior: ${behavior}\n${body}\n`;
+  const check = { ...providerCheck, behavior_kind: behavior, record: body, ...overrides };
+  return filterEvidenceChecks({ status: check.verdict, checks: [check] }, {
+    changedPaths: ['a_test.go'], sections: buildRecordIndex(records), records,
+  }).evidence;
+}
+
+test('Given a typed provider row, only the exact scenario, field, type, unit and value can close a gap', () => {
+  for (const [row, check] of [
+    ['unrelated=10000', {}],
+    [providerRow, { field: 'unrelated' }],
+    [providerRow, { scenario: 'cold-third' }],
+    [providerRow, { value_type: 'string' }],
+    [providerRow, { unit: 'bytes' }],
+    [providerRow, { provider: 'unrelated-api' }],
+    [[providerRow, { ...providerRow, provider: 'unrelated-api' }].map(row => JSON.stringify(row)).join('\n'), {}],
+    [providerRow, { scenario: undefined }],
+    [providerRow, { field: undefined }],
+    [providerRow, { unit: undefined }],
+    [providerRow, { value_type: undefined }],
+    [providerRow, { missing_fields: ['cache.hit', 'cost'] }],
+    [{ ...providerRow, cache: { hit: '1000' } }, {}],
+    [{ ...providerRow, value_type: 'string' }, {}],
+    [{ ...providerRow, behavior_kind: 'internal-test' }, {}],
+    [{ ...providerRow, status: 401 }, {}],
+    [{ ...providerRow, http_status: '401' }, {}],
+    [{ ...providerRow, cache: { hit: 'no external observation' } }, { verdict: 'conflict', value_type: 'string' }],
+    [{ ...providerRow, live: false }, {}],
+    [{ ...providerRow, http_status: 401 }, {}],
+    [{ ...providerRow, provider: undefined }, {}],
+    [{ ...providerRow, scenario: undefined }, {}],
+    [{ ...providerRow, unit: undefined }, {}],
+  ]) {
+    const result = reconcile(row, check);
+    assert.equal(result.status, 'not_proven', JSON.stringify([row, check]));
+    assert.equal(result.checks[0].verdict, 'not_proven');
+    assert.deepEqual(result.suppressed, []);
+  }
+  const result = reconcile(providerRow);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.checks[0].verdict, 'ok');
+  assert.equal(result.checks[0].observed, '1000');
+  assert.match(result.checks[0].deterministic, /cache\.hit/);
+  assert.deepEqual(result.checks[0].missing_fields, []);
+});
+
+test('Given a complete KEY=value record, a nested string or boolean is compared by exact field and type', () => {
+  const body = 'scenario=preflight\nunit=1\nprovider=api\nlive=true\nPREFLIGHT_CONTRACT={"fingerprint":"fnv1a64-9e48","ready":false}';
+  const compare = (field, value_type, expected) => reconcile(body, {
+    scenario: 'preflight', field, value_type, expected, unit: '1', missing_fields: [field],
+  }).status;
+  assert.equal(compare('PREFLIGHT_CONTRACT.fingerprint', 'string', 'fnv1a64-9e48'), 'ok');
+  assert.equal(compare('PREFLIGHT_CONTRACT.fingerprint', 'string', 'fnv1a64'), 'conflict');
+  assert.equal(compare('PREFLIGHT_CONTRACT.ready', 'boolean', 'false'), 'ok');
+  assert.equal(compare('PREFLIGHT_CONTRACT.ready', 'string', 'false'), 'not_proven');
+  assert.equal(compare('another.fingerprint', 'string', 'fnv1a64-9e48'), 'not_proven');
+});
+
+test('Given a not_proven check whose expected value only partially overlaps an observation, When filtered, Then it stays not_proven', () => {
+  const sections = parseRecordSections('## Preflight\n\nPREFLIGHT_CONTRACT={"fingerprint":"fnv1a64-other"}\n');
+  const filtered = filterEvidenceChecks({
+    status: 'not_proven',
+    checks: [{
+      id: 'E1', record_id: sections[0].id, record: 'records',
+      test_path: 'feature.mjs', test_line: 1, expected: 'fnv1a64-9e48', observed: '', verdict: 'not_proven',
+      reason: 'no measured record provides the fingerprint',
+    }],
+  }, { changedPaths: ['feature.mjs'], sections });
+  assert.equal(filtered.evidence.status, 'not_proven');
+  assert.equal(filtered.evidence.checks[0].verdict, 'not_proven');
+});
+
+test('Given duplicate record ids, neither the first measurement nor its coverage can settle the check', () => {
+  const one = `## [E-cache-1] First\nBehavior: external-provider\n${JSON.stringify(providerRow)}\n`;
+  const both = `${one}## [E-cache-1] Second\nCovers: src/a.go\n${JSON.stringify({ ...providerRow, cache: { hit: 0 } })}`;
+  for (const sections of [
+    buildRecordIndex(both),
+    buildRecordIndex(one, { sections: [{ id: 'E-cache-1' }, { id: 'E-cache-1', covers: ['src/a.go'] }] }),
+  ]) {
+    for (const changedPaths of [['src/a.go'], ['a_test.go']]) {
+      const { evidence, suppressed } = filterEvidenceChecks({ status: 'ok', checks: [{ ...providerCheck, verdict: 'ok' }] }, { sections, changedPaths });
+      assert.deepEqual(suppressed, []);
+      assert.equal(evidence.status, 'not_proven');
+      assert.equal(evidence.checks[0].verdict, 'not_proven');
+    }
+  }
+});
+
 test('Given a manifest table of contents, When the index is built, Then manifest declarations merge by id and manifest-only sections are kept', () => {
   const index = buildRecordIndex('## Раздел один\n\nтекст\n', {
     sections: [
@@ -142,7 +272,7 @@ test('Given a synthetic internal check on a neighbour commit, When filtered, The
   assert.match(filtered.suppressed[0].suppression, /not in this diff|internal-test/);
 });
 
-test('Given an internal check whose test changed, When filtered, Then a missing external observation still does not block', () => {
+test('Given only a claim of test PASS, When the test changed, Then absence of an external observation cannot waive the missing measurement', () => {
   const filtered = filterEvidenceChecks({
     status: 'not_proven',
     checks: [{
@@ -150,8 +280,8 @@ test('Given an internal check whose test changed, When filtered, Then a missing 
       expected: '0', observed: 'PASS', verdict: 'not_proven', reason: 'no third provider response exists',
     }],
   }, { changedPaths: ['a_test.go'] });
-  assert.equal(filtered.evidence.status, 'ok');
-  assert.equal(filtered.suppressed.length, 1);
+  assert.equal(filtered.evidence.status, 'not_proven');
+  assert.equal(filtered.suppressed.length, 0);
 });
 
 test('Given an external-provider check, When filtered, Then not_proven is kept and still blocks', () => {
@@ -167,16 +297,79 @@ test('Given an external-provider check, When filtered, Then not_proven is kept a
   assert.equal(filtered.suppressed.length, 0);
 });
 
-test('Given an internal conflict with contradicted values, When filtered, Then the conflict is kept', () => {
-  const filtered = filterEvidenceChecks({
-    status: 'conflict',
-    checks: [{
-      id: 'E1', behavior_kind: 'internal-test', record: 'row: cached 1536', test_path: 'a_test.go', test_line: 3,
-      expected: 'next forecast 0', observed: 'next request cached 1536 tokens', verdict: 'conflict', reason: 'the zero did not prove a cold cache',
-    }],
-  }, { changedPaths: ['a_test.go'] });
-  assert.equal(filtered.evidence.status, 'conflict');
-  assert.equal(filtered.evidence.checks.length, 1);
+test('Given an internal oracle, a named run needs an outcome and assertion values; the absence of a third provider request is immaterial', () => {
+  const row = { scenario: 'warm-third', unit: 'tokens', test_name: 'TestForecast', outcome: 'PASS', assertions: { forecast: 0 } };
+  const check = {
+    test_name: 'TestForecast', field: 'forecast', expected: '0', missing_fields: ['forecast'], verdict: 'conflict',
+    reason: 'Независимого внешнего наблюдения кэш-токенов третьего запроса нет: ноль — это прогноз кода после калибровки, а не замер поставщика',
+    observed: 'В измерении третий прогноз кода равен 0, но данных о фактически наблюдённых поставщиком кэш-токенах третьего запроса нет.',
+  };
+  const internal = (changes, overrides) => reconcile({ ...row, ...changes }, { ...check, ...overrides }, 'internal-test');
+  for (const changes of [{ test_name: undefined }, { test_name: 'Other' }, { outcome: undefined }, { outcome: 'SKIP' }, { assertions: {} }, { outcome: 'FAIL' }]) {
+    assert.equal(internal(changes).status, 'not_proven', JSON.stringify(changes));
+    assert.equal(internal(changes, { verdict: 'ok' }).status, 'not_proven');
+  }
+  assert.equal(internal({}).status, 'ok');
+  assert.equal(internal({}, { verdict: 'not_proven' }).checks[0].observed, '0');
+  const contradicted = internal({ outcome: 'FAIL', assertions: { forecast: 1536 } });
+  assert.equal(contradicted.status, 'conflict');
+  assert.equal(contradicted.checks[0].observed, '1536');
+  assert.equal(internal({ scenario: 'another', assertions: { forecast: 1536 } }).status, 'not_proven');
+  assert.equal(internal({ assertions: { actualCached: 1536 } }).status, 'not_proven');
+});
+
+test('Given a catalog-input fixture, the transformation is internal; a 401 or fixture cannot certify a live catalog', () => {
+  const check = { test_name: 'TestVariants', scenario: 'catalog-input', field: 'catalogVariants', unit: '1', expected: '2', missing_fields: ['catalogVariants'] };
+  const fixture = 'scenario=catalog-input\nunit="1"\ntest_name=TestVariants\noutcome=PASS\nassertions={"catalogVariants":2}';
+  assert.equal(reconcile(fixture, check, 'internal-test').status, 'ok');
+  assert.equal(reconcile(fixture, { ...check, verdict: 'ok' }).status, 'not_proven');
+  const live = { scenario: 'catalog-input', unit: '1', live: true, http_status: 200, provider: 'api', catalogVariants: 2 };
+  for (const changes of [{ http_status: 401 }, { fixture: 'catalog-input' }, { live: false }]) {
+    assert.equal(reconcile({ ...live, ...changes }, { ...check, verdict: 'ok' }).status, 'not_proven');
+  }
+});
+
+test('Given a deployment check, a named fake, actual execution and the observed effect are all required', () => {
+  const row = { scenario: 'seed-twice', unit: 'rows', fake: 'database', executed: true, effect: { kept: 1 } };
+  const check = { scenario: 'seed-twice', unit: 'rows', field: 'kept', expected: '1', missing_fields: ['kept'], reason: 'no external observation' };
+  const deploy = changes => reconcile({ ...row, ...changes }, check, 'deployment-execution');
+  for (const changes of [{ executed: false }, { executed: undefined }, { effect: undefined }, { fake: '' }, { fake: undefined }]) {
+    assert.equal(deploy(changes).status, 'not_proven', JSON.stringify(changes));
+  }
+  assert.equal(deploy({}).status, 'ok');
+  assert.equal(deploy({ effect: { kept: 0 } }).status, 'conflict');
+});
+
+test('Given JSONL or KEY=value, only one unambiguous sample can certify a field', () => {
+  const json = JSON.stringify(providerRow);
+  assert.equal(reconcile(`${json}\n${JSON.stringify({ ...providerRow, cache: { hit: 0 } })}`).status, 'not_proven');
+  assert.equal(reconcile(`${json}\n${JSON.stringify({ ...providerRow, scenario: 'other', cache: { hit: 0 } })}`).status, 'ok');
+  assert.equal(reconcile(`${JSON.stringify({ ...providerRow, cache: undefined })}\n{"cache":{"hit":1000}}`).status, 'not_proven');
+  const kv = 'scenario=warm-third\nprovider=api\nlive=true\nunit=tokens\ncache.hit=1000';
+  assert.equal(reconcile(kv).status, 'ok');
+  assert.equal(reconcile(`${kv}\nscenario=other`).status, 'not_proven');
+  assert.equal(reconcile(kv.replace('cache.hit=', '\nIn a separate run:\ncache.hit=')).status, 'not_proven');
+  assert.equal(reconcile(`${kv}\ncache={"hit":20}`).status, 'not_proven');
+  assert.equal(reconcile({ ...providerRow, cache: { hit: 10000 } }).status, 'conflict');
+  const explicit = { ...providerRow, cache: undefined, field: 'cache.hit', value_type: 'number', value: 1000 };
+  assert.equal(reconcile(explicit).status, 'ok');
+  assert.equal(reconcile({ ...explicit, field: 'other' }).status, 'not_proven');
+  assert.equal(reconcile({ ...explicit, cache: { hit: 5 } }).status, 'not_proven');
+});
+
+test('Given legacy prose, preserve cited decisions but not negative admissions, fabricated excerpts or inferred upgrades', () => {
+  const record = 'Third provider response: 1536 tokens';
+  const records = `## Cache\n${record}\nHTTP 401 Unauthorized\n`;
+  const legacy = overrides => {
+    const check = { id: 'E1', record_id: 'E-cache-1', test_path: 'a_test.go', test_line: 3, record, expected: '0', observed: '1536', verdict: 'conflict', ...overrides };
+    return filterEvidenceChecks({ status: check.verdict, checks: [check] }, { records, sections: buildRecordIndex(records), changedPaths: ['a_test.go'] }).evidence;
+  };
+  assert.equal(legacy({}).status, 'conflict');
+  assert.equal(legacy({ expected: '1536', verdict: 'ok' }).status, 'ok');
+  assert.equal(legacy({ expected: '1536', verdict: 'not_proven' }).status, 'not_proven');
+  assert.equal(legacy({ observed: 'данных о фактически наблюдённых поставщиком кэш-токенах третьего запроса нет.' }).status, 'not_proven');
+  assert.equal(legacy({ record: 'HTTP 401 Unauthorized', verdict: 'ok' }).status, 'not_proven');
+  assert.equal(legacy({ record: 'fictional sample' }).status, 'not_proven');
 });
 
 test('Given a check with no test path, When filtered, Then relevance is not guessed and the check is kept', () => {
@@ -186,6 +379,31 @@ test('Given a check with no test path, When filtered, Then relevance is not gues
   }, { changedPaths: ['src/a.mjs'] });
   assert.equal(filtered.evidence.checks.length, 1);
   assert.equal(filtered.evidence.status, 'not_proven');
+});
+
+test('Given a pinned HEAD, both the gate and the scope-miss preview read only that revision after HEAD moves', () => {
+  const records = '## Cache\nBehavior: external-provider\n' + JSON.stringify(providerRow) + '\n';
+  const repo = makeRepo(records);
+  try {
+    const headOid = git(repo, 'rev-parse', 'HEAD').trim();
+    writeFileSync(path.join(repo, 'evidence', 'records.md'), 'new records\n');
+    git(repo, 'commit', '-qam', 'change records');
+    const input = { repo, headOid, changedPaths: ['src/a.mjs'] };
+    assert.equal(loadBaseEvidence({ ...input, headOid: undefined }).status, 'failed');
+    assert.equal(loadBaseEvidence({ ...input, headOid: null }).status, 'not-applicable');
+    const base = loadBaseEvidence(input);
+    assert.equal(base.status, 'valid');
+    assert.equal(base.baseSha, headOid);
+    assert.equal(base.records, records);
+    const preview = previewBaseEvidence({ ...input, changedPaths: ['outside.go'] });
+    assert.equal(preview.status, 'missing');
+    assert.equal(preview.baseSha, headOid);
+    assert.equal(preview.records.match, true);
+    assert.equal(preview.records.sha256, sha256(records));
+    assert.deepEqual(preview.sections, base.sections);
+  } finally {
+    rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });
 
 test('Given base evidence, When previewed for paths, Then coverage, unsupported patterns, hash and sections are all named', () => {

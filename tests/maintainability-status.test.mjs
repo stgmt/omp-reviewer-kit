@@ -57,6 +57,33 @@ test('Given four sites that pass the same three values, When analysed, Then the 
   }
 });
 
+test('Given synchronized mirror copies in mirrors.json, When analysed, Then copies raise no support and are excluded as mirror-copy', async () => {
+  const aBody = [fourSharing('one', 'a'), fourSharing('two', 'b')].join('\n');
+  const bBody = [fourSharing('three', 'c'), fourSharing('four', 'd')].join('\n');
+  const root = await tree({
+    'src/a.mjs': aBody,
+    'src/b.mjs': bBody,
+    'copies/a.mjs': aBody,
+    'copies/b.mjs': bBody,
+    '.review/mirrors.json': JSON.stringify({
+      schema: 'review-mirrors@1',
+      groups: [
+        { sha256: 'x', canonical: 'src/a.mjs', copies: ['copies/a.mjs'] },
+        { sha256: 'y', canonical: 'src/b.mjs', copies: ['copies/b.mjs'] },
+      ],
+    }),
+  });
+  try {
+    const { analysis } = await analysisOf(root, ['src/a.mjs', 'copies/a.mjs', 'copies/b.mjs']);
+    assert.deepEqual(analysis.mirrors, { groups: 2, copies: 2 });
+    assert.equal(analysis.groups.length, 1);
+    assert.equal(analysis.groups[0].support, 4, 'only the canonical copies count as support');
+    assert.ok(analysis.excluded.some(entry => entry.path === 'copies/a.mjs' && entry.ground === 'mirror-copy'), JSON.stringify(analysis.excluded));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('Given a single function, When analysed, Then the status is no-candidates and not unsupported', async () => {
   const root = await tree({ 'src/a.mjs': fourSharing('alone') });
   try {

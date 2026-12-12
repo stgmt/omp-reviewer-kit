@@ -2,6 +2,7 @@
 // `@babel/parser` in this process, Python through the standard-library `ast` in one child
 // interpreter. Nothing here counts groups or judges meaning: it reports what the syntax says.
 
+import { createHash } from 'node:crypto';
 import { readBoundedSource } from '../bounded-source.mjs';
 import path from 'node:path';
 import { sourceSpan } from '../../domain/source-span.mjs';
@@ -13,6 +14,13 @@ import { runPythonChild } from '../scan/python-child.mjs';
 const PYTHON_EXTENSIONS = new Set(['.py', '.pyi']);
 
 const SKIP_DIRECTORIES = new Set(['node_modules', '.git', '.review', 'dist', 'build', 'out', 'coverage', 'vendor', '__pycache__', '.venv', 'venv']);
+const skipDirectory = name => SKIP_DIRECTORIES.has(name) || name.startsWith('.');
+
+export function supportedSource(file) {
+  const extension = path.extname(file).toLowerCase();
+  return (JS_EXTENSIONS.has(extension) || PYTHON_EXTENSIONS.has(extension))
+    && !file.split('/').slice(0, -1).some(skipDirectory);
+}
 
 /**
  * The Python side of the extraction, run once per analysis. Reads one JSON request from stdin and
@@ -21,15 +29,59 @@ const SKIP_DIRECTORIES = new Set(['node_modules', '.git', '.review', 'dist', 'bu
  * @param {string} source
  */
 const PYTHON_SCRIPT = String.raw`
-import ast, json, sys
+import ast, hashlib, json, sys
 
-request = json.loads(sys.stdin.read())
+def direct_bindings(tree, parents):
+    scopes = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            continue
+        owner = parents[node]
+        while not isinstance(owner, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            owner = parents[owner]
+        bindings = scopes.setdefault(owner, {})
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                name = alias.asname or alias.name.split('.')[0]
+                bindings.setdefault(name, []).append((getattr(node, 'module', None), getattr(node, 'level', None), alias.name))
+        else:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name):
+                    bindings.setdefault(target.id, []).append(ast.dump(node))
+    return scopes
+
+def site(node):
+    if not item.get('compare'):
+        return {}
+    scope = []
+    sources = []
+    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    parent = parents.get(node)
+    while parent:
+        if parent in scopes:
+            sources.extend((name, scopes[parent][name]) for name in sorted(names) if name in scopes[parent])
+        if isinstance(parent, ast.ClassDef):
+            scope.append(('class', parent.name))
+        elif isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            scope.append((type(parent).__name__, getattr(parent, 'name', None), ast.dump(parent.args)))
+        elif isinstance(parent, ast.Call):
+            scope.append(ast.dump(parent.func))
+        elif isinstance(parent, ast.Assign):
+            scope.append([ast.dump(t) for t in parent.targets])
+        parent = parents.get(parent)
+    shape = json.dumps([scope, ast.dump(node), sources])
+    return {'site': hashlib.sha256(shape.encode()).hexdigest()}
+
+request = json.loads(sys.stdin.buffer.read())
 out = []
 errors = []
 for item in request.get('files', []):
     try:
-        with open(item['abs'], 'r', encoding='utf-8', errors='replace') as handle:
-            source = handle.read()
+        if 'source' in item:
+            source = item['source']
+        else:
+            with open(item['abs'], 'r', encoding='utf-8', errors='replace') as handle:
+                source = handle.read()
         tree = ast.parse(source, filename=item['path'])
     except (SyntaxError, ValueError) as error:
         errors.append({'path': item['path'], 'reason': 'syntax', 'message': type(error).__name__})
@@ -37,12 +89,15 @@ for item in request.get('files', []):
     except OSError:
         errors.append({'path': item['path'], 'reason': 'unreadable', 'message': 'OSError'})
         continue
+    if item.get('compare'):
+        parents = {child: n for n in ast.walk(tree) for child in ast.iter_child_nodes(n)}
+        scopes = direct_bindings(tree, parents)
     calls = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             names = [k.arg for k in node.keywords if k.arg]
             if len(names) >= 2:
-                calls[(node.lineno, node.col_offset)] = sorted(set(names))
+                calls[node] = sorted(set(names))
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -60,8 +115,9 @@ for item in request.get('files', []):
             forwarded += [a.id for a in body[0].value.args if isinstance(a, ast.Name)]
             if set(params) <= set(forwarded):
                 role = 'forwarder'
-                calls.pop((body[0].value.lineno, body[0].value.col_offset), None)
+                calls.pop(body[0].value, None)
         out.append({
+            **site(node),
             'path': item['path'],
             'language': 'python',
             'name': node.name,
@@ -70,14 +126,15 @@ for item in request.get('files', []):
             'lineEnd': getattr(node, 'end_lineno', node.lineno),
             'role': role,
         })
-    for (line, col), names in sorted(calls.items()):
+    for node, names in calls.items():
         out.append({
+            **site(node),
             'path': item['path'],
             'language': 'python',
             'name': None,
             'params': names,
-            'lineStart': line,
-            'lineEnd': line,
+            'lineStart': node.lineno,
+            'lineEnd': getattr(node, 'end_lineno', node.lineno),
             'role': 'call-site',
         })
 out.sort(key=lambda s: (s['path'], s['lineStart'], s['role'], s['name'] or '', s['params']))
@@ -111,7 +168,7 @@ export async function collectExecutableFiles({ rootDir, config, classify, now = 
       if (now && deadline !== null && now() > deadline) { truncated = true; break; }
       const child = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (SKIP_DIRECTORIES.has(entry.name) || entry.name.startsWith('.')) continue;
+        if (skipDirectory(entry.name)) continue;
         queue.push(child);
         continue;
       }
@@ -142,6 +199,8 @@ async function readDirSorted(dir) {
  * @param {{
  *   rootDir: string,
  *   paths: string[],
+ *   comparePaths?: Set<string>,
+ *   readSource?: (relative: string) => Promise<{ source: string }>,
  *   config: object,
  *   now?: () => number,
  *   pythonBin?: string,
@@ -163,6 +222,8 @@ async function readDirSorted(dir) {
 export async function extractSignatures({
   rootDir,
   paths,
+  comparePaths = new Set(),
+  readSource,
   config,
   now = Date.now,
   pythonBin = 'python',
@@ -198,16 +259,22 @@ export async function extractSignatures({
       unparsedFiles.push(unparsedRecord(relative, 'unsupported-syntax'));
       continue;
     }
-    const read = await readBoundedSource(absolute, { maxFileBytes: config.maxFileBytes, tooLargeReason: 'too-large', rejectNul: true });
-    if (read.reason) {
-      unparsedFiles.push(unparsedRecord(relative, read.reason));
-      if (read.stage === 'stat') counts[jsPlugins ? 'javascript' : 'python'].filesFailed += 1;
-      continue;
+    let source;
+    if (readSource) {
+      ({ source } = await readSource(relative));
+    } else {
+      const read = await readBoundedSource(absolute, { maxFileBytes: config.maxFileBytes, tooLargeReason: 'too-large', rejectNul: true });
+      if (read.reason) {
+        unparsedFiles.push(unparsedRecord(relative, read.reason));
+        if (read.stage === 'stat') counts[jsPlugins ? 'javascript' : 'python'].filesFailed += 1;
+        continue;
+      }
+      source = read.source;
     }
-    const source = read.source;
+    const compare = comparePaths.has(relative) && !source.includes('\ufffd');
     filesRead += 1;
     if (PYTHON_EXTENSIONS.has(extension)) {
-      pythonFiles.push({ path: relative, abs: absolute });
+      pythonFiles.push(compare || readSource ? { path: relative, source, compare } : { path: relative, abs: absolute });
       continue;
     }
     if (!parser && !parserError) {
@@ -222,7 +289,7 @@ export async function extractSignatures({
       unparsedFiles.push(unparsedRecord(relative, 'unavailable-parser'));
       continue;
     }
-    const parsed = parseJavaScriptFile({ relative, source, plugins: jsPlugins, parser });
+    const parsed = parseJavaScriptFile({ relative, source, plugins: jsPlugins, parser, compare });
     if (parsed.error) {
       counts.javascript.filesFailed += 1;
       unparsedFiles.push(unparsedRecord(relative, 'syntax'));
@@ -296,16 +363,77 @@ function sortSignatures(signatures) {
  * One file through `@babel/parser`. A dialect the first plugin set rejects gets one documented
  * second attempt; when both fail the file is unparsed, never silently empty.
  */
-function parseJavaScriptFile({ relative, source, plugins, parser }) {
+function parseJavaScriptFile({ relative, source, plugins, parser, compare }) {
   const ast = parseJavaScript({ relative, source, plugins, parser });
-  return ast ? { signatures: collectJavaScript(relative, ast) } : { error: true };
+  return ast ? { signatures: collectJavaScript(relative, ast, compare) } : { error: true };
 }
 
-function collectJavaScript(relative, ast) {
+// Keep the full declaration (including defaults and body) or call (including receiver,
+// argument order and values), but not its position. The enclosing names distinguish
+// identical methods or calls that moved to another responsibility in the same file.
+const TRIVIA = new Set(['loc', 'start', 'end', 'leadingComments', 'trailingComments', 'innerComments', 'extra']);
+function syntaxDigest(node, bindings = []) {
+  const sources = new Set();
+  const syntax = JSON.stringify(node, (key, value) => {
+    if (TRIVIA.has(key)) return undefined;
+    if (value?.type === 'Identifier') sources.add(value.name);
+    return value;
+  });
+  const hash = createHash('sha256').update(syntax);
+  for (const names of bindings) {
+    for (const name of sources) {
+      if (names.has(name)) hash.update(JSON.stringify([name, names.get(name)]));
+    }
+  }
+  return hash.digest('hex');
+}
+
+// A stable call spelling alone is not evidence if the callee or an actual value
+// is rebound. Track direct sources by name, conservatively including shadowing.
+function record(bindings, id, value) {
+  if (id?.type === 'ObjectPattern') {
+    for (const prop of id.properties) record(bindings, prop.value ?? prop.argument, [value, prop]);
+  } else if (id?.type === 'ArrayPattern') {
+    id.elements.forEach((element, index) => record(bindings, element, [value, index]));
+  } else if (id?.type === 'AssignmentPattern') {
+    record(bindings, id.left, [value, id.right]);
+  } else if (id?.type === 'Identifier') {
+    const values = bindings.get(id.name) ?? [];
+    values.push(syntaxDigest(value));
+    bindings.set(id.name, values);
+  }
+}
+
+function siteFingerprinter(ast) {
+  const parents = new WeakMap();
+  const scopes = new WeakMap();
+  walk(ast, (node, parent) => {
+    parents.set(node, parent);
+    const bindings = !parent || isFunctionNode(node) ? new Map() : scopes.get(parent);
+    scopes.set(node, bindings);
+    if (isFunctionNode(node)) node.params.forEach((param, index) => record(bindings, param, index));
+    if (node.type === 'ImportDeclaration') {
+      for (const specifier of node.specifiers) record(bindings, specifier.local, [node.source, specifier]);
+    }
+    if (node.type === 'VariableDeclarator') record(bindings, node.id, node.init);
+    if (node.type === 'AssignmentExpression') record(bindings, node.left, node);
+  });
+  return node => {
+    const scope = [];
+    const sources = new Set();
+    for (let owner = parents.get(node); owner; owner = parents.get(owner)) {
+      scope.push([owner.type, owner.id ?? owner.key ?? owner.callee ?? owner.left]);
+      sources.add(scopes.get(owner));
+    }
+    return { site: syntaxDigest([scope, node], sources) };
+  };
+}
+
+function collectJavaScript(relative, ast, compare) {
   const signatures = [];
   const forwarderCalls = new Set();
   const firstPass = [];
-
+  const site = compare ? siteFingerprinter(ast) : () => ({});
   walk(ast, (node, parent) => {
     if (isFunctionNode(node)) {
       const params = parameterNames(node.params);
@@ -317,6 +445,7 @@ function collectJavaScript(relative, ast) {
         if (call) forwarderCalls.add(call);
       }
       firstPass.push({
+        ...site(node),
         path: relative,
         language: 'javascript',
         name: functionName(node, parent),
@@ -336,6 +465,7 @@ function collectJavaScript(relative, ast) {
       }
       if (names.length < 2) return;
       firstPass.push({
+        ...site(node),
         path: relative,
         language: 'javascript',
         name: null,

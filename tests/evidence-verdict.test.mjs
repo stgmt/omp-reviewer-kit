@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { evaluateReview, evidenceReasons } from '../src/native/verdict.mjs';
+import { buildRecordIndex, filterEvidenceChecks } from '../src/native/evidence/manifest.mjs';
 import { appendEvidenceReport, evidenceTask } from '../src/native/stage-tasks.mjs';
 import { completed } from './support/stage-fixtures.mjs';
 
@@ -11,13 +12,13 @@ const manifest = { source: 'human', sha256: 'a'.repeat(64) };
 const conflict = {
   status: 'conflict',
   checks: [{
-    id: 'E1', record: '328.5 -> 329.6', test_path: 'gateway/service/cache_history_test.go', test_line: 178,
-    expected: 'next forecast 0', observed: 'next request cached 1536', verdict: 'conflict', reason: 'zero is not eviction',
+    id: 'E1', record: '328.5 -> 329.6: next request cached 1536', test_path: 'gateway/service/cache_history_test.go', test_line: 178,
+    expected: 'next request cached 0', observed: 'next request cached 1536', verdict: 'conflict', reason: 'the next request was not cold',
   }],
 };
 
 test('a clean ok evidence result is accepted', () => {
-  assert.deepEqual(evidenceReasons({ status: 'ok', checks: [{ id: 'E1', verdict: 'ok' }] }, true), []);
+  assert.deepEqual(evidenceReasons({ status: 'ok', checks: [{ ...conflict.checks[0], expected: 'next request cached 1536', verdict: 'ok' }] }, true), []);
 });
 
 test('a conflict blocks with its stable evidence id', () => {
@@ -98,12 +99,28 @@ test('the host-owned report section names the source, hash and check', () => {
   assert.match(out, /REVIEW_RESULT=PASS$/);
 });
 
+test('the host-owned report names missing fields and the assertion line for a not_proven check', () => {
+  const out = appendEvidenceReport('Report body.\n\nREVIEW_RESULT=BLOCK', {
+    status: 'not_proven',
+    checks: [{
+      id: 'E9', record: 'records', test_path: 'tests/contract-parity.test.mjs', test_line: 50,
+      expected: 'fingerprint fnv1a64-x', observed: '', verdict: 'not_proven',
+      reason: 'no measured record provides the fingerprint; append PREFLIGHT_CONTRACT={...}',
+      missing_fields: ['contract.fingerprint'], assertion: 'assert.equal(preflight.fingerprint, EXPECTED)',
+    }],
+  }, manifest);
+  assert.match(out, /E9 \[not_proven\]/);
+  assert.match(out, /missing contract\.fingerprint/);
+  assert.match(out, /assertion: assert\.equal\(preflight\.fingerprint, EXPECTED\)/);
+  assert.match(out, /REVIEW_RESULT=BLOCK$/);
+});
+
 test('no evidence means the report is unchanged', () => {
   const text = 'Report body.\n\nREVIEW_RESULT=BLOCK';
   assert.equal(appendEvidenceReport(text, null, null), text);
 });
 
-test('an internal-test not_proven for a missing external observation does not block', () => {
+test('an internal-test not_proven still blocks without a named, measured run', () => {
   assert.deepEqual(evidenceReasons({
     status: 'not_proven',
     checks: [{
@@ -112,10 +129,10 @@ test('an internal-test not_proven for a missing external observation does not bl
       expected: 'next forecast 0', observed: 'test PASS (internal run)', record: 'records',
       reason: 'no independent external observation of the third provider request',
     }],
-  }, true), []);
+  }, true), ['evidence not proven: E1']);
 });
 
-test('a deployment-execution not_proven for a missing provider observation does not block', () => {
+test('a deployment-execution not_proven still blocks without a measured effect', () => {
   assert.deepEqual(evidenceReasons({
     status: 'not_proven',
     checks: [{
@@ -124,7 +141,7 @@ test('a deployment-execution not_proven for a missing provider observation does 
       expected: 'fake run ok', observed: 'fake run PASS', record: 'records',
       reason: 'no honest external observation of the deploy run',
     }],
-  }, true), []);
+  }, true), ['evidence not proven: E1']);
 });
 
 test('an internal not_proven for a never-measured behavior still blocks', () => {
@@ -160,19 +177,42 @@ test('an internal conflict that only names a missing external observation is not
       expected: 'next forecast 0', observed: '', record: 'records.md bullet',
       reason: 'независимого внешнего наблюдения третьего запроса нет',
     }],
-  }, true), []);
+  }, true), ['evidence not proven: E1']);
 });
 
-test('an internal conflict with contradicted observed values still blocks', () => {
-  assert.deepEqual(evidenceReasons({
-    status: 'conflict',
-    checks: [{
-      id: 'E1', behavior_kind: 'internal-test', verdict: 'conflict',
-      test_path: 'gateway/service/cache_forecast_guard_test.go', test_line: 42,
-      expected: 'next forecast 0', observed: 'next request cached 1536 tokens', record: '328.5 -> 329.6',
-      reason: 'the zero followed by a cached third request does not prove a cold cache',
-    }],
-  }, true), ['evidence contradicted: E1']);
+test('Given a cache test, the gate trusts HEAD assertions over model ok, conflict and claimed deterministic hits', () => {
+  const check = {
+    id: 'E1', behavior_kind: 'internal-test', verdict: 'ok', test_path: 'guard_test.go', test_line: 102,
+    scenario: 'warm-third', field: 'forecast', value_type: 'number', unit: 'tokens', test_name: 'TestForecast',
+    expected: '0', observed: '0', record: 'forecast=0', record_id: 'E-cache-1', deterministic: 'exact observation forecast',
+  };
+  const assess = row => evidenceReasons({ status: 'ok', checks: [check], sections: buildRecordIndex(`## Cache\nBehavior: internal-test\n${JSON.stringify(row)}`) }, true);
+  const data = { test_name: 'TestForecast', outcome: 'PASS', scenario: 'warm-third', unit: 'tokens', assertions: { forecast: 0 } };
+  assert.deepEqual(assess(data), []);
+  assert.deepEqual(assess({ ...data, assertions: {} }), ['evidence not proven: E1']);
+  assert.deepEqual(assess({ ...data, assertions: { forecast: 1536 } }), ['evidence contradicted: E1']);
+  assert.deepEqual(assess({ ...data, scenario: 'cold-third', assertions: { forecast: 1536 } }), ['evidence not proven: E1']);
+  assert.deepEqual(evidenceReasons({ status: 'ok', checks: [check] }, true), ['evidence not proven: E1']);
+});
+
+test('Given a nonempty admission of missing third-request data, the gate names the gap instead of contradiction or suppression', () => {
+  const check = {
+    id: 'E1', verdict: 'conflict', test_path: 'guard_test.go', test_line: 102, expected: 'Cached[guard-fb] == 0',
+    observed: 'В измерении третий прогноз кода равен 0, но данных о фактически наблюдённых поставщиком кэш-токенах третьего запроса нет.',
+    record: 'Независимого внешнего наблюдения кэш-токенов третьего запроса нет: ноль — это прогноз кода после калибровки, а не замер поставщика',
+  };
+  const input = { status: 'conflict', checks: [check] };
+  const { evidence } = filterEvidenceChecks(input, { records: check.record, changedPaths: ['guard_test.go'] });
+  for (const evidenceReconciliation of [input, evidence]) {
+    const result = evaluateReview({
+      reviewer: { exitCode: 0, aborted: false, yieldStatus: 'success', text: 'REVIEW_RESULT=PASS' },
+      stages: scoutOnly, profile: 'spec-docs', lanes: [], evidenceReconciliation, evidenceRequired: true,
+    });
+    assert.deepEqual(result.reasons, ['evidence not proven: E1']);
+    assert.equal(result.verdictClass, 'EVIDENCE_GAP');
+    assert.match(result.notes.join(' '), /evidence E1 not proven:/);
+    assert.doesNotMatch(result.notes.join(' '), /suppressed|contradicted/);
+  }
 });
 
 test('suppressed checks are recorded as one deduped note each and never as a blocker', () => {

@@ -299,6 +299,56 @@ test('Given a staged name with a Unicode line separator, When materialized, Then
   }
 });
 
+test('Given byte-identical staged copies under src and dist, When materialized, Then mirrors.json names the canonical copy and pathBytes sizes every path', async () => {
+  const repo = await newRepo();
+  const parent = await mkdtemp(path.join(tmpdir(), 'snapshot-test-parent-'));
+  try {
+    const body = 'export const mirrored = 1;\n';
+    await mkdir(path.join(repo, 'src'));
+    await mkdir(path.join(repo, 'dist'));
+    await writeFile(path.join(repo, 'src', 'a.mjs'), body);
+    await writeFile(path.join(repo, 'dist', 'a.mjs'), body);
+    await writeFile(path.join(repo, 'unique.mjs'), 'export const unique = 2;\n');
+    git(repo, ['add', 'src/a.mjs', 'dist/a.mjs', 'unique.mjs']);
+    const snapshot = await materializeStagedSnapshot({ repo, parentDir: parent, env: {} });
+    assert.ok(snapshot);
+    assert.deepEqual(snapshot.mirrors, [{
+      sha256: createHash('sha256').update(body).digest('hex'),
+      canonical: 'src/a.mjs',
+      copies: ['dist/a.mjs'],
+    }]);
+    const mirrorsFile = JSON.parse(await readFile(path.join(snapshot.dir, '.review', 'mirrors.json'), 'utf8'));
+    assert.equal(mirrorsFile.schema, 'review-mirrors@1');
+    assert.deepEqual(mirrorsFile.groups, snapshot.mirrors);
+    const byPath = new Map(snapshot.pathBytes.map(entry => [entry.path, entry.bytes]));
+    assert.equal(byPath.get('src/a.mjs'), Buffer.byteLength(body));
+    assert.equal(byPath.get('dist/a.mjs'), Buffer.byteLength(body));
+    assert.equal(byPath.get('unique.mjs'), Buffer.byteLength('export const unique = 2;\n'));
+    await removeSnapshot(snapshot.dir);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given no byte-identical staged copies, When materialized, Then no mirrors file is written', async () => {
+  const repo = await newRepo();
+  const parent = await mkdtemp(path.join(tmpdir(), 'snapshot-test-parent-'));
+  try {
+    await writeFile(path.join(repo, 'one.mjs'), 'export const one = 1;\n');
+    await writeFile(path.join(repo, 'two.mjs'), 'export const two = 2;\n');
+    git(repo, ['add', 'one.mjs', 'two.mjs']);
+    const snapshot = await materializeStagedSnapshot({ repo, parentDir: parent, env: {} });
+    assert.ok(snapshot);
+    assert.deepEqual(snapshot.mirrors, []);
+    assert.equal(await exists(path.join(snapshot.dir, '.review', 'mirrors.json')), false);
+    await removeSnapshot(snapshot.dir);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
 test('Given a staged name with a newline, When materialized, Then the manifest keeps one line per path and escapes the newline', { skip: process.platform === 'win32' ? 'Git for Windows refuses control characters in index paths' : false }, async () => {
   const repo = await newRepo();
   const parent = await mkdtemp(path.join(tmpdir(), 'snapshot-test-parent-'));

@@ -35,6 +35,22 @@ function fakeRunner(answers) {
   };
 }
 
+test('Given a verifier run with an interrupted hunter, When the missing lane recovers, Then dependent verdict inputs are rebuilt but an independent lane is reused', async () => {
+  const saved = new Map();
+  const journal = {
+    key: 'root', read: id => saved.get(id),
+    write: (id, value, inputs) => saved.set(id, { schema: 'review-stage@1', key: 'root', stageId: id, ...value, evidence: value, inputs }),
+  };
+  const steps = ['a', 'b', 'verify'].map(id => ({ id, agent: id, name: id, task: id, dependsOn: id === 'verify' ? ['a', 'b'] : [] }));
+  await runStagePipeline({ runner: fakeRunner({ a: { ...evidence('a'), exitCode: 1 } }), journal, steps });
+  const runner = fakeRunner({ a: evidence('a', { candidates: ['startup-P1'] }) });
+  const result = await runStagePipeline({ runner, journal, steps });
+  assert.deepEqual(result.reused, ['b']);
+  assert.deepEqual(runner.calls.map(call => call.agent), ['a', 'verify']);
+  const resumed = await runStagePipeline({ runner, journal, steps });
+  assert.deepEqual(resumed.reused, ['a', 'b', 'verify']);
+});
+
 test('Given a plan, When the pipeline runs, Then every step runs in order and its evidence is kept', async () => {
   const runner = fakeRunner({
     'review-context-scout': evidence('review-context-scout', { test_harness: 'present' }),

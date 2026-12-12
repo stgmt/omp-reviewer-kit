@@ -156,22 +156,29 @@ function validateWaiver(manifestText, manifest) {
  * does not cover every changed path), `failed` (a not_proven reason), `waived` (an owner-approved
  * waiver inside the manifest), and `valid` (manifest and records with a matching sha256).
  *
- * @param {{ repo: string, changedPaths: string[] }} input
+ * @param {{ repo: string, changedPaths: string[], env?: NodeJS.ProcessEnv, headOid?: string|null }} input
  * @returns {{ status: 'not-applicable', reason: string } | { status: 'missing', reason: string, changedPaths: string[], manifest?: object, uncovered?: string[] } | { status: 'failed', reason: string, manifest: object|null } | { status: 'waived', manifest: object, waiver: object, sha256: string } | { status: 'valid', manifest: object, records: string, sha256: string }}
  */
-export function loadBaseEvidence({ repo, changedPaths, env = process.env }) {
-  if (isUnbornHead(repo, env)) {
-    return { status: 'not-applicable', reason: 'the repository has no HEAD; evidence is committed before the change it measures' };
+export function loadBaseEvidence({ repo, changedPaths, env = process.env, headOid }) {
+  if (headOid === null || (headOid === undefined && isUnbornHead(repo, env))) {
+    return { status: 'not-applicable', baseSha: null, reason: 'the repository has no HEAD; evidence is committed before the change it measures' };
   }
-  let baseSha = null;
+  let baseSha = headOid;
   try {
-    baseSha = git(repo, env, 'rev-parse', 'HEAD').trim() || null;
-  } catch {
-    baseSha = null;
+    baseSha ??= git(repo, env, 'rev-parse', '--verify', 'HEAD').trim();
+  } catch (error) {
+    return { status: 'failed', reason: `evidence manifest unreadable: ${gitErrorText(error)}`, manifest: null };
   }
+  if (typeof baseSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseSha)) {
+    return { status: 'failed', reason: 'evidence manifest unreadable: invalid HEAD object id', manifest: null };
+  }
+  return { ...readBaseRevision(repo, changedPaths, env, baseSha), baseSha };
+}
+
+function readBaseRevision(repo, changedPaths, env, baseSha) {
   let manifestText;
   try {
-    manifestText = git(repo, env, 'show', `HEAD:${EVIDENCE_DIR}/manifest.json`);
+    manifestText = git(repo, env, 'show', `${baseSha}:${EVIDENCE_DIR}/manifest.json`);
   } catch (error) {
     if (isMissingPathError(error)) {
       return { status: 'missing', reason: `evidence manifest missing at HEAD:${EVIDENCE_DIR}/manifest.json`, changedPaths };
@@ -195,9 +202,13 @@ export function loadBaseEvidence({ repo, changedPaths, env = process.env }) {
   if (uncovered.length > 0) {
     return { status: 'missing', reason: `evidence manifest scope does not cover: ${uncovered.join(', ')}`, manifest, changedPaths, uncovered };
   }
+  const unsupportedPatterns = scope.filter(pattern => !isSupportedScopePattern(pattern));
+  if (unsupportedPatterns.length > 0) {
+    return { status: 'failed', reason: `unsupported scope pattern(s): ${unsupportedPatterns.join(', ')}`, manifest };
+  }
   if (manifest.source === 'owner-waived') {
     const waived = validateWaiver(manifestText, manifest);
-    return waived.status === 'waived' ? { ...waived, baseSha, sections: [] } : { ...waived, baseSha };
+    return waived.status === 'waived' ? { ...waived, sections: [] } : waived;
   }
   const recordsName = String(manifest.records ?? '');
   if (!recordsName || path.posix.basename(recordsName) !== recordsName || recordsName === '..') {
@@ -205,7 +216,7 @@ export function loadBaseEvidence({ repo, changedPaths, env = process.env }) {
   }
   let records;
   try {
-    records = git(repo, env, 'show', `HEAD:${EVIDENCE_DIR}/${recordsName}`);
+    records = git(repo, env, 'show', `${baseSha}:${EVIDENCE_DIR}/${recordsName}`);
   } catch {
     return { status: 'failed', reason: `evidence records missing at HEAD:${EVIDENCE_DIR}/${recordsName}`, manifest };
   }
@@ -216,7 +227,7 @@ export function loadBaseEvidence({ repo, changedPaths, env = process.env }) {
   if (typeof manifest.sha256 !== 'string' || actual !== manifest.sha256) {
     return { status: 'failed', reason: `evidence hash mismatch: ${actual} != ${String(manifest.sha256 ?? 'missing')}`, manifest };
   }
-  return { status: 'valid', manifest, records, sha256: actual, baseSha, sections: buildRecordIndex(records, manifest) };
+  return { status: 'valid', manifest, records, sha256: actual, sections: buildRecordIndex(records, manifest) };
 }
 
 /**
@@ -344,10 +355,11 @@ export function slugifyHeading(heading) {
  * (`## [E-cache-forecast-1] …`); a legacy heading without one is migrated softly: its id is
  * `E-<slug>-<n>` derived from the heading text, numbered per slug. A section body may declare
  * `Behavior: internal-test|external-provider|deployment-execution`, `Covers: <paths>` and
- * `Test: <path>`; those declarations travel with the id.
+ * `Test: <path>`; those declarations travel with the id. Machine-readable observation lines
+ * (`KEY=value`, or a JSON object per line) retain their wire text and JSON type for comparison.
  *
  * @param {string} recordsText
- * @returns {Array<{ id: string, heading: string, slug: string, startLine: number, endLine: number, behavior: string|null, covers: string[], test_path: string|null }>}
+ * @returns {Array<{ id: string, heading: string, slug: string, startLine: number, endLine: number, behavior: string|null, covers: string[], test_path: string|null, observations: Array<{ key: string, value: string, line: number, jsonType?: string }> }>}
  */
 export function parseRecordSections(recordsText) {
   const text = typeof recordsText === 'string' ? recordsText : '';
@@ -357,6 +369,10 @@ export function parseRecordSections(recordsText) {
     const match = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
     if (match) headings.push({ index, heading: match[1].trim() });
   });
+  // A standalone JSONL or KEY=value file has one implicit section.
+  if (!headings.length && lines.some(line => /^\s*(?:\{|[A-Za-z_][\w.-]*=)/.test(line))) {
+    headings.push({ index: -1, heading: 'Records' });
+  }
   const counters = new Map();
   return headings.map((entry, position) => {
     const explicit = /\b(e-[a-z0-9]+(?:-[a-z0-9]+)*-\d{1,4})\b/i.exec(entry.heading);
@@ -374,8 +390,25 @@ export function parseRecordSections(recordsText) {
     let behavior = null;
     let covers = [];
     let testPath = null;
+    const observations = [];
     for (let lineNumber = start + 1; lineNumber <= end; lineNumber += 1) {
       const bodyLine = lines[lineNumber] ?? '';
+      const trimmed = bodyLine.trim().replace(/^[-*]\s+/, '');
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            for (const [key, value] of Object.entries(parsed)) {
+              observations.push({ key, value: typeof value === 'string' ? value : JSON.stringify(value), jsonType: typeof value, line: lineNumber + 1 });
+            }
+          }
+        } catch {
+          // Not a JSON observation line; prose stays prose.
+        }
+      } else {
+        const observation = /^([A-Za-z_][\w.-]*)=(\S.*)$/.exec(trimmed);
+        if (observation) observations.push({ key: observation[1], value: observation[2].trim(), line: lineNumber + 1 });
+      }
       if (!behavior) {
         const behaviorMatch = /^\s*(?:[-*]\s*)?(?:behavior|behaviour|тип поведения)\s*[:=]\s*(.+)$/i.exec(bodyLine);
         if (behaviorMatch) behavior = normalizeBehaviorKind(behaviorMatch[1].split(/[\s;,]/)[0]);
@@ -393,11 +426,12 @@ export function parseRecordSections(recordsText) {
       id,
       heading: entry.heading,
       slug,
-      startLine: start + 1,
+      startLine: Math.max(1, start + 1),
       endLine: end + 1,
       behavior,
       covers,
       test_path: testPath,
+      observations,
     };
   });
 }
@@ -414,6 +448,7 @@ export function parseRecordSections(recordsText) {
 export function buildRecordIndex(recordsText, manifest) {
   const sections = parseRecordSections(recordsText);
   const byId = new Map(sections.map(section => [section.id, section]));
+  const declared = new Set();
   for (const entry of Array.isArray(manifest?.sections) ? manifest.sections : []) {
     if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id.trim()) continue;
     const id = entry.id.trim();
@@ -421,6 +456,12 @@ export function buildRecordIndex(recordsText, manifest) {
     const behavior = normalizeBehaviorKind(entry.behavior ?? entry.behavior_kind) ?? existing?.behavior ?? null;
     const covers = Array.isArray(entry.covers) && entry.covers.length > 0 ? entry.covers.map(String) : existing?.covers ?? [];
     const testPath = typeof entry.test_path === 'string' && entry.test_path ? entry.test_path : existing?.test_path ?? null;
+    if (declared.has(id) || (existing?.behavior && behavior !== existing.behavior)
+      || (existing?.test_path && testPath !== existing.test_path)) {
+      existing.ambiguous = true;
+      continue;
+    }
+    declared.add(id);
     const merged = {
       id,
       heading: typeof entry.heading === 'string' && entry.heading ? entry.heading : existing?.heading ?? id,
@@ -430,6 +471,8 @@ export function buildRecordIndex(recordsText, manifest) {
       behavior,
       covers,
       test_path: testPath,
+      // The table of contents describes the hash-pinned records; it cannot replace their values.
+      observations: existing?.observations ?? [],
     };
     if (existing) Object.assign(existing, merged);
     else { sections.push(merged); byId.set(id, merged); }
@@ -452,7 +495,7 @@ export function evidenceBehaviorOf(check, sections = []) {
     if (normalized) return normalized;
   }
   const recordId = typeof check?.record_id === 'string' ? check.record_id : '';
-  const section = (Array.isArray(sections) ? sections : []).find(entry => entry?.id === recordId || entry?.id === String(check?.id ?? ''));
+  const section = (Array.isArray(sections) ? sections : []).find(entry => entry?.id === (recordId || String(check?.id ?? '')));
   return normalizeBehaviorKind(section?.behavior) ?? 'external-provider';
 }
 
@@ -467,6 +510,10 @@ const MISSING_EXTERNAL = [
   /независим\S*\s+внешнег\S*\s+наблюдени\S*(?:\s+\S+){0,3}?\s+нет(?![а-яёА-ЯЁa-zA-Z])/i,
   /нет\s+независим\S*\s+внешнег\S*\s+наблюдени/i,
   /наблюдени\S*\s+(?:\S+\s+){0,3}нет(?![а-яёА-ЯЁa-zA-Z])/i,
+  /(?:данных|измерени\S*|замер\S*|наблюдени\S*).{0,110}?(?:нет\b|нет(?![а-яё])|отсутству|не\s+(?:было|получен|проводил))/i,
+  /(?:нет|отсутству\S*)\s+(?:\S+\s+){0,5}(?:данных|измерени|замер|наблюдени)/i,
+  /\b(?:no|missing|absent|without)\s+(?:\S+\s+){0,5}?(?:data|observations?|measurements?|responses?|samples?)\b/i,
+  /\b(?:never|not)\s+(?:actually\s+)?(?:observed|measured|recorded|executed|run)\b/i,
 ];
 
 /**
@@ -482,25 +529,154 @@ export function missingExternalObservationMentioned(check) {
   return MISSING_EXTERNAL.some(pattern => pattern.test(text));
 }
 
-/**
- * The host's relevance and behavior filter over one reconciler result, applied before synthesis
- * and before the verdict so prose cannot poison unrelated commits:
- *
- * - a check whose test is not in the staged diff (and whose section does not cover a changed path)
- *   is suppressed — it is recorded, with its reason, but it cannot block a commit that does not
- *   touch the behavior it names;
- * - an `internal-test` or `deployment-execution` check that is `not_proven` only for want of an
- *   external observation is suppressed — its measurement is the test run, or the fake script
- *   execution, itself;
- * - an external-provider check keeps its verdict exactly as emitted, including `not_proven`.
- *
- * A check with no test path stays relevant (fail-closed): relevance is never guessed from silence.
- *
- * @param {object|null} evidence
- * @param {{ changedPaths?: string[], sections?: Array<object> }} [context]
- * @returns {{ evidence: object|null, suppressed: Array<object> }}
- */
-export function filterEvidenceChecks(evidence, { changedPaths = [], sections = [] } = {}) {
+const nonempty = value => typeof value === 'string' && value.trim() !== '';
+
+// A JSONL line or a contiguous KEY=value block is one sample. Never join separate runs.
+export function measuredRows(section) {
+  const rows = new Map();
+  let previousAssignment;
+  let group;
+  for (const { key, value, line, jsonType } of section.observations ?? []) {
+    if (jsonType || previousAssignment === undefined || line !== previousAssignment + 1) group = line;
+    previousAssignment = jsonType ? undefined : line;
+    if (!rows.has(group)) rows.set(group, Object.create(null));
+    const row = rows.get(group);
+    if (!row) continue;
+    if (Object.hasOwn(row, key)) { rows.set(group, null); continue; }
+    let decoded = value;
+    const plainUnit = !jsonType && key === 'unit' && value === '1';
+    if (!plainUnit && jsonType !== 'string') {
+      try { decoded = JSON.parse(value); } catch { /* unquoted KEY=text */ }
+    }
+    row[key] = decoded;
+  }
+  return [...rows.values()].filter(Boolean);
+}
+
+// A dotted key and a nested path with the same spelling must not compete for a match.
+function fieldValue(row, field) {
+  const parts = field.split('.');
+  let value = row;
+  for (const key of parts) {
+    if (!key || !value || typeof value !== 'object' || !Object.hasOwn(value, key)) {
+      return Object.hasOwn(row, field) ? row[field] : undefined;
+    }
+    value = value[key];
+  }
+  return parts.length > 1 && Object.hasOwn(row, field) ? undefined : value;
+}
+
+function measurement(row, check, behavior) {
+  if (row.scenario !== check.scenario || row.unit !== check.unit) return;
+  if (row.value_type !== undefined && row.value_type !== check.value_type) return;
+  if (row.field !== undefined && row.field !== check.field) return;
+  if (row.behavior_kind !== undefined && normalizeBehaviorKind(row.behavior_kind) !== behavior) return;
+  if (row.behavior !== undefined && normalizeBehaviorKind(row.behavior) !== behavior) return;
+  if (behavior === 'internal-test') {
+    if (!nonempty(check.test_name) || check.test_name !== row.test_name || !['PASS', 'FAIL'].includes(row.outcome)) return;
+    return fieldValue(row, `assertions.${check.field}`);
+  }
+  if (behavior === 'deployment-execution') {
+    if (row.executed !== true || !nonempty(row.fake)) return;
+    return fieldValue(row, `effect.${check.field}`);
+  }
+  if (check.provider !== undefined && check.provider !== row.provider) return;
+  if (!nonempty(row.provider) || row.live !== true || row.fake || row.fixture || row.mock) return;
+  const statuses = [row.http_status, row.httpStatus, row.status_code, row.statusCode, row.status].filter(code => code !== undefined);
+  if (statuses.some(code => !/^2\d\d$/.test(String(code)))) return;
+  if (['live', 'provider', 'scenario', 'unit', 'test_name', 'fixture', 'mock', 'fake', 'behavior', 'behavior_kind', 'value_type', 'field'].includes(check.field)) return;
+  const value = fieldValue(row, check.field);
+  if (row.field === check.field && Object.hasOwn(row, 'value')) {
+    if (value !== undefined && value !== row.value) return;
+    return row.value;
+  }
+  return value;
+}
+
+function expectedValue(check) {
+  if (check.value_type === 'string') return typeof check.expected === 'string' ? check.expected : undefined;
+  if (!['boolean', 'number'].includes(check.value_type)) return;
+  let expected = check.expected;
+  if (typeof expected === 'string') {
+    try { expected = JSON.parse(expected); } catch { return; }
+  }
+  if (typeof expected !== check.value_type) return;
+  if (typeof expected === 'number' && (!Number.isFinite(expected) || (Number.isInteger(expected) && !Number.isSafeInteger(expected)))) return;
+  return expected;
+}
+
+function unproven(check, reason) {
+  if (check.verdict === 'not_proven') return check;
+  return { ...check, verdict: 'not_proven', reason, missing_fields: check.missing_fields ?? (check.field ? [check.field] : []) };
+}
+
+// Legacy prose has no typed identity and can never upgrade a gap. It still needs a measured
+// excerpt, not a row invented in the model's answer. The host checks it before synthesis.
+function legacyCheck(check, records) {
+  if (check.verdict === 'not_proven') return check;
+  const cited = nonempty(check.record) && (records === undefined || records.includes(check.record));
+  const refused = /(?:\bHTTP(?:\/\d[.\d]*)?\s+|status["'\s:=]+)401\b|\b401\s+Unauthorized\b|^401$/i;
+  if (!cited || !nonempty(check.observed) || !nonempty(check.expected) || missingExternalObservationMentioned(check)
+    || [check.record, check.observed].some(value => refused.test(value))
+    || (check.verdict === 'conflict' && (check.record.length < 8 || check.expected === check.observed))) {
+    return unproven(check, 'no measured observation for this assertion in the base records');
+  }
+  return check;
+}
+
+/** Resolve one relevant check using the host's base index, never a measurement supplied by the agent. */
+export function reconcileEvidenceCheck(check, sections = [], records, rowsFor = measuredRows) {
+  if (!['ok', 'conflict', 'not_proven'].includes(check?.verdict) || (check.missing_fields !== undefined && !Array.isArray(check.missing_fields))) {
+    return { ...check, verdict: 'not_proven', reason: 'invalid evidence check' };
+  }
+  const recordId = check.record_id || check.id;
+  const matches = sections.filter(section => section.id === recordId);
+  if (matches.length > 1 || matches[0]?.ambiguous) return unproven(check, `ambiguous base section ${recordId}`);
+  const section = matches[0];
+  const behavior = evidenceBehaviorOf(check, sections);
+  const declared = check.behavior_kind ?? check.behavior ?? check.behaviorKind ?? check.kind;
+  const structured = entry => entry.behavior || entry.observations?.length;
+  const legacy = section ? !structured(section) : !check.record_id && !sections.some(structured);
+  if (legacy && (!declared || normalizeBehaviorKind(declared) === 'external-provider')
+    && !check.scenario && !check.field && !check.value_type && !check.unit) {
+    const excerpt = section && typeof records === 'string'
+      ? records.split(/\r?\n/).slice(section.startLine, section.endLine).join('\n') : records;
+    return legacyCheck(check, excerpt);
+  }
+  const annotated = { ...check, behavior_kind: behavior };
+  if (section) annotated.record_id = section.id;
+  if (!section || !nonempty(check.scenario) || !nonempty(check.field) || !nonempty(check.unit)
+    || (declared && !normalizeBehaviorKind(declared)) || (section.behavior && section.behavior !== behavior)
+    || (section.test_path && section.test_path !== check.test_path)) {
+    return unproven(annotated, 'missing or incompatible base section, scenario, field, unit or behavior');
+  }
+  const expected = expectedValue(check);
+  const rows = rowsFor(section, check);
+  const hits = rows.map(row => ({ row, value: measurement(row, check, behavior) }))
+    .filter(hit => hit.value !== undefined && typeof hit.value === check.value_type);
+  if (expected === undefined || !hits.length || hits.some(hit => hit.value !== hits[0].value)
+    || (behavior === 'external-provider' && hits.some(hit => hit.row.provider !== hits[0].row.provider))
+    || (typeof hits[0].value === 'string' && missingExternalObservationMentioned({ observed: hits[0].value }))) {
+    return unproven(annotated, `no unambiguous ${behavior} measurement for ${check.scenario}: ${check.field} (${check.value_type}, ${check.unit})`);
+  }
+  const observed = String(hits[0].value);
+  if (hits[0].value !== expected) {
+    return { ...annotated, observed, verdict: 'conflict', reason: `measured ${check.field} differs for ${check.scenario}` };
+  }
+  if ((behavior === 'internal-test' && hits.some(hit => hit.row.outcome !== 'PASS'))
+    || check.missing_fields?.some(field => field !== check.field)
+    || (check.verdict === 'conflict' && !missingExternalObservationMentioned(check))) {
+    return unproven(annotated, 'the measured value does not settle the entire check');
+  }
+  return {
+    ...annotated, verdict: 'ok', observed, missing_fields: [],
+    deterministic: `exact observation ${check.field}`,
+    reason: `measured ${check.field} in ${section.id} for ${check.scenario} (${check.unit})`,
+  };
+}
+
+/** Suppress only unrelated checks. Missing measurements of relevant behavior still block. */
+export function filterEvidenceChecks(evidence, { changedPaths = [], sections = [], records = '', rowsFor } = {}) {
   if (!evidence || typeof evidence !== 'object') return { evidence: evidence ?? null, suppressed: [] };
   if (!['ok', 'conflict', 'not_proven'].includes(evidence.status)) return { evidence, suppressed: [] };
   const changed = new Set((Array.isArray(changedPaths) ? changedPaths : []).map(file => String(file).replaceAll('\\', '/')));
@@ -508,43 +684,18 @@ export function filterEvidenceChecks(evidence, { changedPaths = [], sections = [
   const kept = [];
   const suppressed = [];
   for (const check of Array.isArray(evidence.checks) ? evidence.checks : []) {
-    const behavior = evidenceBehaviorOf(check, index);
-    const recordId = typeof check?.record_id === 'string' && check.record_id
-      ? check.record_id
-      : index.find(entry => entry?.id === String(check?.id ?? ''))?.id ?? null;
-    const annotated = { ...check, behavior_kind: behavior };
-    if (recordId) annotated.record_id = recordId;
-    const section = recordId ? index.find(entry => entry?.id === recordId) : undefined;
+    const matches = index.filter(entry => entry.id === (check?.record_id || check?.id));
+    const section = matches[0];
     const testPath = typeof check?.test_path === 'string' ? check.test_path.replaceAll('\\', '/') : '';
-    const relevant = !testPath
+    const relevant = !testPath || !changed.size || matches.length > 1 || section?.ambiguous
       || changed.has(testPath)
-      || (section?.covers ?? []).some(file => changed.has(String(file).replaceAll('\\', '/')))
-      || (section?.test_path ? changed.has(String(section.test_path).replaceAll('\\', '/')) : false);
+      || (section?.covers ?? []).some(pattern => [...changed].some(file => scopeMatches(pattern, file)))
+      || (section?.test_path && changed.has(section.test_path.replaceAll('\\', '/')));
     if (!relevant) {
-      suppressed.push({ ...annotated, suppression: `unrelated to the changed paths: ${testPath} is not in this diff` });
+      suppressed.push({ ...check, behavior_kind: evidenceBehaviorOf(check, index), suppression: `unrelated to the changed paths: ${testPath} is not in this diff` });
       continue;
     }
-    const internalLike = behavior === 'internal-test' || behavior === 'deployment-execution';
-    // Only a not_proven that is *for want of an external observation* is settled by the behavior
-    // kind. Any other internal not_proven — the records do not cover the scenario, the test run
-    // or the fake execution never happened — means the behavior was never measured and blocks.
-    if (internalLike && check?.verdict === 'not_proven' && missingExternalObservationMentioned(check)) {
-      suppressed.push({
-        ...annotated,
-        suppression: behavior === 'internal-test'
-          ? 'internal-test: the test run itself is the measurement; an external observation is not required by construction'
-          : 'deployment-execution: the fake script execution is the measurement; a provider observation is not required',
-      });
-      continue;
-    }
-    if (internalLike && check?.verdict === 'conflict' && missingExternalObservationMentioned(check) && !String(check?.observed ?? '').trim()) {
-      suppressed.push({
-        ...annotated,
-        suppression: `${behavior}: the check names a missing external observation, not a contradicted assertion; absence of a measurement is not a conflict`,
-      });
-      continue;
-    }
-    kept.push(annotated);
+    kept.push(reconcileEvidenceCheck(check, index, records, rowsFor));
   }
   let status = evidence.status;
   if (kept.some(check => check?.verdict === 'conflict')) status = 'conflict';
@@ -559,14 +710,14 @@ export function filterEvidenceChecks(evidence, { changedPaths = [], sections = [
  * unsupported patterns said out loud, the records hash against the manifest, and the sections
  * (with stable ids) the verifier will see. Nothing here runs a model or writes a file.
  *
- * @param {{ repo: string, changedPaths: string[], env?: NodeJS.ProcessEnv }} input
+ * @param {{ repo: string, changedPaths: string[], env?: NodeJS.ProcessEnv, headOid?: string|null }} input
  * @returns {object}
  */
-export function previewBaseEvidence({ repo, changedPaths, env = process.env }) {
+export function previewBaseEvidence({ repo, changedPaths, env = process.env, headOid }) {
   const files = (Array.isArray(changedPaths) ? changedPaths : []).map(file => String(file));
   let loaded;
   try {
-    loaded = loadBaseEvidence({ repo, changedPaths: files, env });
+    loaded = loadBaseEvidence({ repo, changedPaths: files, env, headOid });
   } catch (error) {
     return {
       status: 'failed',
@@ -592,7 +743,7 @@ export function previewBaseEvidence({ repo, changedPaths, env = process.env }) {
     const recordsName = manifest.records;
     if (path.posix.basename(recordsName) === recordsName && recordsName !== '..') {
       try {
-        recordsText = git(repo, env, 'show', `HEAD:${EVIDENCE_DIR}/${recordsName}`);
+        recordsText = git(repo, env, 'show', `${loaded.baseSha}:${EVIDENCE_DIR}/${recordsName}`);
       } catch {
         recordsText = null;
       }
@@ -603,18 +754,10 @@ export function previewBaseEvidence({ repo, changedPaths, env = process.env }) {
   const sections = Array.isArray(loaded?.sections)
     ? loaded.sections
     : (typeof recordsText === 'string' ? buildRecordIndex(recordsText, manifest) : []);
-  let previewBaseSha = loaded?.baseSha ?? null;
-  if (!previewBaseSha) {
-    try {
-      previewBaseSha = git(repo, env, 'rev-parse', 'HEAD').trim() || null;
-    } catch {
-      previewBaseSha = null;
-    }
-  }
   return {
     status: loaded?.status ?? 'failed',
     reason: loaded?.reason ?? null,
-    baseSha: previewBaseSha,
+    baseSha: loaded?.baseSha ?? null,
     coverage,
     uncovered: coverage.filter(entry => !entry.covered).map(entry => entry.path),
     unsupportedPatterns: scope.filter(pattern => !isSupportedScopePattern(pattern)),

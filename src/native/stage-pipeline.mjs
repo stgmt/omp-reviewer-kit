@@ -2,6 +2,7 @@
 // moment it exists. A stage with a valid journal entry is not run again, so a killed review continues
 // from the first stage that has no result instead of starting over.
 
+import { createHash } from 'node:crypto';
 import { stageEntryValid } from '../domain/review-journal.mjs';
 
 /**
@@ -34,10 +35,18 @@ export async function runStagePipeline({ runner, steps, journal = null, onProgre
   const reused = [];
   for (const step of steps) {
     if (typeof step.when === 'function' && !step.when(evidence)) continue;
+    // The tree is immutable but a resumed predecessor can have new findings. A missing
+    // input and a successful empty search are different dependencies.
+    const inputs = step.dependsOn ? createHash('sha256').update(JSON.stringify([
+      step.facts, ...step.dependsOn.map(id => {
+        const source = evidence.get(id);
+        return [id, source?.exitCode, source?.aborted, source?.structuredStatus, source?.data];
+      }),
+    ])).digest('hex') : undefined;
     let stageEvidence = null;
     if (journal) {
       const entry = await journal.read(step.id);
-      if (stageEntryValid(entry, { key: journal.key, stageId: step.id })) {
+      if (stageEntryValid(entry, { key: journal.key, stageId: step.id }) && entry.inputs === inputs && entry.evidence?.agent === step.agent) {
         stageEvidence = entry.evidence;
         reused.push(step.id);
         onProgress(`review: stage ${step.id} reused (journal)`);
@@ -48,7 +57,7 @@ export async function runStagePipeline({ runner, steps, journal = null, onProgre
       const outcome = await runner.run(step.agent, step.name, task);
       stageEvidence = outcome?.evidence ?? null;
       if (!stageEvidence) throw new Error(`stage ${step.id} produced no evidence`);
-      if (journal) await journal.write(step.id, stageEvidence);
+      if (journal) await journal.write(step.id, stageEvidence, inputs);
     }
     evidence.set(step.id, stageEvidence);
     stages.push(stageEvidence);

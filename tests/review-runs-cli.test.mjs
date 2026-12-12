@@ -173,6 +173,24 @@ test('Given one checkout spelled another way, When the command filters by it, Th
   });
 });
 
+test('Given a shared run store, When the launcher follows an id, Then it never prints another repository’s stages or PASS', async () => {
+  await withDir(async dir => {
+    const launcher = path.join(import.meta.dirname, '..', 'scripts', 'run-review.mjs');
+    const follow = runId => spawnSync(process.execPath, [launcher, '--follow', runId], {
+      encoding: 'utf8', env: { ...process.env, OMP_REVIEW_KIT_RUNS_DIR: dir },
+    });
+    await writeRunRecord(record({ runId: 'mine', repoRoot: process.cwd() }), { dir });
+    await writeRunRecord(record({ runId: 'foreign', repoRoot: dir, repoName: 'other-checkout' }), { dir });
+    const own = follow('mine');
+    assert.equal(own.status, 0, own.stderr);
+    assert.match(own.stdout, /mine +PASS/);
+    const foreign = follow('foreign');
+    assert.equal(foreign.status, 1);
+    assert.match(foreign.stdout, /not found/);
+    assert.doesNotMatch(foreign.stdout + foreign.stderr, /stage |other-checkout|PASS/);
+  });
+});
+
 test('Given a run that settles while watched, When follow polls it, Then every transition is printed once and it exits 0', async () => {
   await withDir(async dir => {
     const runId = 'run-live';
@@ -260,6 +278,83 @@ test('Given the status flag, When arguments are parsed, Then the mode is status'
   assert.equal(parseArgs(['--status']).mode, 'status');
 });
 
+test('Given a live hunter with no git context, When status and follow run, Then both time this stage and recommend WAIT', async () => {
+  await withDir(async dir => {
+    const now = Date.now();
+    const stage = { agent: 'review-risk-hunter', lane: 'correctness', status: 'running', startedAt: new Date(now - 42_000).toISOString() };
+    await writeRunRecord(record({
+      runId: 'hunter', state: 'running', runnerPid: process.pid, repoRoot: null, verdict: null,
+      startedAt: new Date(now - 400_000).toISOString(), durationMs: null, stages: [stage],
+    }), { dir });
+    const status = runScript(['--status', '--json'], dir);
+    assert.equal(status.status, 0, status.stderr);
+    const [row] = JSON.parse(status.stdout);
+    assert.equal(row.kind, 'working');
+    assert.equal(row.commitWaiting, null);
+    assert.equal(row.stage, 'review-risk-hunter');
+    assert.equal(row.lane, 'correctness');
+    assert.ok(row.stageElapsedMs >= 42_000 && row.stageElapsedMs < 120_000);
+    assert.equal(row.nextAction, 'WAIT');
+    const follow = runScript(['--follow', 'hunter', '--timeout', '0.01'], dir);
+    assert.equal(follow.status, 1, follow.stderr);
+    assert.match(follow.stdout, /review-risk-hunter.*correctness.*\d+s.*next=WAIT/);
+    assert.match(follow.stdout, /stopped watching/);
+  });
+});
+
+test('Given a stale pid and later an exited runner, When followed, Then neither is called working and only the exit advises RESUME', async () => {
+  await withDir(async dir => {
+    const runId = 'abandoned';
+    const data = record({ runId, state: 'running', runnerPid: process.pid, startedAt: new Date().toISOString(), durationMs: null, verdict: null, repoRoot: null });
+    await writeRunRecord(data, { dir });
+    let at = Date.now() + 2_000_000;
+    const stale = capture();
+    assert.equal(await followRun({ dir, runId, now: () => ++at, deadlineMs: 1_200_000, timeoutMs: 1, out: stale.out }), false);
+    assert.match(stale.lines.at(-1), /unknown.*CHECK.*next=ESCALATE/);
+    assert.doesNotMatch(stale.lines.at(-1), /RESUME|gone|still running/);
+    await writeRunRecord({ ...data, runnerPid: 999_999_999 }, { dir });
+    const dead = runScript(['--follow', runId], dir);
+    assert.equal(dead.status, 1);
+    assert.match(dead.stdout, /exited.*next=RESUME/);
+    const status = runScript(['--status', '--json'], dir);
+    assert.equal(JSON.parse(status.stdout)[0].nextAction, 'RESUME');
+  });
+});
+
+test('Given a waiting commit but a silent runner, When status crosses the stall threshold, Then git cannot justify WAIT', async () => {
+  const now = Date.now();
+  const entry = record({ state: 'running', startedAt: new Date(now - 600_000).toISOString(), runnerPid: 4242, verdict: null, durationMs: null });
+  const io = capture();
+  await statusReport({
+    dir: '.', records: [entry], out: io.out, json: true, now: () => now, deadlineMs: 0,
+    probe: (run, options) => probeRun(run, {
+      ...options, stat: async () => ({ mtimeMs: now - 300_000 }), alive: () => true, waiter: () => true,
+    }),
+  });
+  const [row] = JSON.parse(io.lines[0]);
+  assert.equal(row.commitWaiting, true);
+  assert.equal(row.kind, 'stalled');
+  assert.equal(row.nextAction, 'ESCALATE');
+  assert.match(row.text, /deadline disabled/);
+});
+
+test('Given a replayed BLOCK, When viewed, Then the watcher labels historical stage costs and shows every required action', async () => {
+  await withDir(async dir => {
+    await writeRunRecord(record({
+      state: 'blocked', verdict: 'BLOCK', actions: ['FIX_CODE', 'ADD_TEST', 'ESCALATE'],
+      journalHit: true, historicalDurationMs: 252_340, durationMs: 20,
+    }), { dir });
+    const follow = runScript(['--follow', 'run-1'], dir);
+    assert.equal(follow.status, 0, follow.stderr);
+    assert.match(follow.stdout, /scout.*0ms.*reused.*1m02s/);
+    assert.match(follow.stdout, /BLOCK\s+20ms.*replay.*4m12s.*next=FIX_CODE,ADD_TEST,ESCALATE/);
+    const [row] = JSON.parse(runScript(['--status', '--json'], dir).stdout);
+    assert.equal(row.stageElapsedMs, null);
+    assert.deepEqual(row.actions, ['FIX_CODE', 'ADD_TEST', 'ESCALATE']);
+    assert.match(runScript(['--run', 'run-1'], dir).stdout, /review-context-scout .*0ms.*reused.*1m02s/);
+  });
+});
+
 test('Given a running review whose runner is alive and whose commit waits, When status is asked, Then it reports working, not hung', async () => {
   await withDir(async (dir) => {
     await writeRunRecord({
@@ -271,7 +366,7 @@ test('Given a running review whose runner is alive and whose commit waits, When 
       repoRoot: path.resolve('E:/repos/omp-reviewer-kit'),
       repoName: 'omp-reviewer-kit',
       stages: [{ agent: 'review-context-scout', status: 'running', durationMs: 120_000, tokens: 40_000, requests: 12 }],
-    } , path.join(dir, 'run-live.json'));
+    }, { dir });
     const lines = [];
     const code = await statusReport({
       dir,

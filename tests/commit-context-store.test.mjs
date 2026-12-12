@@ -3,13 +3,18 @@ import { mkdtemp, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/p
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+
 import {
   MAX_COMMIT_CONTEXT_BYTES,
+  commitContextTemplate,
+  findAncestorContext,
   readPreparedCommitContext,
   requestCommitContext,
   sameCommitContextScope,
   showCommitContexts,
   submitCommitContext,
+  validateCommitContext,
 } from '../src/application/commit-context.mjs';
 
 const oid = char => char.repeat(40);
@@ -158,4 +163,77 @@ test('treats malformed persisted JSON as invalid but propagates a filesystem fai
   await rm(pack);
   await mkdir(pack);
   await assert.rejects(requestCommitContext({ scope, env }), error => Boolean(error.code && error.code !== 'ENOENT'));
+});
+
+test('findAncestorContext returns the submitted context for a descendant head and none for an unrelated head', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'review-kit-ancestor-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const repo = path.join(root, 'repo');
+  await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'test');
+  await writeFile(path.join(repo, 'a.txt'), 'one\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'one');
+  const firstHead = git('rev-parse', 'HEAD');
+  const env = { OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'external-state') };
+  const scope = { repo, headOid: firstHead, baseTreeOid: oid('b'), treeOid: oid('c'), paths: ['a.txt'], excludedPaths: [] };
+  const { id } = await requestCommitContext({ scope, env });
+  await submitCommitContext({ repo, id, context, env });
+
+  await writeFile(path.join(repo, 'a.txt'), 'two\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'two');
+  const secondHead = git('rev-parse', 'HEAD');
+  const found = await findAncestorContext({ repo, headOid: secondHead, env });
+  assert.ok(found, 'the ancestor context is found for a descendant head');
+  assert.equal(found.id, id);
+  assert.deepEqual(found.context, context);
+
+  git('checkout', '-q', '--orphan', 'unrelated');
+  assert.equal(await findAncestorContext({ repo, headOid: null, env }), null, 'an unborn HEAD cannot descend from any stored commit');
+  const fresh = await requestCommitContext({ scope: { ...scope, headOid: null }, env });
+  await submitCommitContext({ repo, id: fresh.id, context, env });
+  assert.equal(await findAncestorContext({ repo, headOid: null, env }), null, 'two orphan histories have no provable ancestry');
+  git('rm', '-q', '-rf', '.');
+  await writeFile(path.join(repo, 'b.txt'), 'other\n');
+  git('add', 'b.txt');
+  git('commit', '-qm', 'unrelated');
+  const unrelatedHead = git('rev-parse', 'HEAD');
+  assert.equal(await findAncestorContext({ repo, headOid: unrelatedHead, env }), null, 'an unrelated history has no ancestor context');
+});
+
+test('validateCommitContext accepts a sourced context and the init template', () => {
+  const valid = validateCommitContext(context);
+  assert.equal(valid.ok, true, JSON.stringify(valid.problems));
+  assert.deepEqual(valid.problems, []);
+  assert.equal(validateCommitContext(commitContextTemplate()).ok, true, 'the init template is valid as-is');
+});
+
+test('validateCommitContext names the broken field for each malformed shape', () => {
+  const fieldsOf = value => validateCommitContext(value).problems.map(problem => problem.field);
+  assert.deepEqual(fieldsOf(null), ['$']);
+  assert.deepEqual(fieldsOf({ intent: { status: 'unknown', reason: 'no brief' } }), ['delivery']);
+  assert.match(fieldsOf({ delivery: 'done', intent: { status: 'unknown', reason: 'x' } }).join(','), /delivery/);
+  assert.match(fieldsOf({ delivery: 'complete' }).join(','), /intent/);
+  assert.match(fieldsOf({ delivery: 'complete', intent: { status: 'unknown' } }).join(','), /intent\.reason/);
+  assert.match(fieldsOf({ delivery: 'complete', intent: { status: 'known', checks: [] } }).join(','), /intent\.checks/);
+  assert.match(
+    fieldsOf({ delivery: 'complete', intent: { status: 'known', checks: [{ kind: 'nice-to-have', text: '', source: '' }] } }).join(','),
+    /intent\.checks\[0\]\.kind/,
+  );
+  assert.match(
+    fieldsOf({ delivery: 'complete', intent: { status: 'known', checks: [{ kind: 'requirement', text: 'Keep it.', source: '' }] } }).join(','),
+    /intent\.checks\[0\]\.source/,
+  );
+  assert.match(
+    fieldsOf({ ...context, focus: [{ path: '../escape.mjs', scenario: 'x' }] }).join(','),
+    /focus\[0\]\.path/,
+  );
+  assert.match(fieldsOf({ ...context, surprise: true }).join(','), /surprise/);
+  assert.match(fieldsOf({ ...context, unknowns: ['ok', ''] }).join(','), /unknowns\[1\]/);
+  const oversized = { ...context, unknowns: ['x'.repeat(MAX_COMMIT_CONTEXT_BYTES + 16)] };
+  assert.equal(validateCommitContext(oversized).ok, false);
 });

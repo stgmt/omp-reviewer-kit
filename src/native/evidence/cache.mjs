@@ -11,7 +11,15 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-export const EVIDENCE_CACHE_SCHEMA = 'review-evidence-cache@1';
+export const EVIDENCE_CACHE_SCHEMA = 'review-evidence-cache@2';
+
+// A model may adjudicate assertions, never grant a waiver or declare the gate inapplicable.
+export function isReconciliation(data) {
+  return ['ok', 'not_proven', 'conflict'].includes(data?.status) && Array.isArray(data.checks)
+    && data.checks.length > 0
+    && data.checks.every(check => ['ok', 'not_proven', 'conflict'].includes(check?.verdict) && typeof check.id === 'string' && check.id.trim())
+    && new Set(data.checks.map(check => check.id.trim())).size === data.checks.length;
+}
 export const EVIDENCE_CACHE_DIR_ENV = 'OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR';
 
 /**
@@ -36,13 +44,13 @@ export function evidenceCacheDir({ env = process.env } = {}) {
  * @param {{ repoIdentity?: string|null, baseSha?: string|null, recordsSha256?: string|null, files?: Array<{ path: string, content: string }>, testFiles?: Array<{ path: string, content: string }> }} input
  * @returns {string}
  */
-export function evidenceCacheKey({ repoIdentity = null, baseSha = null, recordsSha256 = null, files = null, testFiles = [] } = {}) {
-  const parts = [String(repoIdentity ?? ''), String(baseSha ?? ''), String(recordsSha256 ?? '')];
+export function evidenceCacheKey({ repoIdentity = null, baseSha = null, recordsSha256 = null, files = null, testFiles = [], inputs = null } = {}) {
+  const parts = [EVIDENCE_CACHE_SCHEMA, inputs, String(repoIdentity ?? ''), String(baseSha ?? ''), String(recordsSha256 ?? '')];
   const sorted = [...(Array.isArray(files) ? files : Array.isArray(testFiles) ? testFiles : [])]
     .filter(entry => entry && typeof entry.path === 'string')
     .sort((a, b) => a.path.localeCompare(b.path));
   for (const entry of sorted) parts.push(entry.path, String(entry.content ?? ''));
-  return createHash('sha256').update(parts.join('\u0000')).digest('hex');
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
 /**
@@ -57,7 +65,7 @@ export async function readEvidenceCache(dir, key) {
   try {
     const parsed = JSON.parse(await readFile(path.join(dir, `${key}.json`), 'utf8'));
     if (parsed?.schema !== EVIDENCE_CACHE_SCHEMA || parsed?.key !== key) return null;
-    if (!parsed.result || typeof parsed.result !== 'object' || Array.isArray(parsed.result)) return null;
+    if (!isReconciliation(parsed.result)) return null;
     return parsed.result;
   } catch {
     return null;
@@ -73,7 +81,7 @@ export async function readEvidenceCache(dir, key) {
  * @returns {Promise<boolean>} whether the entry was written
  */
 export async function writeEvidenceCache(dir, key, result) {
-  if (typeof key !== 'string' || !key || !result || typeof result !== 'object') return false;
+  if (typeof key !== 'string' || !key || !isReconciliation(result)) return false;
   try {
     await mkdir(dir, { recursive: true });
     const target = path.join(dir, `${key}.json`);

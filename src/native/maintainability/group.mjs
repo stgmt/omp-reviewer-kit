@@ -1,7 +1,7 @@
 // Deterministic grouping: maximal parameter groups whose occurrences cross the support threshold.
 // No model, no heuristics over meaning: subsets, counts, and the maximality rule of the spec.
 
-const GENERATED_SEGMENTS = new Set(['dist', 'build', 'out', 'coverage', 'vendor', 'generated']);
+const GENERATED_SEGMENTS = new Set(['dist', 'build', 'out', 'coverage', 'vendor', 'generated', 'upstream']);
 const GENERATED_SUFFIXES = ['.min.js', '.min.mjs', '.bundle.js', '.generated.js', '.generated.mjs', '.g.js'];
 
 /** A path the analysis never turns into a candidate: a build product or a checked-in bundle. */
@@ -13,32 +13,16 @@ export function isGeneratedPath(filePath) {
   return GENERATED_SUFFIXES.some(suffix => base.endsWith(suffix));
 }
 
-/**
- * Records every signature the analysis refuses, with the ground, then groups what is left.
- *
- * @param {{
- *   signatures: Array<object>,
- *   classOf: (filePath: string) => string,
- *   changedPaths: string[],
- *   config: object,
- *   supportComplete: boolean,
- * }} input
- * @returns {{
- *   groups: Array<{
- *     groupId: string, language: string, params: string[], support: number,
- *     supportComplete: boolean, stagedTouchCount: number, occurrences: Array<object>,
- *   }>,
- *   excluded: Array<{ path: string, ground: string }>,
- *   dropped: number,
- *   belowSignal: Array<{ params: string[], support: number, stagedTouchCount: number, ground: string, at: string }>,
- *   belowSignalByReason: { 'foreign-signature': number, 'single-definition': number, 'parameter-pair': number },
- * }}
- */
-export function groupClumps({ signatures, classOf, changedPaths, config, supportComplete }) {
-  const changed = new Set(changedPaths);
+// Apply identical eligibility, support and maximality rules on both sides, before the delivery cap.
+function collectCandidates({ signatures, classOf, changed, config, supportComplete, mirrorPaths = [], includeUntouched = false }) {
+  const mirrors = new Set(mirrorPaths);
   const excluded = [];
   const kept = [];
   for (const signature of signatures) {
+    if (mirrors.has(signature.path)) {
+      excluded.push({ path: signature.path, ground: 'mirror-copy' });
+      continue;
+    }
     if (classOf(signature.path) === 'test') {
       excluded.push({ path: signature.path, ground: 'test-class' });
       continue;
@@ -81,14 +65,18 @@ export function groupClumps({ signatures, classOf, changedPaths, config, support
       const occurrences = [...entry.occurrences]
         .map(position => list[position])
         .sort(compareOccurrence);
-      const touched = occurrences.filter(occurrence => changed.has(occurrence.path)).length;
-      if (touched === 0) continue;
+      const sites = occurrences.filter(occurrence => changed.has(occurrence.path));
+      const touched = sites.length;
+      if (!includeUntouched) {
+        if (touched === 0) continue;
+      }
       candidates.push({
         language,
         params: entry.params,
         support: occurrences.length,
         supportComplete,
         stagedTouchCount: touched,
+        sites,
         occurrences: occurrences.map(occurrence => ({
           path: occurrence.path,
           lineStart: occurrence.lineStart,
@@ -99,6 +87,71 @@ export function groupClumps({ signatures, classOf, changedPaths, config, support
       });
     }
   }
+
+  return { candidates, excluded };
+}
+
+const groupKey = group => JSON.stringify([group.language, group.params]);
+const siteKey = site => JSON.stringify([site.path, site.role, site.name, site.site]);
+
+// Outside the changed paths both sides share the very same signatures. Inside, consume
+// each matching site once: removing one consumer cannot pay for adding a different one.
+function compareGroup(current, previous) {
+  if (!previous || precisionGround(previous)) return 'introduced';
+  if (current.sites.some(site => !site.site) || previous.sites.some(site => !site.site)) return 'unknown';
+  const counts = new Map();
+  for (const site of previous.sites) {
+    const key = siteKey(site);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  for (const site of current.sites) {
+    const key = siteKey(site);
+    if (!counts.get(key)) return 'worsened';
+    counts.set(key, counts.get(key) - 1);
+  }
+  return current.support === previous.support ? 'unchanged' : 'improved';
+}
+
+/**
+ * Records every signature the analysis refuses, with the ground, then groups what is left.
+ *
+ * @param {{
+ *   signatures: Array<object>,
+ *   classOf: (filePath: string) => string,
+ *   changedPaths: string[],
+ *   config: object,
+ *   supportComplete: boolean,
+ *   mirrorPaths?: string[],
+ *   baseline?: { signatures?: object[], mirrorPaths?: string[], reason?: string },
+ * }} input
+ * @returns {{
+ *   groups: Array<{
+ *     groupId: string, language: string, params: string[], support: number,
+ *     supportComplete: boolean, stagedTouchCount: number, occurrences: Array<object>,
+ *   }>,
+ *   excluded: Array<{ path: string, ground: string }>,
+ *   dropped: number,
+ *   delta: object,
+ *   belowSignal: Array<{ params: string[], support: number, stagedTouchCount: number, ground: string, at: string }>,
+ *   belowSignalByReason: { 'foreign-signature': number, 'single-definition': number, 'parameter-pair': number },
+ * }}
+ */
+export function groupClumps({ signatures, classOf, changedPaths, config, supportComplete, mirrorPaths = [], baseline }) {
+  const changed = new Set(changedPaths);
+  const options = { classOf, config, supportComplete, changed };
+  const { candidates, excluded } = collectCandidates({ ...options, signatures, mirrorPaths });
+  const before = new Map();
+  if (baseline?.signatures && candidates.length) {
+    const head = collectCandidates({
+      ...options, includeUntouched: true, mirrorPaths: baseline.mirrorPaths,
+      signatures: [...signatures.filter(site => !changed.has(site.path)), ...baseline.signatures],
+    });
+    for (const group of head.candidates) before.set(groupKey(group), group);
+  }
+  const delta = {
+    status: baseline?.signatures ? 'compared' : 'unknown', reason: baseline?.reason ?? null,
+    unchanged: 0, improved: 0, introduced: 0, worsened: 0, unknown: 0,
+  };
 
   // Delivered candidates must carry a maintenance cost the model can confirm, and the signal is
   // structural, not a threshold: a repetition lives in this repository only when the same group is
@@ -111,7 +164,12 @@ export function groupClumps({ signatures, classOf, changedPaths, config, support
   for (const candidate of candidates) {
     const ground = precisionGround(candidate);
     if (ground === null) {
-      survivors.push(candidate);
+      const change = baseline?.signatures ? compareGroup(candidate, before.get(groupKey(candidate))) : 'unknown';
+      delta[change] += 1;
+      if (change === 'unchanged' || change === 'improved') continue;
+      // Neither source nor the private comparison evidence belongs in the candidate file.
+      const { sites, ...entry } = candidate;
+      survivors.push(entry);
       continue;
     }
     signalKinds[ground] += 1;
@@ -150,6 +208,7 @@ export function groupClumps({ signatures, classOf, changedPaths, config, support
   return {
     groups: delivered.map((entry, position) => ({ groupId: `g${position + 1}`, ...entry })),
     preVerdicts,
+    delta,
     excluded,
     // Groups beyond the ceiling are reported, never dropped silently: the analysis is partial then.
     dropped: survivors.length - delivered.length,

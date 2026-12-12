@@ -2,7 +2,7 @@
 // a temporary runs folder; no case needs a model, a network or the owner's configuration.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -13,15 +13,39 @@ import {
   formatStageEvent,
   recordStages,
 } from '../src/native/review-telemetry.mjs';
-import { readRunRecord } from '../src/infra/review-run-store.mjs';
+import { readRunRecord, readRunRecords } from '../src/infra/review-run-store.mjs';
+import { requestCommitContext, submitCommitContext } from '../src/application/commit-context.mjs';
+import { main as host } from '../src/native/native-host.mjs';
+import { prepareResponse, previousResponse, loadResponse } from '../src/infra/review-session.mjs';
+import { main as runs } from '../scripts/review-runs.mjs';
 
 async function withDir(run) {
   const dir = await mkdtemp(path.join(tmpdir(), 'review-telemetry-'));
   try {
     await run(dir);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
+}
+
+async function hostFixture(dir) {
+  const repo = path.join(dir, 'repo');
+  await mkdir(repo);
+  const env = { OMP_REVIEW_KIT_RUNS_DIR: path.join(dir, 'runs'), OMP_REVIEW_KIT_REPORTS_DIR: path.join(dir, 'reports'),
+    OMP_REVIEW_KIT_CONTEXT_DIR: path.join(dir, 'context') };
+  const scope = { repo, headOid: 'a'.repeat(40), treeOid: 'b'.repeat(40), baseTreeOid: 'c'.repeat(40), paths: ['src/a.mjs'], excludedPaths: [] };
+  const { id } = await requestCommitContext({ scope, env });
+  const prepare = async (link = {}) => {
+    const context = { delivery: 'complete', intent: { status: 'unknown', reason: 'unspecified' }, ...link };
+    const state = await submitCommitContext({ repo, env, id, context });
+    return [repo, id, state.requestDigest, state.contextDigest];
+  };
+  const execute = async (args, runReview) => {
+    let log = '';
+    const code = await host(args, { env, runReview, stdout: { write() {} }, stderr: { write: msg => { log += msg; } } });
+    return { code, log };
+  };
+  return { repo, env, prepare, execute };
 }
 
 function result(overrides = {}) {
@@ -56,6 +80,82 @@ function result(overrides = {}) {
     ...overrides,
   };
 }
+
+test('Given concurrent hosts on one snapshot, When the waiter exits, Then status retains the owner’s BLOCK and no failed retry', async () => {
+  await withDir(async dir => {
+    const { repo, env, prepare, execute } = await hostFixture(dir);
+    const args = await prepare();
+    let waiter;
+    const owner = await execute(args, async () => {
+      waiter = await execute(args, async () => { throw new Error('must not start another review'); });
+      return result({ verdict: { pass: false, verdict: 'BLOCK', verdictClass: 'FINDINGS', reasons: ['reviewer verdict BLOCK'] },
+        response: { verdict: 'BLOCK', blockers: [{ id: 'F-1', rule: 'finding' }], unresolved: [], actions: ['FIX_CODE'] } });
+    });
+    assert.equal(owner.code, 1, owner.log);
+    assert.equal(waiter.code, 1, waiter.log);
+    const ownerId = owner.log.match(/review: run (\S+) started/)[1];
+    assert.ok(waiter.log.includes('WAIT - review already running; follow ' + ownerId), waiter.log);
+    let status;
+    assert.equal(await runs(['--status', '--json', '--repo', repo], { env, out: line => { status = JSON.parse(line); } }), 0);
+    assert.deepEqual(status.map(row => [row.runId, row.verdict, row.nextAction]), [[ownerId, 'BLOCK', 'FIX_CODE']]);
+    assert.equal((await readRunRecords({ env })).length, 1);
+  });
+});
+
+test('Given a linked BLOCK, When the host throws, Then the next round still receives the open finding and stalled counter', async () => {
+  await withDir(async dir => {
+    const { repo, env, prepare, execute } = await hostFixture(dir);
+    const blocker = { id: 'F-1', rule: 'finding', observed: 'private finding' };
+    const response = { taskId: 'billing', verdict: 'BLOCK', blockers: [blocker], unresolved: [], round: 2, noProgress: 1 };
+    (await prepareResponse({ repo, env, runId: 'before', response, reportPath: null })).publish();
+    const link = { task_id: 'billing', previous_run_id: 'before' };
+    const failed = await execute(await prepare(link), async () => { throw new Error('provider unavailable'); });
+    assert.equal(failed.code, 1);
+    const runId = failed.log.match(/--result (\S+) --json/)[1];
+    const interrupted = await loadResponse({ repo, env, runId });
+    assert.equal(interrupted.previousRunId, 'before');
+    assert.equal(interrupted.round, 3);
+    assert.equal(interrupted.noProgress, 1);
+    assert.deepEqual(interrupted.blockers, []);
+    assert.deepEqual(interrupted.actions, ['RESUME']);
+    const next = await previousResponse({ repo, env, context: { ...link, previous_run_id: runId } });
+    assert.deepEqual(next.blockers, [blocker]);
+    const [record] = await readRunRecords({ env });
+    assert.equal(record.state, 'failed');
+    assert.equal(record.round, 3);
+    assert.equal(record.followUp, true);
+    assert.doesNotMatch(JSON.stringify(record), /private finding|billing/);
+  });
+});
+
+test('Given a paid coverage preview, When the Scout is reused, Then analytics charges it once and neither preview produces a verdict', async () => {
+  await withDir(async dir => {
+    const { repo, env, prepare, execute } = await hostFixture(dir);
+    const args = [...await prepare(), '--preview-coverage'];
+    const preview = (ok, reused) => execute(args, async () => ({
+      staged: true, preview: true, ok, scout: { reviewed_paths: ['private-file'] },
+      stages: [
+        { agent: 'review-evidence-reconciler', durationMs: 200, exitCode: 0, reused },
+        { agent: 'review-context-scout', durationMs: ok ? 11345 : 500, exitCode: ok ? 0 : 1, reused },
+      ],
+    }));
+    assert.equal((await preview(true, false)).code, 0);
+    assert.equal((await preview(true, true)).code, 0);
+    assert.equal((await preview(false, false)).code, 1);
+    const records = await readRunRecords({ env });
+    assert.deepEqual(records.map(row => row.state).sort(), ['failed', 'previewed', 'previewed']);
+    assert.ok(records.every(row => row.verdict === null && row.reportPath === null));
+    assert.doesNotMatch(JSON.stringify(records), /private-file/);
+    let report;
+    assert.equal(await runs(['--analytics', '--repo', repo, '--json'], { env, out: line => { report = JSON.parse(line); } }), 0);
+    assert.equal(report.totals.blockRate, null);
+    assert.equal(report.totals.proceduralFailures, 1);
+    assert.equal(report.byAgent['review-context-scout'].spentMs, 11845);
+    assert.equal(report.byAgent['review-context-scout'].historicalMs, 11345);
+    assert.equal(report.byAgent['review-evidence-reconciler'].spentMs, 400);
+    assert.equal(report.byAgent['review-evidence-reconciler'].reused, 1);
+  });
+});
 
 test('Given a start time, When a run id is created, Then it sorts by time and carries a random tail', () => {
   const at = Date.parse('2026-11-01T09:12:33.120Z');
@@ -99,6 +199,62 @@ test('Given a finished review, When the record is built, Then state, verdict and
   assert.equal(record.reportPath, 'C:/reports/x.md');
 });
 
+test('Given stage reuse and a verdict replay, When recorded, Then only this attempt is charged and the original durations survive', async () => {
+  await withDir(async dir => {
+    for (const hit of [false, true]) {
+      let now = Date.now();
+      const recorder = createRunRecorder({ repo: dir, env: { OMP_REVIEW_KIT_RUNS_DIR: dir }, now: () => now });
+      const file = await recorder.start();
+      now += hit ? 37 : 2500;
+      await recorder.complete({ result: result({
+        journal: { hit, durationMs: 111_000 },
+        stages: [
+          { agent: 'review-context-scout', exitCode: 0, durationMs: 60_000, reused: true },
+          { agent: 'review-risk-hunter', exitCode: 0, durationMs: 800 },
+        ],
+        runSummary: { reviewer: { durationMs: 1200 } },
+      }) });
+      const record = await readRunRecord(file);
+      assert.equal(record.durationMs, hit ? 37 : 2500);
+      assert.equal(record.historicalDurationMs, hit ? 111_000 : null);
+      assert.deepEqual(record.stages.map(stage => [stage.reused, stage.spentMs, stage.historicalDurationMs]), [
+        [true, 0, 60_000], [hit, hit ? 0 : 800, hit ? 800 : null],
+      ]);
+      assert.equal(record.reviewer.spentMs, hit ? 0 : 1200);
+      assert.equal(record.reviewer.historicalDurationMs, hit ? 1200 : null);
+      assert.equal(record.stages[0].durationMs, 60_000, 'the original v2 observation remains readable');
+    }
+  });
+});
+
+test('Given a mixed BLOCK, When written, Then response metadata survives without task, author, argument or finding text', async () => {
+  await withDir(async dir => {
+    const recorder = createRunRecorder({ repo: dir, env: { OMP_REVIEW_KIT_RUNS_DIR: dir } });
+    const file = await recorder.start();
+    await recorder.complete({ result: result({
+      verdict: { pass: false, verdict: 'BLOCK', verdictClass: 'PROCEDURAL', reasons: ['private finding'], notes: ['private prompt'] },
+      response: {
+        taskId: 'abc', previousRunId: 'private id', round: 3, noProgress: 2,
+        blockers: [{ rule: 'procedural', id: 'private blocker', text: 'private code' }],
+        actions: ['FIX_CODE', 'RESUME', 'private action', 'ESCALATE'], unresolved: ['private data'],
+        objections: [{ author: 'private name', argument: 'private statement' }],
+      },
+    }) });
+    const bytes = await readFile(file, 'utf8');
+    assert.doesNotMatch(bytes, /"private |"abc"|"taskId"/);
+    const record = await readRunRecord(file);
+    assert.equal(record.taskHash, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    assert.equal(record.verdictClass, 'PROCEDURAL');
+    assert.deepEqual(record.actions, ['FIX_CODE', 'RESUME', 'ESCALATE']);
+    assert.equal(record.round, 3);
+    assert.equal(record.followUp, true);
+    assert.equal(record.noProgress, 2);
+    assert.equal(record.blockerCount, 1);
+    assert.equal(record.unresolvedCount, 1);
+    assert.equal(record.objectionCount, 1);
+  });
+});
+
 test('Given a review that never reached a verdict, When the record is built, Then it is skipped or failed, never passed', () => {
   const skipped = buildRunRecord({
     runId: 'run-2',
@@ -135,6 +291,25 @@ test('Given a recorder, When a run starts and settles, Then the file goes from r
     assert.equal(finished.stages.length, 1);
     assert.equal(finished.stages[0].durationMs, 62_000);
     assert.equal(recorder.writeFailure, null);
+  });
+});
+
+test('Given a new stage just after another write, When progress starts, Then the watcher can time it immediately through heartbeats and a repeat', async () => {
+  await withDir(async dir => {
+    let now = Date.parse('2026-12-01T10:00:00Z');
+    const recorder = createRunRecorder({ repo: dir, env: { OMP_REVIEW_KIT_RUNS_DIR: dir }, now: () => now });
+    const file = await recorder.start();
+    const event = { agent: 'review-finding-verifier', status: 'running' };
+    now += 100;
+    await recorder.event(event);
+    assert.equal((await readRunRecord(file)).stages[0]?.startedAt, '2026-12-01T10:00:00.100Z');
+    now += 40_000;
+    await recorder.event({ ...event, tokens: 41 });
+    assert.equal((await readRunRecord(file)).stages[0].startedAt, '2026-12-01T10:00:00.100Z');
+    await recorder.event({ ...event, status: 'completed' });
+    now += 100;
+    await recorder.event(event);
+    assert.equal((await readRunRecord(file)).stages[0].startedAt, '2026-12-01T10:00:40.200Z');
   });
 });
 
