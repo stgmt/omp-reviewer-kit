@@ -28,6 +28,14 @@ test('Given a changed records hash, base or test byte, When the key is taken, Th
   assert.notEqual(evidenceCacheKey({ ...base, testFiles: [{ path: 'x_test.go', content: 'assert 2\n' }] }), key);
 });
 
+test('Given the same base, records and bytes in another repository, When the key is taken, Then repository identity keeps the questions apart', () => {
+  const input = { baseSha: base.baseSha, recordsSha256: base.recordsSha256, files: [{ path: 'feature.mjs', content: 'x\n' }] };
+  const first = evidenceCacheKey({ ...input, repoIdentity: 'repo-a' });
+  const second = evidenceCacheKey({ ...input, repoIdentity: 'repo-b' });
+  assert.notEqual(second, first);
+  assert.equal(evidenceCacheKey({ ...input, repoIdentity: 'repo-a' }), first, 'the same repository asks the same question again');
+});
+
 test('Given both files and testFiles inputs, When the key is taken, Then the staged-files list wins', () => {
   const files = [{ path: 'feature.mjs', content: 'staged\n' }];
   const both = evidenceCacheKey({ baseSha: base.baseSha, recordsSha256: base.recordsSha256, files, testFiles: base.testFiles });

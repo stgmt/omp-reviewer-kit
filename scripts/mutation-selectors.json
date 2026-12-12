@@ -5139,7 +5139,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c3433f44b072dd9c9fe113fd1825a4b31012b8bf94063da0e5ad5e18bc564f27",
-      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
     },
     "native-review-evidence-citations-dropped": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5148,7 +5148,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8421d4eb32d070b0732aa67211ad9056ddd8ea3946081f3cb3d3e91173974ae9",
-      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
     },
     "evidence-task-records-hash": {
       "testFile": "tests/evidence-verdict.test.mjs",
@@ -5175,7 +5175,7 @@
       ],
       "ancestors": [],
       "mutantHash": "5eb67e8c66e12d579a1bf6f246a95cae3ab4e9e81e56af592e8a062f56c8418b",
-      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
     },
     "manifest-invalid-json-null": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5229,7 +5229,7 @@
       ],
       "ancestors": [],
       "mutantHash": "4961916e07833f92592f674fdd9c1a13a2cbe2ed5a27dff6c588a1427b978671",
-      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
     },
     "manifest-evidence-git-env-dropped": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5247,7 +5247,7 @@
       ],
       "ancestors": [],
       "mutantHash": "36562372d52a7266cbf7267ccc7a0b874287c68cea3ba00533a4f4ce494983e7",
-      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
     },
     "native-review-evidence-unborn-head-mislabeled": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5256,7 +5256,7 @@
       ],
       "ancestors": [],
       "mutantHash": "71e3165790ac16277bde55265181e2816c819aaca4bb6959521de7342ec9cb0f",
-      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
     },
     "evidence-citation-missing-test-accepted": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5319,7 +5319,7 @@
       ],
       "ancestors": [],
       "mutantHash": "6de4f8340bbd45fbfb12547f8ad7ab73bbd64430e2be333f853c36b6a97a152a",
-      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
     },
     "evidence-cache-binary-lossy-encoding": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5328,7 +5328,16 @@
       ],
       "ancestors": [],
       "mutantHash": "8e12c6d43b904ee20411f6f21787058090a7c4ce93a5fff43ea3ebeb89c4fbc2",
-      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
+    },
+    "evidence-cache-identity-dropped-at-callsite": {
+      "testFile": "tests/native-review-evidence.test.mjs",
+      "tests": [
+        "Given two repositories with identical base, records and staged bytes sharing one cache directory, When both are reviewed, Then repository identity keeps their cache questions apart while a repeat in one repository still hits"
+      ],
+      "ancestors": [],
+      "mutantHash": "a969c613028cc2116101e857900bd6c078cd03606312a2ba345850860466a62b",
+      "testHash": "61a30b2bbcbe0da4c0c27f0eea1b909399fcf185aab123bfdece045e7a14914e"
     }
   }
 }

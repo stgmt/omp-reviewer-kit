@@ -15,8 +15,10 @@ import { runNativeReview } from '../src/native/native-review.mjs';
 import { sha256 } from '../src/native/evidence/manifest.mjs';
 import { completed } from './support/stage-fixtures.mjs';
 
+let fixtureGitEnv = null;
+
 function git(cwd, args) {
-  return execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], { cwd, encoding: 'utf8' });
+  return execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], { cwd, encoding: 'utf8', env: { ...process.env, ...(fixtureGitEnv ?? {}) } });
 }
 
 const KIT_ROOT = path.resolve(import.meta.dirname, '..');
@@ -523,6 +525,45 @@ test('Given staged binary bytes that differ only in invalid UTF-8 runs, When the
     assert.ok(secondCalls.includes('Evidence'), 'the evidence stage runs again for the second binary state');
   } finally {
     await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given two repositories with identical base, records and staged bytes sharing one cache directory, When both are reviewed, Then repository identity keeps their cache questions apart while a repeat in one repository still hits', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  let repoA;
+  let repoB;
+  try {
+    // Fixed committer dates make the two fixture histories byte-identical: same base sha, same
+    // records sha256, same staged bytes — only the repository identity differs.
+    fixtureGitEnv = { GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' };
+    repoA = await stagedRepoWithEvidence('records\n');
+    repoB = await stagedRepoWithEvidence('records\n');
+    fixtureGitEnv = null;
+    const env = {
+      OMP_REVIEW_KIT_JOURNAL: 'off',
+      OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'shared-cache'),
+    };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+
+    const aCalls = [];
+    const a = await runNativeReview({ repo: repoA, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, aCalls) });
+    assert.equal(a.evidenceCache?.hit, false, 'repository A misses the empty shared cache');
+    assert.ok(aCalls.includes('Evidence'), 'the evidence stage runs in repository A');
+
+    const bCalls = [];
+    const b = await runNativeReview({ repo: repoB, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, bCalls) });
+    assert.equal(b.evidenceCache?.hit, false, 'repository B must not reuse repository A answer for identical inputs');
+    assert.ok(bCalls.includes('Evidence'), 'the evidence stage runs again in repository B');
+
+    const aRepeatCalls = [];
+    const aRepeat = await runNativeReview({ repo: repoA, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, aRepeatCalls) });
+    assert.equal(aRepeat.evidenceCache?.hit, true, 'a repeat in repository A still hits its own entry');
+    assert.equal(aRepeatCalls.includes('Evidence'), false, 'the evidence stage is not re-run for the repeat');
+  } finally {
+    fixtureGitEnv = null;
+    if (repoA) await rm(repoA, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    if (repoB) await rm(repoB, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
