@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.1] - 2026-12-12
+### Fixed
+- The evidence cache key now includes the repository identity. Two fixture repositories committed inside the same second share a base sha, records hash and staged bytes, and the release verification on ubuntu recorded another review's reconciler answer for the missing-evidence case. Supersedes 0.40.0, whose release workflow verification failed on that collision before anything was published.
 ## [0.40.0] - 2026-12-12
 ### Added
 - Evidence records are matched by stable section ids (`E-<slug>-<n>`, derived from headings when a legacy records file has none; a manifest may declare its table of contents in `sections`). The reconciler reads a deterministic `index.json` materialized from the base bytes and returns a check-to-record matrix. Sections and checks declare a behaviour kind (`internal-test`, `external-provider`, `deployment-execution`): an internal test is measured by its own run and a deployment check by its fake execution, so neither demands an external provider observation that does not exist by construction. The host suppresses checks about tests outside the staged diff and records them as notes instead of letting one records bullet poison every following commit; a negative admission in the records is never a conflict, and a blocking external gap is named in one deduped sentence per check id.

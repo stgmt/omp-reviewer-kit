@@ -341,6 +341,7 @@ export async function runNativeReview({
       // filter below still applies per commit); a miss runs the stage once and stores it.
       const cacheFiles = await changedFiles(dir, changedPaths);
       const cacheKey = evidenceCacheKey({
+        repoIdentity: repoIdentity(repo),
         baseSha: baseEvidence.baseSha ?? null,
         recordsSha256: baseEvidence.sha256,
         files: cacheFiles,
