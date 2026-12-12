@@ -48,6 +48,8 @@ export const REQUIRED_FILES = [
   'src/domain/review-analytics.mjs',
   'src/application/review-objections.mjs',
   'src/infra/review-session.mjs',
+  'src/native/fix-round.mjs',
+  'src/native/stage-facts.mjs',
   'src/native/evidence/measurement-index.mjs',
   'src/native/maintainability/baseline.mjs',
   'src/application/commit-context.mjs',

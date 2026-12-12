@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 
 import { coveragePlan } from '../domain/coverage-plan.mjs';
 import { previousResponse } from '../infra/review-session.mjs';
+import { planFixRound, attributeFindings } from './fix-round.mjs';
 import { reviewResponse, appendDecisionReport } from '../domain/review-response.mjs';
 import { readObjections, evaluateObjections } from '../application/review-objections.mjs';
 import { stageCounts } from '../domain/review-run-summary.mjs';
@@ -151,6 +152,16 @@ export async function runNativeReview({
     const objections = await readObjections({ scope, env });
     const receipts = objections.map(item => item.hash);
     const previous = await previousResponse({ repo, env, context: preparedContext?.context });
+    const config = {
+      profile, lanes,
+      maintainabilityPolicy: resolveMaintainabilityPolicy(env),
+      reusePolicy: resolveReusePolicy(env),
+      compatPolicy: resolveCompatPolicy(env),
+      contractPolicy: contractPolicy(env),
+      reuseMaxLines, compatMaxLines,
+      maintainabilityConfig: analysisConfig ?? resolveMaintainabilityConfig(),
+      stageTimeoutMs: stageDeadlineMs,
+    };
     const identity = {
       repoIdentity: repoIdentity(repo),
       treeOid: snapshot.treeOid,
@@ -159,16 +170,7 @@ export async function runNativeReview({
       agentsDigest: await readAgentsDigest(kitRoot),
       evidence: JSON.stringify([POLICY_DIGEST, snapshot.headOid, snapshot.baseTreeOid, evidenceIdentity, receipts, previous?.blockers]),
       configFingerprint: configFingerprint({
-        profile,
-        lanes,
-        maintainabilityPolicy: resolveMaintainabilityPolicy(env),
-        reusePolicy: resolveReusePolicy(env),
-        compatPolicy: resolveCompatPolicy(env),
-        contractPolicy: contractPolicy(env),
-        reuseMaxLines,
-        compatMaxLines,
-        maintainabilityConfig: analysisConfig ?? resolveMaintainabilityConfig(),
-        stageTimeoutMs: stageDeadlineMs,
+        ...config,
         contextFingerprint: preparedContext ? `${preparedContext.id}:${preparedContext.contextDigest}` : null,
       }),
     };
@@ -249,9 +251,12 @@ export async function runNativeReview({
       unparsedFiles: contractAnalysis.unparsedFiles ?? [],
     };
     onProgress(`review: contract ${contract.status} (${contract.probed} pair(s), policy ${contract.policy})`);
-    const checklist = coveragePlan({ diff: await readFile(path.join(dir, '.review', 'diff.patch')), entries: fileClasses, profile });
+    const diff = await readFile(path.join(dir, '.review', 'diff.patch'));
+    const checklist = coveragePlan({ diff, entries: fileClasses, profile });
+    const fixRound = await planFixRound({ ...scope, env, previous, context: preparedContext?.context,
+      baseTreeOid: snapshot.baseTreeOid, identity, config: configFingerprint(config), evidenceIdentity, receipts, changedPaths, diff });
     const assignmentInput = {
-      coveragePlan: checklist, objections, prior: previous?.blockers,
+      coveragePlan: checklist, objections, prior: previous?.blockers, fixRound,
       context,
       mirrors,
       contract,
@@ -444,7 +449,10 @@ export async function runNativeReview({
     const duplicates = reuse.skipped ? [] : (reuse.analysis?.candidates ?? []);
     const reuseCandidateIds = duplicates.map((_, index) => `reuse-${index + 1}`);
     const steps = planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates, authorContext: preparedContext?.context });
-    const { stages, evidence: stageEvidenceById, reused } = await runStagePipeline({ runner, steps: previewCoverage ? steps.slice(0, 1) : steps, journal: stageJournal, onProgress });
+    const { stages, evidence: stageEvidenceById, reused } = await runStagePipeline({
+      runner, steps: previewCoverage ? steps.slice(0, 1) : steps, journal: stageJournal, onProgress,
+      scoutProtocol: runner.scoutProtocol ?? (stageRunner || runTask ? 'legacy' : 'completion@1'),
+    });
     for (const id of reused) stageEvidenceById.get(id).reused = true;
     if (evidenceStage) stages.unshift({ ...evidenceStage, evidenceStage: true, reused: evidenceCache?.hit === true });
     if (previewCoverage) {
@@ -588,7 +596,9 @@ export async function runNativeReview({
       ];
       return agent === MAINTAINABILITY_AGENT ? entries(data?.candidates) : [];
     });
+    const attribution = await attributeFindings({ ...scope, env, confirmed: verdict.confirmed, fixRound });
     const response = reviewResponse({
+      fixRound, attribution,
       verdict, confirmed: verdict.confirmed, evidence: evidenceResult, taskId: preparedContext?.context?.task_id,
       treeOid: snapshot.treeOid, headOid: snapshot.headOid, previous, rechecks: priorChecks, decisions,
       objections, answers: reviewed.answers, notChecked: unreviewedPaths.map(file => 'Scout: ' + file),
@@ -819,14 +829,15 @@ function summarizeStages(stages, stageDiagnostics = new Map()) {
  */
 function planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates = [], authorContext }) {
   const snapshotPaths = assignmentInput.context.snapshot.changedPaths;
+  const facts = assignmentInput.fixRound ? [assignmentInput.evidence, assignmentInput.fixRound] : assignmentInput.evidence;
   const steps = [
-    { id: SCOUT_STAGE, agent: SCOUT_AGENT, name: 'ContextScout', dependsOn: [], facts: assignmentInput.evidence, task: scoutTask(assignmentInput) },
+    { id: SCOUT_STAGE, agent: SCOUT_AGENT, name: 'ContextScout', dependsOn: [], requiredPaths: snapshotPaths, facts, task: scoutTask(assignmentInput) },
   ];
   for (const lane of lanes) {
     steps.push({
       id: stageId(HUNTER_STAGE, lane),
       agent: HUNTER_AGENT,
-      dependsOn: [SCOUT_STAGE], facts: assignmentInput.evidence,
+      dependsOn: [SCOUT_STAGE], facts,
       name: `RiskHunter-${lane}`,
       task: evidence => hunterTask({
         input: assignmentInput,
@@ -843,6 +854,7 @@ function planSteps({ assignmentInput, dir, profile, lanes, maintainability, anal
   if (maintainability.planned) {
     steps.push({
       id: MAINTAINABILITY_STAGE,
+      dependsOn: [],
       agent: MAINTAINABILITY_AGENT,
       name: 'Maintainability',
       task: maintainabilityTask({
@@ -858,7 +870,7 @@ function planSteps({ assignmentInput, dir, profile, lanes, maintainability, anal
     id: VERIFIER_STAGE,
     agent: VERIFIER_AGENT,
     name: 'FindingVerifier',
-    dependsOn: [SCOUT_STAGE, ...lanes.map(lane => stageId(HUNTER_STAGE, lane))], facts: assignmentInput.evidence,
+    dependsOn: [SCOUT_STAGE, ...lanes.map(lane => stageId(HUNTER_STAGE, lane))], facts,
     when: evidence => profile === 'full' || assignmentInput.objections.length > 0 || assignmentInput.prior?.length > 0
       || laneResults(lanes, evidence).some(result => (result.data?.candidates ?? []).length > 0),
     task: evidence => verifierTask({

@@ -33,7 +33,7 @@ function compareRound({ previous, rechecks, findings, objections }) {
   const now = new Map(findings.map(item => [item.id, item]));
   const decisions = new Map(rechecks.filter(item => text(item.evidence)).map(item => [item.finding_id, item]));
   for (const item of now.values()) {
-    item.status = prior.has(item.id) ? 'still_present' : 'new';
+    item.status = prior.has(item.id) ? 'still_present' : item.status ?? 'new';
     if (!prior.has(item.id) && prior.has(item.relatedId)) item.status = 'introduced_by_fix';
     if (objections.some(o => o.findingId === item.id)) item.status = 'disputed';
   }
@@ -49,8 +49,8 @@ function compareRound({ previous, rechecks, findings, objections }) {
 }
 
 export function reviewResponse({ verdict, confirmed = [], evidence, taskId = null, treeOid, headOid, previous = null,
-  rechecks = [], decisions = [], objections = [], answers = [], notChecked = [] }) {
-  const findings = confirmed.map(describe);
+  rechecks = [], decisions = [], objections = [], answers = [], notChecked = [], fixRound, attribution = new Map() }) {
+  const findings = confirmed.map(entry => ({ ...describe(entry), ...attribution.get(entry) }));
   for (const prior of previous?.blockers ?? []) {
     if (prior.rule === 'finding' && !findings.some(item => item.id === prior.id) && rechecks.some(item => item?.finding_id === prior.id && item.status === 'still_present')) findings.push({ ...prior });
   }
@@ -83,6 +83,7 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
   return {
     version: POLICY_VERSION, policyDigest: POLICY_DIGEST, headOid, treeOid, taskId, previousRunId: previous?.runId ?? null,
     round: (previous?.round ?? 0) + 1, verdict: verdict.verdict, verdictClass: verdict.verdictClass ?? null,
+    ...(fixRound ? { fixRound } : {}),
     ...round, stopAutomatic, actions: stopAutomatic ? ['ESCALATE', ...actions] : [...actions], unresolved, notChecked: [...new Set([...notChecked, ...unresolved.map(entry => entry.observed)])],
     unexpectedAnswers: answers.filter(answer => !objections.some(row => row.id === answer?.objection_id)),
     decisions, objections: objections.map(({ id, hash, findingId }) => ({ id, hash, findingId, answers: answers.filter(answer => answer?.objection_id === id) })),
@@ -92,8 +93,11 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
 const cell = value => text(value).replaceAll('|', '\\|').replaceAll('<', '&lt;');
 export function appendDecisionReport(markdown, response) {
   const rows = [];
+  const plan = response.fixRound;
+  if (plan?.previousTreeOid) rows.push(`- Fix round: ${plan.mode}; ${plan.reusedFacts.length} literal searches reused; invalidations: ${plan.invalidations.map(row => row.reason).join(', ') || 'none'}. No prior verdict transferred.`);
   for (const entry of [...response.blockers, ...response.unresolved]) {
     rows.push(`- ${entry.id} [${entry.rule}; ${entry.status ?? 'unresolved'}]: ${cell(entry.observed)} → ${cell(entry.closingCheck)}`);
+    if (entry.witness) rows.push(`  - Previous witness: ${cell(entry.witness.path)}:${entry.witness.line} — ${cell(entry.witness.reason)}`);
   }
   for (const item of response.history) rows.push(`- Prior ${item.id}: ${item.status} ${cell(item.evidence)}`);
   for (const receipt of response.objections) {

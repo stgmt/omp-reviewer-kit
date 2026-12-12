@@ -125,6 +125,12 @@ export function reviewKey({
   return digest(parts);
 }
 
+// Only host-computed observations have narrower dependencies than reviewKey.
+// A receipt is bound to the exact source tree, but never stores a model decision.
+export function factReceipt({ treeOid, paths, inputs, facts }) {
+  return digest(['literal-references@1', JSON.stringify([treeOid, paths, inputs, facts])]);
+}
+
 /**
  * The identity of one stage inside a review: its agent and, for a hunter, the lane it hunts.
  *

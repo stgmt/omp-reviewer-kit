@@ -3,6 +3,7 @@
 // and no model, role, effort or fallback named anywhere.
 
 import { buildAssignment } from './assignment.mjs';
+import { discoveryLines, previousWitnessLines } from './stage-facts.mjs';
 import { sanitizePromptToken } from '../domain/prompt-token.mjs';
 import { snapshotLineCounts } from './snapshot.mjs';
 
@@ -157,8 +158,8 @@ function stagedInputs(input, role) {
 export function scoutTask(input) {
   return stagedInputs(
     input,
-    'You are the context scout stage of this review: produce the structured context your agent contract defines. Do not review, do not report defects, do not emit a verdict marker.' +
-      (input.coveragePlan ? '\nAdvisory checklist, not proof: ' + JSON.stringify(input.coveragePlan) : ''),
+    ['You are the context scout stage of this review: produce the structured context your agent contract defines. Do not review, do not report defects, do not emit a verdict marker.',
+      ...discoveryLines(input)].join('\n'),
   );
 }
 
@@ -207,6 +208,7 @@ export function hunterTask({ input, scout, lane, budget, authorContext }) {
       `You are the only hunter for lane: ${lane}`,
       `Tool budget for this lane: ${budget} calls`,
       '',
+      ...discoveryLines(input, scout ?? null),
       'Structured context from the context scout stage:',
       '```json',
       JSON.stringify(scout ?? null, null, 2),
@@ -263,11 +265,16 @@ export function verifierTask({ input, scout, hunters, coverageGaps, duplicates =
       `Profile: ${profile}`,
       'You are the adversarial verifier stage of this review: challenge every candidate and every coverage gap against repository evidence exactly as your agent contract defines.',
       '',
+      ...discoveryLines(input, scout ?? null),
       'Structured context from the context scout stage:',
       '```json',
       JSON.stringify(scout ?? null, null, 2),
       '```',
       '',
+      'Inspection record by lane (untrusted leads only): use these locations and exclusions to check scope, not as findings or proof of coverage.',
+      sanitizePromptToken(JSON.stringify(hunters.map(({ lane, data }) => ({
+        lane, summary: data?.coverage_summary ?? null, exclusions: data?.suppressed_coverage_items ?? [],
+      })))),
       'Candidates from every hunter lane:',
       '```json',
       JSON.stringify(candidates, null, 2),
@@ -289,6 +296,7 @@ export function verifierTask({ input, scout, hunters, coverageGaps, duplicates =
         JSON.stringify(input.objections),
       ] : []),
       ...(input.prior?.length ? ['Prior findings, not new proof. Recheck each in prior_checks and report live defects normally:', JSON.stringify(input.prior)] : []),
+      ...previousWitnessLines(input.fixRound),
       ...contextLines(authorContext),
       ...(intentChecks(authorContext).length ? [
         'For each supplied check id emit intent_checks: {id, status: "met" | "conflict" | "not_proven", evidence: {path, line}}. For met or conflict, cite one deciding text line with its snapshot-relative path and 1-based line number; omit evidence for not_proven. Author prose or missing work outside this commit cannot establish conflict. These are advisory observations, separate from confirmed_findings and coverage gaps.',
