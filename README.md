@@ -44,9 +44,36 @@ Staged change (frozen Git base and index trees)
   - Ends the report with the verdict marker. It spawns nothing and re-runs nothing.
 ```
 
-The hook lets the commit proceed only when the native host exits 0 and prints `review: PASS`. The reviewer's report must also end with exactly one solitary `REVIEW_RESULT=PASS` line. Any confirmed finding, a blocking coverage gap when the scout reports a runnable test harness, a missing or failed stage, an aborted task, a malformed marker, or an infrastructure error blocks the commit (exit 1). The review has no wall-clock cap.
+The hook lets the commit proceed only when the native host exits 0 and prints `review: PASS`. The reviewer's report must also end with exactly one solitary `REVIEW_RESULT=PASS` line. Any confirmed finding, a blocking coverage gap when the scout reports a runnable test harness, a missing or failed stage, an aborted task, a malformed marker, or an infrastructure error blocks the commit (exit 1). Each task has a wall-clock deadline (20 minutes by default); this is not a deadline for the whole review.
 
 A coverage gap blocks only when it carries `severity: "blocking"` with a concrete reachable `impact`, its file class is not `test`, its per-entry `test_harness` is `present`, and the scout reports a runnable harness. Advisory gaps, `test`-class files, harness-mismatched items and impact-free gaps are recorded under `### Notes` and never block. The verdict applies this filter deterministically from the staged file-class manifest, not only from the prompt.
+
+### Prepare a change without running a model
+
+Run these commands from the repository root. In this kit's own checkout use `scripts/run-review.mjs` for the launcher.
+
+```sh
+node .omp/review-kit/run-review.mjs --requirements --json
+node .omp/review-kit/run-review.mjs --evidence preview
+node .omp/review-kit/run-review.mjs --prepare --json
+node .omp/review-kit/run-review.mjs --context submit <request-id> <context-file>
+node .omp/review-kit/run-review.mjs --preflight --json
+```
+
+Read `actions`, `notChecked` and `ok`, not just the exit code. Requirements and preparation can succeed with a missing response; preflight exits nonzero until ready. Passing a draft with `--context <file-or->` does not submit it. Compare any proposed ancestor with the staged paths. Recheck byte limits after splitting. The coverage plan is an advisory sample, never proof that a test exists. After submission, `--preview-coverage --json` can spend model calls on the Scout and required evidence work. The ordinary review can reuse those completed stages if their inputs still match. Only the hook can admit the commit.
+
+Commit measurements separately **before** the change, even for an internal test. Mixing evidence with the code it measures is refused. The preview names the base records hash, section IDs and scope matches (`*` stays in one segment; a whole `**` crosses directories). Optional `evidence_ids` in context identify base sections, not exemptions. Compare the same scenario, field, type and unit: an internal test needs its outcome and assertions, a deployment needs fake execution and effect, an external observation needs the named live service. An admission that an observation is missing is not a contradictory measurement.
+
+For example, if the test actually measured a dimensionless forecast of zero, the relevant section of the base records can contain:
+
+```text
+## Forecast
+Behavior: internal-test
+Covers: src/forecast.go
+{"scenario":"cold","test_name":"TestForecast","outcome":"PASS","unit":"1","assertions":{"forecast":0}}
+```
+
+Use the section ID returned by preview, rather than copying an example ID. The zero above measures the program's prediction. It says nothing about the remote cache. For a live request, record the provider, live provenance, response status and actual measured value instead. A 401 does not prove a cache value.
 
 ### Attach task context
 
@@ -67,19 +94,33 @@ If the staged tree, HEAD, or attachment changed before final admission, the hook
 `CONTEXT_CHANGED` instead of allowing the commit. The report treats a task check as unproven
 without a verifier citation to an existing line of text in the staged tree.
 
+### Read the outcome and challenge a finding
+
+Use the same launcher with `--status --json`, `--follow <runId>` and `--result <runId> --json`. Inspect all blockers and unresolved work, even if the primary class is PROCEDURAL. Wait for a live executor. Resume an incomplete check only when its cause is resolved. For a correction, keep the same `task_id` and set `previous_run_id` explicitly in the new context. Omission is not a verified fix. Stop automatic retries on ESCALATE.
+
+For an incorrect finding, use `--dispute <findingId> <file-or-> --json` with the blocked run and exact frozen citations, for example:
+
+```json
+{"runId":"<runId>","observation":"The entry invokes the registrar.","counterfact":"Removing registration breaks the boot test.","evidence":[{"path":"src/main.go","line":17,"quote":"register(app)"}]}
+```
+
+Include a quoted token of at least three letters or digits. Keep the receipt and run the normal hook. Check that the verifier answered the matching ID and hash with a checked fact, rationale and cited line. A missing, duplicate, stale or unsettled answer blocks. Upholding keeps the finding; overturning one never clears an independent blocker. Private results and objections live outside the repository, separately from run telemetry. `--analytics --json` groups retained records by profile, reuse and follow-up. The toPass medians use complete, explicitly linked series ending in a non-replayed PASS; review time excludes the time between runs.
+
 ### Review Profiles & Risk Lanes
 
 - **`full` profile** (the diff contains executable code or tests): the complete 4-stage pipeline with test coverage mapping. Stage 2 runs the `correctness` lane by default; `OMP_REVIEW_KIT_LANES=correctness,security` adds the security lane.
 - **`spec-docs` profile** (only documentation, specifications, agent or skill prompts, or configuration): a reduced review focused on the `content-risk` lane.
 - `OMP_REVIEW_KIT_LANES` is a comma-separated allowlist over `correctness`, `security` and `content-risk`. An unknown token fails the review closed.
 
+For maintainability, the host compares declarations and consumers to the pinned base before sending candidates to review. Proven unchanged or improved groups do not become new debt because an unrelated line moved. A new consumer, changed responsibility or incomplete baseline still needs inspection.
+
 ### Journal: reuse and resume
 
-Every review is journaled under `<home>/.omp/review-kit-journal/<key>/` (`OMP_REVIEW_KIT_JOURNAL_DIR` overrides). The key includes the repository identity, index tree (`git write-tree`), diff hash, kit version, digest of `agents/*.md`, stage configuration, and the bound request and context digest. A changed attachment cannot reuse an old verdict for the same code.
+Every review is journaled under `<home>/.omp/review-kit-journal/<key>/` (`OMP_REVIEW_KIT_JOURNAL_DIR` overrides). The key includes the repository identity, index tree (`git write-tree`), diff hash, kit version, digest of `agents/*.md`, stage configuration, and the bound request and context digest. The key also binds the base revision, policy, evidence, linked findings and objection receipts. A changed attachment cannot reuse an old verdict for the same code. A resumed verifier checks its upstream results again if a Hunter returned new leads.
 
 - A finished verdict for the same key answers the next review in milliseconds: the model is not called and the stored report is reused.
 - Each finished stage is written the moment it exists. A review killed by the caller's timeout continues from the first stage without a valid entry instead of starting over; the hook log says `review: stage <id> reused (journal)`.
-- `OMP_REVIEW_KIT_JOURNAL=off` disables both. The journal never decides a verdict by itself: it replays what a review of these exact bytes already decided.
+- Prepared commits always use the journal. The diagnostic override applies only to unprepared calls. The journal never decides a verdict by itself: it replays what a review of these exact bytes already decided.
 
 ## Standard Installation (Recommended)
 
@@ -204,11 +245,11 @@ The report starts with `# reviewer-kit review: PASS` or `# reviewer-kit review: 
 The Node launcher (`scripts/run-review.mjs`) checks that Bun and the pinned library are present, then starts the Bun host (`src/native/native-host.mjs`) on the staged repository. The host:
 
 1. Exports the staged index into a temporary snapshot and writes the review inputs (`.review/diff.patch`, `.review/changed-files.txt`, `.review/file-classes.json`). Agents read the diff from there, never through `git diff`.
-2. Calls OMP's native `TaskTool` once with `agent: reviewer-kit` and the assignment (profile, lanes, changed paths, snapshot directory). OMP resolves the agent, its `task` model role, the owner's overrides, credentials, effort, eligibility and fallback.
-3. Accepts the review only when the reviewer task completed successfully, yielded one Markdown report, and every mandatory stage completed. The mandatory stages are the scout, a hunter per lane, and the verifier for the `full` profile.
+2. Calls OMP’s native `TaskTool` once per required uncached stage and once for synthesis (`agent: reviewer-kit`). OMP resolves the agent, its `task` model role, the owner's overrides, credentials, effort, eligibility and fallback.
+3. Accepts the review only when the reviewer task completed successfully, yielded one Markdown report, and every mandatory stage completed. They include the Scout, a Hunter per lane, the verifier for full reviews and whenever planned for docs, and applicable evidence and maintainability stages.
 4. Writes the report and exits 0 for PASS or 1 for BLOCK. A missing or ambiguous native result is BLOCK.
 
-The kit adds no model call of its own: no preflight, no dispatcher, no re-emit, no whole-review retry. The reviewer's `yield` is the only way the report leaves the agent.
+There is no model-routing preflight, dispatcher, re-emit or whole-review retry. The reviewer's `yield` is the only way the report leaves the agent.
 
 ## Claude Code Plugin and Target Sync
 
@@ -218,7 +259,7 @@ A repository has exactly one git hook and one vendored runner (`.omp/review-kit/
 
 When the staged `.omp/review-kit/run-review.mjs` is byte-identical (line endings aside) to the plugin's `templates/review-kit/run-review.mjs`, or the staged `.githooks/pre-commit` to the plugin's `templates/githooks/pre-commit`, the review leaves that file out of the reviewed diff. A commit whose only staged changes are such files is skipped (`review: SKIPPED (no staged changes)`). A hand-edited copy, a runner that still holds an older algorithm, or any doubt (no installed plugin, unreadable blob) keeps the file in review.
 
-**Hook ownership.** The hook template's second line carries a marker, `# omp-reviewer-kit hook v<version> body-sha256:<digest>`, whose digest covers every other line. A hook whose body still matches its marker is the kit's own, whatever release wrote it, so a plugin update replaces an older kit hook without anyone listing past versions. A hook whose body was edited under an unchanged marker is a conflict and is left alone. A hook from a newer release is never downgraded. Maintainers run `node scripts/stamp-hook.mjs` after every edit of `templates/githooks/pre-commit`; `npm run check` fails until the marker matches the body and the package version. In the kit repository itself the hook runs `scripts/run-review.mjs` directly.
+**Hook ownership.** The hook template's second line carries a marker, `# omp-reviewer-kit hook-format v1 body-sha256:<digest>`, whose digest covers every other line. A hook whose body still matches its marker is the kit's own, whatever release wrote it, so a plugin update replaces an older kit hook without anyone listing past versions. A hook whose body was edited under an unchanged marker is a conflict and is left alone. A hook from a newer release is never downgraded. Maintainers run `node scripts/stamp-hook.mjs` after every edit of `templates/githooks/pre-commit`; `npm run check` fails until the marker matches the body and the hook format. In the kit repository itself the hook runs `scripts/run-review.mjs` directly.
 
 **Automatic propagation.** Setting up the hook remembers the repository as a small file in `~/.omp/review-kit-targets.json.d/`, next to the owner-edited `~/.omp/review-kit-targets.json` (`OMP_REVIEW_KIT_TARGETS` overrides the path; both are read, so a hand-written list of repositories works too). Whenever a session starts, in OMP or in Claude Code, every registered repository whose hook or runner is stale is repaired, so a plugin update reaches all of them. Repositories without the hook, with a foreign hook, or with a newer runner are left alone. `tp-*` and the release checkout are never registered. `OMP_REVIEW_KIT_AUTO_SYNC=0` switches the automatic repair off. Repairing rewrites only the two vendored files; a repository that tracks them commits the change through its own hook.
 
@@ -265,7 +306,7 @@ Node 18 and 20 are no longer in CI, because the suite now loads the Bun library.
 | Variable | Effect |
 |---|---|
 | `OMP_REVIEW_KIT_BUN` | Explicit Bun executable used by the launcher. Otherwise it searches `PATH`, then on Windows tries `%USERPROFILE%\.bun\bin\bun.exe` if Bun is not found. |
-| `OMP_REVIEW_KIT_JOURNAL` | `off` disables verdict reuse and stage resume; any other value keeps the default `read-write`. |
+| `OMP_REVIEW_KIT_JOURNAL` | `off` disables reuse only for unprepared calls. Prepared reviews use `read-write`. |
 | `OMP_REVIEW_KIT_JOURNAL_DIR` | Where journals live (default `<home>/.omp/review-kit-journal`). |
 | `OMP_REVIEW_KIT_OMP` | The OMP executable used by the installer and the Claude shell (default `omp`). |
 | `OMP_REVIEW_KIT_PLUGIN_DIR` | The installed plugin directory the vendored stub runs. |
@@ -312,7 +353,17 @@ Before any model reads the diff, the review settles the producer/consumer pairs 
 
 ### Delivering an update
 
-One command moves every host to the current release: `node scripts/deliver.mjs`. It upgrades the OMP marketplace entry, updates the Claude Code plugin, and reports whether the shipped hook still names only the hook *format*.
+Update the marketplace hosts with `node scripts/deliver.mjs`. It upgrades the OMP marketplace entry, updates the Claude Code plugin, and reports whether the shipped hook still names only the hook *format*.
+
+For DSH Desktop, first verify the GitHub archive checksum, release identity and attestations. Extract the archive and point the command at the directory containing the package manifest. The installer checks the contents, **not** archive provenance. Review the preview before applying.
+
+```sh
+node scripts/deliver.mjs --target dsh --release-root <extracted-root> --preview
+node scripts/deliver.mjs --target dsh --release-root <extracted-root> --apply
+node scripts/deliver.mjs --target dsh --release-root <extracted-root> --verify
+```
+
+This installs five skills in `~/.agents/skills`, not a second review engine. Existing unknown edits, extra files and links stop the update. Backups and ownership receipts live in `~/.agents/omp-reviewer-kit-dsh`. Use `--home <isolated-profile>` for a rehearsal. Load `using-reviewer-kit` in a fresh session to check discovery.
 
 Repositories are not part of it on purpose. Their `.githooks/pre-commit` carries `hook-format v1` and the digest of its own body — never the release version — so a new release leaves the file byte-identical and no repository is rewritten. The review itself always runs from the installed plugin, which is what the release actually replaces. `scripts/sync-targets.mjs` therefore writes a hook once, for a repository that has none or one from before formats existed, and has nothing to do afterwards.
 

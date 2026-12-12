@@ -125,6 +125,7 @@ export const REQUIRED_FILES = [
   'scripts/mutation-selectors.json',
   'scripts/setup-hook.mjs',
   'scripts/deliver.mjs',
+  'scripts/deliver-dsh.mjs',
   'scripts/install-hook.ps1',
   'scripts/install-hook.sh',
   'src/index.mjs',

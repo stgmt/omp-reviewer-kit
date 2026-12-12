@@ -194,7 +194,10 @@ test('Given the delivery CLI runs where the shipped hook names a release, When i
     await copyFile('src/infra/main-module.mjs', path.join(root, 'src', 'infra', 'main-module.mjs'));
     await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'omp-reviewer-kit', version: '0.28.0' }));
     await writeFile(path.join(root, 'templates', 'githooks', 'pre-commit'), LEGACY_TEMPLATE);
-    const run = spawnSync(process.execPath, [path.join(root, 'scripts', 'deliver.mjs')], { encoding: 'utf8' });
+    const run = spawnSync(process.execPath, [path.join(root, 'scripts', 'deliver.mjs')], {
+      cwd: root, encoding: 'utf8',
+      env: { HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, PATH: path.join(root, 'empty-bin') },
+    });
     assert.equal(run.status, 1, 'a release marker in the shipped hook fails delivery');
     assert.match(run.stdout, /FAIL repository hooks/);
   } finally {
@@ -217,8 +220,8 @@ test('Given the delivery CLI runs with the format marker and no hosts installed,
     await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'omp-reviewer-kit', version: '0.28.0' }));
     await writeFile(path.join(root, 'templates', 'githooks', 'pre-commit'), TEMPLATE);
     const run = spawnSync(process.execPath, [path.join(root, 'scripts', 'deliver.mjs')], {
-      encoding: 'utf8',
-      env: { ...process.env, PATH: path.join(root, 'empty-bin') },
+      cwd: root, encoding: 'utf8',
+      env: { HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, PATH: path.join(root, 'empty-bin') },
     });
     assert.equal(run.status, 0, run.stderr || run.stdout);
   } finally {
