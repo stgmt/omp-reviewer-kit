@@ -276,7 +276,13 @@ function evidenceCheckLines(evidence) {
       ? `; test ${oneLine(check.test_path)}${Number.isSafeInteger(check.test_line) ? `:${check.test_line}` : ''}`
       : '';
     const reason = check.reason ? ` - ${oneLine(check.reason)}` : '';
-    lines.push(`review: evidence ${oneLine(check.id ?? 'E?')} ${check.verdict === 'conflict' ? 'contradicted' : 'not proven'}${test}${reason}`);
+    const missing = Array.isArray(check.missing_fields) && check.missing_fields.length > 0
+      ? `; missing: ${check.missing_fields.map(oneLine).join(', ')}`
+      : '';
+    const assertion = typeof check.assertion === 'string' && check.assertion.trim()
+      ? `; assertion: ${oneLine(check.assertion)}`
+      : '';
+    lines.push(`review: evidence ${oneLine(check.id ?? 'E?')} ${check.verdict === 'conflict' ? 'contradicted' : 'not proven'}${test}${reason}${missing}${assertion}`);
   }
   if (alarming.length > 12) lines.push(`review: evidence ... and ${alarming.length - 12} more check(s) in the report`);
   return lines;
@@ -322,6 +328,15 @@ function prepareReport(repo, result, env) {
     `- Reviewer role/model (OMP resolved): ${result.provenance.role ?? 'none'} / ${result.provenance.model ?? 'none'}`,
     ...fallbackLines(result.fallback, { verdictProduced: result.verdict.markerVerdict != null }),
     `- Staged paths: ${result.changedPaths.length}`,
+    ...(Array.isArray(result.pathBytes) && result.pathBytes.length > 0
+      ? [`- Largest staged paths: ${[...result.pathBytes].sort((a, b) => b.bytes - a.bytes).slice(0, 5).map(entry => `${entry.path} (${formatDiffSize(entry.bytes)})`).join(', ')}`]
+      : []),
+    ...(Array.isArray(result.mirrors) && result.mirrors.length > 0
+      ? [`- Synchronized mirrors: ${result.mirrors.length} group(s), ${result.mirrors.reduce((sum, group) => sum + (group.copies?.length ?? 0), 0)} cop(ies) of ${result.mirrors.map(group => group.canonical).join(', ')}`]
+      : []),
+    ...(Array.isArray(result.unreviewedPaths) && result.unreviewedPaths.length > 0
+      ? [`- Paths the scout did not review: ${result.unreviewedPaths.join(', ')}`]
+      : []),
     `- Journal: ${result.journal?.hit ? 'hit' : 'miss'} ${result.journal?.key ?? 'unavailable'}`,
     ...(result.evidenceCache?.key ? [`- Evidence cache: ${result.evidenceCache.hit ? 'hit' : 'miss'} ${String(result.evidenceCache.key).slice(0, 12)}`] : []),
     ...(Array.isArray(result.ignoredStagedPaths) && result.ignoredStagedPaths.length > 0

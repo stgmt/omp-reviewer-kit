@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -59,10 +59,21 @@ const reviewerYield = data => ({
   extractedToolData: { yield: [{ status: 'success', data }] },
 });
 
-test('Given a stored verdict for the same index tree, When the review runs, Then the model is not called', async () => {
+for (const admitted of [true, false]) test(admitted
+  ? 'Given a stored verdict for the same index tree, When the review runs, Then the model is not called'
+  : 'Given a stored PASS without base evidence, When reviewed, Then it cannot bypass admission', async () => {
   const repo = await tempRepo();
   const journalRoot = await mkdtemp(path.join(tmpdir(), 'review-journal-hit-'));
   try {
+    if (admitted) {
+      await mkdir(path.join(repo, 'evidence'));
+      await writeFile(path.join(repo, 'evidence/manifest.json'), JSON.stringify({
+        schema: 'review-evidence@1', scope: ['**'], source: 'owner-waived',
+        waiver: { owner: 'fixture', reason: 'journal replay', scope: ['**'], expiry: '2099-12-31' },
+      }));
+      git(repo, ['add', 'evidence']);
+      git(repo, ['commit', '-qm', 'base approval']);
+    }
     await writeFile(path.join(repo, 'b.txt'), 'two\n', 'utf8');
     git(repo, ['add', 'b.txt']);
 
@@ -97,6 +108,12 @@ test('Given a stored verdict for the same index tree, When the review runs, Then
       runContract: contractStub,
     });
 
+    if (!admitted) {
+      assert.equal(reused.journal.hit, false);
+      assert.equal(reused.verdict.pass, false);
+      assert.match(reused.verdict.reasons.join('; '), /evidence required/);
+      return;
+    }
     assert.equal(task.calls.length, 0, 'a journal hit must not run the model');
     assert.equal(reused.journal.hit, true);
     assert.equal(reused.journal.key, first.journal.key);

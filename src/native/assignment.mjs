@@ -1,6 +1,7 @@
 // The native task assignment for `reviewer-kit`. It carries the staged inputs the orchestrator
 // and its specialists read; it names no model, role, effort, provider or fallback.
 
+import { requirements, POLICY_DIGEST } from '../domain/review-policy.mjs';
 import { sanitizePromptToken } from '../domain/prompt-token.mjs';
 
 /**
@@ -22,7 +23,7 @@ import { sanitizePromptToken } from '../domain/prompt-token.mjs';
  * }} input
  * @returns {string}
  */
-export function buildAssignment({ context, maintainability = null, reuse = null, contract = null, compat = null, evidence = null }) {
+export function buildAssignment({ context, maintainability = null, reuse = null, contract = null, compat = null, evidence = null, mirrors = null }) {
   const { snapshot, repo: repoRoot, profile, lanes } = context;
   const { dir: snapshotDir, diffHash, changedPaths } = snapshot;
   const review = `${snapshotDir}/.review`;
@@ -38,10 +39,14 @@ export function buildAssignment({ context, maintainability = null, reuse = null,
     `Diff hash (SHA-256 of the binary staged diff): ${diffHash}`,
     `Review profile for this diff: ${profile}`,
     `Risk lanes for this diff: ${JSON.stringify(lanes)}`,
+    `Review policy: ${POLICY_DIGEST}`,
+    ...requirements({ profile, evidenceOnly: changedPaths.every(file => file.startsWith('evidence/')) })
+      .map(rule => `- ${rule.id} (${rule.stage}): ${rule.requires}${rule.exception ? ` Exception: ${rule.exception}` : ''}`),
     maintainabilityLine(maintainability),
     reuseLine(reuse),
     contractLine(contract),
     compatLine(compat),
+    mirrorsLine(mirrors),
     evidenceLine(evidence),
     'No suspicion map, previous-round block, execution evidence block or hunter shards are supplied for this assignment.',
     '',
@@ -66,11 +71,30 @@ function evidenceLine(evidence) {
   for (const check of checks) {
     const behavior = check.behavior_kind ? `; behavior ${sanitizePromptToken(check.behavior_kind)}` : '';
     const recordId = check.record_id ? `; record_id ${sanitizePromptToken(check.record_id)}` : '';
-    lines.push(`- ${sanitizePromptToken(check.id ?? 'E?')} [${sanitizePromptToken(check.verdict ?? 'unknown')}]: record ${sanitizePromptToken(check.record ?? '')}; test ${sanitizePromptToken(check.test_path ?? '')}:${Number.isSafeInteger(check.test_line) ? check.test_line : '?'}; expected ${sanitizePromptToken(check.expected ?? '')}; observed ${sanitizePromptToken(check.observed ?? '')}${behavior}${recordId}.`);
+    const missing = Array.isArray(check.missing_fields) && check.missing_fields.length > 0
+      ? `; missing ${check.missing_fields.map(field => sanitizePromptToken(field)).join(', ')}`
+      : '';
+    lines.push(`- ${sanitizePromptToken(check.id ?? 'E?')} [${sanitizePromptToken(check.verdict ?? 'unknown')}]: record ${sanitizePromptToken(check.record ?? '')}; test ${sanitizePromptToken(check.test_path ?? '')}:${Number.isSafeInteger(check.test_line) ? check.test_line : '?'}; expected ${sanitizePromptToken(check.expected ?? '')}; observed ${sanitizePromptToken(check.observed ?? '')}${behavior}${recordId}${missing}.`);
   }
   for (const check of Array.isArray(evidence.suppressed) ? evidence.suppressed : []) {
     lines.push(`- ${sanitizePromptToken(check.id ?? 'E?')} [suppressed]: ${sanitizePromptToken(check.suppression ?? 'not blocking')}`);
   }
+  return lines.join('\n');
+}
+
+/**
+ * Synchronized copies: changed files whose staged bytes are identical, counted once under their
+ * canonical path so no stage spends its budget re-reading the same bytes. The copies stay in the
+ * diff and in the budget — this line only names the sharing.
+ */
+function mirrorsLine(mirrors) {
+  const groups = Array.isArray(mirrors) ? mirrors : [];
+  if (groups.length === 0) return '';
+  const lines = [`Synchronized mirrors (${groups.length} group(s), byte-identical staged copies — read the canonical copy once):`];
+  for (const group of groups.slice(0, 12)) {
+    lines.push(`- ${sanitizePromptToken(group.canonical)} = ${sanitizePromptToken((group.copies ?? []).join(', '))}`);
+  }
+  if (groups.length > 12) lines.push(`- ... and ${groups.length - 12} more mirror group(s) in .review/mirrors.json`);
   return lines.join('\n');
 }
 

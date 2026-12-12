@@ -51,8 +51,7 @@ export function parsePreviewArgs(argv) {
  * @param {{ repo: string, changedPaths: string[], env?: NodeJS.ProcessEnv }} input
  * @returns {{ lines: string[], ok: boolean }}
  */
-export function formatEvidencePreview({ repo, changedPaths, env = process.env }) {
-  const preview = previewBaseEvidence({ repo, changedPaths, env });
+export function formatEvidencePreview({ repo, changedPaths, env = process.env, preview = previewBaseEvidence({ repo, changedPaths, env }) }) {
   const lines = [];
   lines.push(`evidence preview: ${preview.status}${preview.baseSha ? ` at ${preview.baseSha.slice(0, 12)}` : ''}`);
   if (preview.reason && preview.status !== 'valid') lines.push(`reason: ${preview.reason.replace(/\s+/g, ' ').trim()}`);

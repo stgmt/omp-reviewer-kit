@@ -9,14 +9,14 @@ description: How the omp-reviewer-kit commit review runs and how to read it. Use
 
 `git commit` runs the review inside the pre-commit hook, on the staged diff. There is no separate
 review step in the normal flow: the hook either lets the commit through (`review: PASS`) or refuses
-it (`review: BLOCK (<reasons>)`). Do not pre-run a review as a substitute for the commit — the commit
+it (`review: BLOCK [<class>] (<reasons>)`). Do not pre-run a review as a substitute for the commit — the commit
 is the trigger, and its output is the verdict.
 
-After staging, optionally prepare the task context with `node .omp/review-kit/run-review.mjs --context request`.
+After staging, run `node .omp/review-kit/run-review.mjs --prepare --json` (or `--context request` for the request alone).
 In the reviewer-kit source repository, use `node scripts/run-review.mjs` instead of the vendored runner.
 Attach concise JSON using `--context submit <id> <file-or->`. Name the source of each known requirement
 or prohibition; when no agreement is accessible, set `intent.status` to `unknown` and explain why.
-Context is not approval. The hook still runs normal review.
+Use `--requirements --json` for applicable rules. Optional `evidence_ids` are distinct IDs from the base index, not claims of proof. Recheck any ancestor suggestion against the changed paths and submit explicitly. Context is not approval. The hook still runs normal review.
 
 `review: CONTEXT_REQUIRED` means the review did not start. Run the printed `--context show <id>`
 command to recover the request; add `--diff` for the frozen diff (important for partial commits).
@@ -53,6 +53,37 @@ If an unanswered context request is possible, run `--context show` first; this s
 4. Quote what the record and the report say. If there is no verdict, say so and show the state
    instead of inventing an outcome.
 
+## What blocks a commit: defects and test coverage
+
+The review's criteria are fixed; check your change against them before the first commit attempt
+instead of discovering them from a BLOCK report:
+
+- **Defect findings (P1/P2)** need a concrete trigger scenario, a reachable callsite, and a stated
+  impact, proven against the staged snapshot. Pre-existing defects on untouched lines never block.
+- **Test coverage** is judged per changed behavior, not per file: the scout enumerates every new
+  or altered branch, boundary, default, side effect, and error path reachable from a caller, and
+  names the focused test that would fail if that behavior were reverted. A behavior with no such
+  test is a coverage gap.
+- A gap **blocks** only when it states a concrete, reachable failure the missing test leaves
+  unprotected. Advisory gaps never block (they land in `### Notes`). Automatic exemptions: files
+  the manifest classes `test` (test code is the harness), code no runnable harness in this
+  repository can execute for its file class/runtime, unreachable code, pure renames/comments/docs.
+- When a gap blocks, the report's `### Required test coverage` names exactly what to add: at least
+  one **edge** test per new boundary/default/error path, and at least one **mutation** test naming
+  the concrete mutation of the staged lines it kills. A test that cannot name the mutant it kills
+  does not close the gap.
+
+Self-check before committing (this is where review rounds are lost):
+
+1. Enumerate the branches of your changed behavior yourself, including the awkward inputs:
+   deleted/absent path, empty file, unreadable file, binary bytes, second run on identical bytes.
+2. Each branch needs a test through the public wiring (the entry point the change actually
+   affects), not only a unit test of a helper the wiring calls.
+3. For each new line, name the mutant that would break it and confirm a test fails on that mutant.
+4. Grep comments, prompts, and docs that repeat the old behavior; update every repetition.
+5. Tests that simulate different model answers must not share machine state (cache/journal dirs):
+   give each test its own temp directory.
+
 ## Reading a BLOCK
 
 The BLOCK line carries a verdict class between `BLOCK` and the reasons — read it before the report:
@@ -61,9 +92,9 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
 - `review: BLOCK [EVIDENCE_GAP] (...)` — the measured base evidence does not settle a staged
   test's behaviour (see the evidence bullets below). There may be zero code findings.
 - `review: BLOCK [PROCEDURAL] (...)` — the host itself failed (a stage died on its provider, e.g.
-  a 429, or no verdict marker was produced, or a stage stalled). The change was not judged:
-  commit the same staged bytes again — completed stages are reused, so the retry resumes instead
-  of starting over, and no `--no-verify` bypass is needed to retry.
+  a 429, no verdict marker or a stalled stage). Read all blockers: a procedural failure may coexist
+  with findings or measurement gaps. Check that the run ended before resuming; completed valid
+  stages are reused. Do not start a parallel review or retry a confirmed BLOCK on unchanged inputs.
 
 - `reviewer verdict BLOCK` — a stage confirmed a finding. Fix it.
 - `reviewer verdict BLOCK without stage confirmation` — the report named findings no stage
@@ -82,12 +113,16 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
   commit on the current branch BEFORE the merge commit, then redo the merge/commit. An
   owner-approved waiver inside a base manifest (`source: "owner-waived"` with owner, reason,
   scope and expiry) is the alternative to measured records.
+  This sequence also applies to local tests and deployment scripts.
   Before committing, preview the gate without running a review:
   `node .omp/review-kit/run-review.mjs --evidence preview [--paths a.mjs,b.mjs]` — it prints, per
   path, whether the base scope covers it and by which pattern (`*` inside one path segment such
   as `dir/billing_*.go` is supported; unsupported patterns are named, never silently ignored),
   whether the records `sha256` matches the manifest, and the record sections with their stable
-  ids (`E-<slug>-<n>`) the verifier will see.
+  ids (`E-<slug>-<n>`) the verifier will see. `--preflight [--json] [--context <file>]` runs the
+  same evidence preview plus the diff budget (with the suggested split) and optional author-context
+  validation (`--context validate <file-or->`, `--context init` prints a valid template) in one
+  machine-readable pass, exit ≠ 0 when anything would block the commit.
 - `evidence not proven: <ids>`, `evidence contradicted: <ids>` or `evidence reconciliation
   not proven: <reason>` — a full review ran and the base records do not prove (or contradict) a
   staged test's expected behaviour; there may be zero code findings. The host prints up to
@@ -111,14 +146,12 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
   `applied=false` with `attempted 1 model(s)` means no fallback model was tried (candidates may
   be suppressed after earlier failures in the same run; a new commit starts a new host process).
   A `review: journal replay ...` line means the verdict came from the journal without running
-  models; `OMP_REVIEW_KIT_JOURNAL=off` forces fresh stages. Infrastructure verdicts are not
+  models. Do not use `OMP_REVIEW_KIT_JOURNAL=off` to fish for a different verdict. Infrastructure verdicts are not
   journaled, so a plain recommit resumes from the first failed stage. Never kill host processes
   to unstick a commit: if the verdict is already printed, read the newest run record in
   `~/.omp/review-kit-runs/` and report its exact diagnostic.
 
-Never pass `--no-verify` to get past a finding. The single exception is a procedural BLOCK with zero
-findings (for example, the review host itself failed): the bypass covers that one commit and the
-reason is recorded in the commit message.
+Never pass `--no-verify`, including for a procedural BLOCK with zero findings. Resolve the cause or escalate.
 
 Run records are pruned automatically (newest 200, 30 days) and never contain the report text, a
 prompt, a file body or a finding's text — only the verdict, its reasons and the counts.

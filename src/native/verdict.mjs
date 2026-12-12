@@ -4,7 +4,7 @@
 
 import { formatDuration } from '../domain/review-run-summary.mjs';
 import { readEnvironmentClaims } from '../domain/claim-ledger.mjs';
-import { evidenceBehaviorOf, missingExternalObservationMentioned } from './evidence/manifest.mjs';
+import { reconcileEvidenceCheck } from './evidence/manifest.mjs';
 
 export const PASS_MARKER = 'REVIEW_RESULT=PASS';
 export const BLOCK_MARKER = 'REVIEW_RESULT=BLOCK';
@@ -290,58 +290,29 @@ export function evidenceReasons(evidence, required = false) {
     return [`evidence reconciliation not proven: ${String(evidence.reason ?? 'no reason recorded')}`];
   }
   const checks = Array.isArray(evidence.checks) ? evidence.checks : [];
-  // A top-level `not_proven` with no checks is the stage-level failure above; with checks, the
-  // per-check behavior rules below decide — an internal check's missing third provider response
-  // must not inherit the generic reason.
-  if (status === 'not_proven' && checks.length === 0) {
-    return [`evidence reconciliation not proven: ${String(evidence.reason ?? 'no reason recorded')}`];
-  }
-  // Behavior decides what counts as proof: an internal-test or deployment-execution check is
-  // measured by the test run (or the fake execution) itself, so being `not_proven` for want of an
-  // external provider observation — and a `conflict` that only names that missing observation —
-  // cannot block. Only an external-provider check still demands the measured record. This is the
-  // verdict-level twin of the host's relevance filter; either layer alone keeps a synthetic test
-  // from demanding an external observation that does not exist by construction.
+  if (!['ok', 'conflict', 'not_proven'].includes(status)) return [`evidence status ${String(status ?? 'missing')}`];
+  if (checks.some(check => !hasText(check?.id))) return ['evidence check without a stable evidence id'];
+  // Recheck claims of agreement and contradiction against the base index. Only the host filter
+  // may promote a gap before synthesis; a gap still present at the gate is always blocking.
   const sections = Array.isArray(evidence.sections) ? evidence.sections : [];
-  const counted = checks.filter(check => {
-    const behavior = evidenceBehaviorOf(check, sections);
-    if (check?.verdict === 'conflict') {
-      return !(behavior !== 'external-provider' && missingExternalObservationMentioned(check) && !String(check?.observed ?? '').trim());
-    }
-    if (check?.verdict === 'not_proven') return behavior === 'external-provider' || !missingExternalObservationMentioned(check);
-    return false;
-  });
+  const counted = checks.map(check => check.verdict === 'not_proven' ? check : reconcileEvidenceCheck(check, sections))
+    .filter(check => check.verdict !== 'ok');
   const idsFor = verdict => [...new Set(counted
     .filter(check => check?.verdict === verdict)
     .map(check => String(check?.id ?? '').trim())
     .filter(Boolean))];
   const conflicts = idsFor('conflict');
   const notProven = idsFor('not_proven');
-  const unstable = counted.some(check => String(check?.id ?? '').trim() === '');
-  if (unstable) return ['evidence check without a stable evidence id'];
-  if (status === 'ok' && checks.length === 0 && !(Array.isArray(evidence.suppressed) && evidence.suppressed.length > 0)) {
-    return ['evidence reconciliation returned no checks'];
-  }
-  // Every check was downgraded or suppressed by behavior/relevance: the evidence gate is settled.
-  if (checks.length > 0 && counted.length === 0) return [];
   if (conflicts.length > 0) {
     const reason = `evidence contradicted: ${conflicts.join(', ')}`;
     return [notProven.length > 0 ? `${reason}; not proven: ${notProven.join(', ')}` : reason];
   }
-  if (status === 'conflict') {
-    const reason = 'evidence conflict without a stable evidence id';
-    return [notProven.length > 0 ? `${reason}; not proven: ${notProven.join(', ')}` : reason];
-  }
   if (notProven.length > 0) return [`evidence not proven: ${notProven.join(', ')}`];
-  if (required && status !== 'ok') {
-    if (checks.length > 0 || (Array.isArray(evidence.suppressed) && evidence.suppressed.length > 0)) return [];
-    return [`evidence reconciliation not proven: ${String(evidence.reason ?? 'no reason recorded')}`];
-  }
-  if (status !== 'ok') {
-    if (checks.length > 0 || (Array.isArray(evidence.suppressed) && evidence.suppressed.length > 0)) return [];
-    return [`evidence status ${String(status ?? 'missing')}`];
-  }
-  return [];
+  if (status === 'conflict') return ['evidence conflict without a stable evidence id'];
+  if (status === 'not_proven') return [`evidence reconciliation not proven: ${String(evidence.reason ?? 'no reason recorded')}`];
+  if (checks.length > 0 && counted.length === 0) return [];
+  if (Array.isArray(evidence.suppressed) && evidence.suppressed.length > 0) return [];
+  return ['evidence reconciliation returned no checks'];
 }
 
 export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses = [], planned = [], maintainability = null, contract = null, evidenceReconciliation = null, evidenceRequired = false, stagedEvidencePaths = [], evidenceCitationReasons = [], maintainabilityCentralization = new Set(), reuseCandidateIds = [], recheck = null }) {
@@ -484,10 +455,7 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
     }
   }
   for (const reason of evidenceReasons(evidenceReconciliation, evidenceRequired)) add('evidence', reason);
-  // Suppressed evidence checks are recorded as notes, never silently dropped and never repeated
-  // as blockers: one line per check id, with the one sentence that settles it. A blocking
-  // external `not_proven` likewise carries exactly one sentence naming the missing external
-  // behavior, deduped by id across the checks of this review.
+  // Only an unrelated check is suppressed. A relevant gap names the missing measurement.
   {
     const noted = new Set();
     const noteOnce = text => { if (!noted.has(text)) { noted.add(text); notes.push(text); } };
@@ -495,16 +463,13 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
       const id = String(check?.id ?? '').trim() || '?';
       noteOnce(`evidence ${id} suppressed: ${String(check?.suppression ?? 'not blocking').replace(/\s+/g, ' ').trim()}`);
     }
-    for (const check of Array.isArray(evidenceReconciliation?.checks) ? evidenceReconciliation.checks : []) {
-      if (check?.verdict !== 'not_proven') continue;
-      const behavior = evidenceBehaviorOf(check, Array.isArray(evidenceReconciliation?.sections) ? evidenceReconciliation.sections : []);
-      const id = String(check?.id ?? '').trim() || '?';
-      if (behavior !== 'external-provider' && missingExternalObservationMentioned(check)) {
-        noteOnce(`evidence ${id} suppressed: ${behavior} measurement does not require an external observation`);
-      } else {
-        const sentence = String(check?.reason ?? '').split(/(?<=[.!?])\s+/)[0].replace(/\s+/g, ' ').trim().slice(0, 200);
-        noteOnce(`evidence ${id} not proven: ${sentence || 'no external observation covers this check'}`);
-      }
+    const sections = Array.isArray(evidenceReconciliation?.sections) ? evidenceReconciliation.sections : [];
+    for (const raw of Array.isArray(evidenceReconciliation?.checks) ? evidenceReconciliation.checks : []) {
+      const check = raw?.verdict === 'not_proven' ? raw : reconcileEvidenceCheck(raw, sections);
+      if (check.verdict !== 'not_proven') continue;
+      const id = String(check.id ?? '').trim() || '?';
+      const sentence = String(check.reason ?? '').split(/(?<=[.!?])\s+/)[0].replace(/\s+/g, ' ').trim().slice(0, 200);
+      noteOnce(`evidence ${id} not proven: ${sentence || 'no base measurement covers this check'}`);
     }
   }
   const recheckNeeded = recheckState === null

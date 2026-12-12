@@ -246,11 +246,12 @@ export async function createStageRunner({ cwd, kitRoot, onProgress = () => {}, o
  *   onProgress?: (line: string) => void,
  *   onEvent?: (event: object) => void,
  *   loadEngine?: typeof loadOmpEngine,
+ *   stageTimeoutMs?: number,
  * }} input
  * @returns {Promise<{ reviewer: object|undefined, stages: object[], sessionFile: string }>}
  */
-export async function runReviewerTask({ cwd, kitRoot, assignment, onProgress = () => {}, onEvent = () => {}, loadEngine = loadOmpEngine }) {
-  const runner = await createStageRunner({ cwd, kitRoot, onProgress, onEvent, loadEngine });
+export async function runReviewerTask({ assignment, ...options }) {
+  const runner = await createStageRunner(options);
   const { result } = await runner.run('reviewer-kit', 'Review', assignment);
   return { reviewer: result, stages: stageEvidence(result), sessionFile: runner.sessionFile };
 }

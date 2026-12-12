@@ -11,7 +11,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { runNativeReview } from '../src/native/native-review.mjs';
+import { changedFiles, runNativeReview } from '../src/native/native-review.mjs';
 import { sha256 } from '../src/native/evidence/manifest.mjs';
 import { completed } from './support/stage-fixtures.mjs';
 
@@ -160,18 +160,43 @@ test('Given valid base evidence, When the evidence commit changes, Then the jour
   }
 });
 
+test('Given identical Git objects but distinct checkout bytes, When preparing the cache inputs, Then absence, empty and lossy UTF-8 cannot collide', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'evidence-checkout-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const capture = () => changedFiles(dir, ['file']);
+  const absent = await capture();
+  const write = async bytes => { await writeFile(path.join(dir, 'file'), Buffer.from(bytes)); return capture(); };
+  assert.notDeepEqual(await write([]), absent);
+  assert.notDeepEqual(await write([255]), await write([254]));
+});
+
+test('Given measured base records, When a reconciler impersonates a waiver, Then the answer cannot pass or poison a retry', async t => {
+  const repo = await stagedRepoWithEvidence('Measured feature value=2\n');
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  for (const dir of [repo, parent]) t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const env = { OMP_REVIEW_KIT_JOURNAL_DIR: path.join(parent, 'journal'), OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'cache') };
+  const run = data => runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(data, []) });
+  const first = await run({ status: 'waived', checks: [] });
+  assert.equal(first.verdict.pass, false);
+  assert.match(first.verdict.reasons.join('; '), /no structured evidence result/);
+  const second = await run({ status: 'ok', checks: [{ id: 'E1', record: 'Measured feature value=2', test_path: 'feature.mjs', test_line: 1, expected: '2', observed: '2', verdict: 'ok' }] });
+  assert.equal(second.evidenceCache.hit, false);
+  assert.equal(second.verdict.pass, true, second.verdict.reasons.join('; '));
+});
+
 test('Given a conflict evidence result, When the review runs, Then the evidence stage precedes the scout and blocks with its id', async () => {
-  const repo = await stagedRepoWithEvidence('records\n');
+  const repo = await stagedRepoWithEvidence('Measured feature value=3\n');
   const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
   const calls = [];
   const evidence = {
     status: 'conflict',
-    checks: [{ id: 'E1', record: 'records.json: forecast_before=800', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'y', verdict: 'conflict', reason: 'z' }],
+    checks: [{ id: 'E1', record: 'Measured feature value=3', test_path: 'feature.mjs', test_line: 1, expected: '2', observed: '3', verdict: 'conflict', reason: 'value differs' }],
   };
   try {
     const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, calls) });
     assert.equal(first.verdict.pass, false);
     assert.match(first.verdict.reasons.join(' '), /evidence contradicted: E1/);
+    assert.equal(first.evidenceReconciliation?.checks?.[0]?.assertion, 'export const feature = 2;', 'the cited assertion line travels with the check');
     assert.ok(calls.indexOf('Evidence') >= 0 && calls.indexOf('Evidence') < calls.indexOf('ContextScout'), 'the evidence stage runs before the scout');
     const firstEvidenceCalls = calls.filter(name => name === 'Evidence').length;
 
@@ -204,6 +229,28 @@ test('Given evidence cites an unchanged base test, When the review runs, Then th
   } finally {
     await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given a Scout with empty, missing or partial reviewed_paths, When auditing coverage, Then all paths not named stay visible, also on replay', async t => {
+  const repo = await stagedRepo();
+  const parentDir = await mkdtemp(path.join(tmpdir(), 'scout-audit-'));
+  for (const dir of [repo, parentDir]) t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  await writeFile(path.join(repo, 'other.mjs'), 'export const added = 3;\n');
+  git(repo, ['add', 'other.mjs']);
+  for (const reviewed of [[], undefined, ['feature.mjs'], ['feature.mjs', 'other.mjs']]) {
+    const env = { OMP_REVIEW_KIT_JOURNAL_DIR: path.join(parentDir, String(reviewed?.length ?? 'missing')) };
+    const fallback = stageRunnerWithEvidence(null, []);
+    const stageRunner = { run: (...args) => args[1] === 'ContextScout'
+      ? { evidence: completed(args[0], { test_harness: 'present', reviewed_paths: reviewed }) } : fallback.run(...args) };
+    const run = () => runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir, env, stageRunner,
+      loadEvidence: async () => ({ status: 'waived', waiver: { owner: 'fixture', scope: ['**'] } }) });
+    const expected = ['feature.mjs', 'other.mjs'].slice(reviewed?.length ?? 0);
+    const result = await run();
+    assert.deepEqual(result.unreviewedPaths, expected);
+    const next = await run();
+    assert.equal(next.journal.hit, true);
+    assert.deepEqual(next.unreviewedPaths, expected);
   }
 });
 
@@ -442,7 +489,7 @@ test('Given the same evidence question twice with the journal off, When the revi
       OMP_REVIEW_KIT_JOURNAL: 'off',
       OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'evidence-cache'),
     };
-    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'x', verdict: 'ok' }] };
     const firstCalls = [];
     const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, firstCalls) });
     assert.equal(first.evidenceCache?.hit, false, 'the first run is a cache miss');
@@ -468,6 +515,73 @@ test('Given the same evidence question twice with the journal off, When the revi
   }
 });
 
+async function stagedRepoWithStagedEvidence(records, manifestExtra = {}) {
+  const repo = await stagedRepo();
+  const manifest = { schema: 'review-evidence@1', scope: ['feature.mjs'], records: 'records.md', sha256: sha256(records), source: 'human', ...manifestExtra };
+  await mkdir(path.join(repo, 'evidence'), { recursive: true });
+  await writeFile(path.join(repo, 'evidence', 'records.md'), records);
+  await writeFile(path.join(repo, 'evidence', 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  git(repo, ['add', 'evidence/manifest.json', 'evidence/records.md']);
+  return repo;
+}
+
+test('Given staged internal-test evidence and no base manifest, When the review runs, Then internal records cannot certify their own commit', async () => {
+  const records = '# Records\n\n## Внутренний замер\n\nBehavior: internal-test\n\n- feature test PASS\n';
+  const repo = await stagedRepoWithStagedEvidence(records);
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'feature test PASS', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, []) });
+    assert.equal(result.verdict.pass, false);
+    assert.match(result.verdict.reasons.join(' '), /evidence files are staged/);
+    assert.doesNotMatch(result.text, /Provenance: staged/);
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given staged external-provider evidence and no base manifest, When the review runs, Then the commit blocks even if the staged records match', async () => {
+  const records = '# Records\n\n## Внешний провайдер\n\nBehavior: external-provider\n\n- row\n';
+  const repo = await stagedRepoWithStagedEvidence(records);
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'row', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, []) });
+    assert.equal(result.verdict.pass, false);
+    assert.match(result.verdict.reasons.join(' '), /evidence files are staged|evidence required/);
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given a value embedded in an untyped observation, When the review runs, Then the unrelated substring cannot settle an external gap', async () => {
+  const records = '# Records\n\n## Preflight\n\nBehavior: external-provider\n\nPREFLIGHT_CONTRACT={"fingerprint":"fnv1a64-9e48"}\n';
+  const repo = await stagedRepoWithEvidence(records);
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const evidence = {
+      status: 'not_proven',
+      checks: [{
+        id: 'E1', record_id: 'E-preflight-1', behavior_kind: 'external-provider',
+        record: 'PREFLIGHT_CONTRACT={"fingerprint":"fnv1a64-9e48"}',
+        test_path: 'feature.mjs', test_line: 1,
+        expected: 'fnv1a64-9e48', observed: '', verdict: 'not_proven',
+        reason: 'no measured record provides the fingerprint',
+        missing_fields: ['contract.fingerprint'],
+      }],
+    };
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, []) });
+    assert.equal(result.verdict.pass, false);
+    assert.equal(result.evidenceReconciliation?.checks?.[0]?.verdict, 'not_proven');
+    assert.match(result.verdict.reasons.join('; '), /evidence not proven: E1/);
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test('Given a staged deletion and then the same path restored empty, When the review runs twice, Then the absent marker keeps the cache keys apart and the evidence stage re-runs', async () => {
   const repo = await stagedRepoWithEvidence('records\n', { scope: ['feature.mjs', 'base.mjs'] });
   const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
@@ -476,7 +590,7 @@ test('Given a staged deletion and then the same path restored empty, When the re
       OMP_REVIEW_KIT_JOURNAL: 'off',
       OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'evidence-cache'),
     };
-    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'x', verdict: 'ok' }] };
 
     git(repo, ['rm', '-q', 'base.mjs']);
     const firstCalls = [];
@@ -506,7 +620,7 @@ test('Given staged binary bytes that differ only in invalid UTF-8 runs, When the
       OMP_REVIEW_KIT_JOURNAL: 'off',
       OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'evidence-cache'),
     };
-    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'x', verdict: 'ok' }] };
 
     await writeFile(path.join(repo, 'data.bin'), Buffer.from([0xff, 0x80]));
     git(repo, ['add', 'data.bin']);
@@ -544,7 +658,7 @@ test('Given two repositories with identical base, records and staged bytes shari
       OMP_REVIEW_KIT_JOURNAL: 'off',
       OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'shared-cache'),
     };
-    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, expected: 'x', observed: 'x', verdict: 'ok' }] };
 
     const aCalls = [];
     const a = await runNativeReview({ repo: repoA, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, aCalls) });

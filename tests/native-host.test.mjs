@@ -18,7 +18,7 @@ function sink() {
   return { write: text => written.push(text), text: () => written.join('') };
 }
 
-function reviewed({ pass, reasons = [], notes = [], text, blockKind, verdictClass, evidenceReconciliation = null, journal = null, stageFailures = null, fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
+function reviewed({ pass, reasons = [], notes = [], text, blockKind, verdictClass, evidenceReconciliation = null, journal = null, stageFailures = null, pathBytes = [], mirrors = [], unreviewedPaths = [], fallback = { applied: true, requested: 'requested-model', chainLength: 5, error: null } }) {
   const marker = typeof text === 'string' && /^REVIEW_RESULT=(?:PASS|BLOCK)$/m.test(text) ? (pass ? 'PASS' : 'BLOCK') : null;
   const kind = pass ? null : (blockKind ?? 'finding');
   const derivedClass = verdictClass ?? (pass ? 'PASS' : kind === 'evidence' ? 'EVIDENCE_GAP' : ['finding', 'coverage', 'maintainability'].includes(kind) ? 'FINDINGS' : 'PROCEDURAL');
@@ -36,6 +36,9 @@ function reviewed({ pass, reasons = [], notes = [], text, blockKind, verdictClas
     evidenceReconciliation,
     journal,
     stageFailures,
+    pathBytes,
+    mirrors,
+    unreviewedPaths,
   };
 }
 
@@ -104,6 +107,35 @@ test('Given the review blocks, When the host runs, Then it exits 1 and names eve
   });
 });
 
+test('Given mirror groups and unreviewed paths, When the host runs, Then the report header names the largest paths, the mirrors and what the scout did not review', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const code = await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({
+        pass: true,
+        text: '## Review\n\nREVIEW_RESULT=PASS',
+        pathBytes: [
+          { path: 'src/a.mjs', bytes: 2048 },
+          { path: 'dist/a.mjs', bytes: 2048 },
+          { path: 'docs/big.html', bytes: 1_800_000 },
+        ],
+        mirrors: [{ sha256: 'x'.repeat(64), canonical: 'src/a.mjs', copies: ['dist/a.mjs'] }],
+        unreviewedPaths: ['docs/big.html'],
+      }),
+    });
+    assert.equal(code, 0, stderr.text());
+    const reportPath = stderr.text().match(/^review: report (.+)$/m)?.[1];
+    assert.ok(reportPath);
+    const body = await readFile(reportPath, 'utf8');
+    assert.match(body, /^- Largest staged paths: docs\/big\.html \(1\.8 MB\), /m);
+    assert.match(body, /^- Synchronized mirrors: 1 group\(s\), 1 cop\(ies\) of src\/a\.mjs$/m);
+    assert.match(body, /^- Paths the scout did not review: docs\/big\.html$/m);
+  });
+});
+
 test('Given an evidence block, When the host runs, Then it names the unproven checks and the evidence-first next step instead of the generic fix line', async () => {
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
@@ -118,13 +150,13 @@ test('Given an evidence block, When the host runs, Then it names the unproven ch
         evidenceReconciliation: {
           status: 'not_proven',
           reason: 'records do not cover the repeated seed',
-          checks: [{ id: 'E3', record: 'records.md: seed row', test_path: 'provision_test.go', test_line: 412, expected: 'second seed keeps the row', observed: 'no row', verdict: 'not_proven', reason: 'no measured row for the repeated seed' }],
+          checks: [{ id: 'E3', record: 'records.md: seed row', test_path: 'provision_test.go', test_line: 412, expected: 'second seed keeps the row', observed: 'no row', verdict: 'not_proven', reason: 'no measured row for the repeated seed', missing_fields: ['seed.secondRow'], assertion: 'assert seed row survives re-seed' }],
         },
         text: '## Review\n\nREVIEW_RESULT=BLOCK',
       }),
     });
     assert.equal(code, 1);
-    assert.match(stderr.text(), /^review: evidence E3 not proven; test provision_test\.go:412 - no measured row for the repeated seed$/m);
+    assert.match(stderr.text(), /^review: evidence E3 not proven; test provision_test\.go:412 - no measured row for the repeated seed; missing: seed\.secondRow; assertion: assert seed row survives re-seed$/m);
     assert.match(stderr.text(), /^review: next - evidence first:.*commit ONLY evidence\/manifest\.json and the records file first/m);
     assert.match(stderr.text(), /BEFORE the merge commit/);
     assert.doesNotMatch(stderr.text(), /^review: next - fix the confirmed findings/m);

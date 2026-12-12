@@ -3,16 +3,19 @@
 // working tree.
 
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { classifyChangedPaths, reviewProfileFor, riskLanesFor } from '../domain/file-class.mjs';
 import { sanitizePromptToken } from '../domain/prompt-token.mjs';
 import { isTestPath } from '../domain/suspicion-map.mjs';
 import { captureStagedIdentity, runStagedGit } from '../infra/git-index-identity.mjs';
 import { loadCanonicalVendoredFiles } from '../infra/vendored-kit-files.mjs';
+import { isGeneratedPath } from './maintainability/group.mjs';
 
 const RESERVED_DIR = '.review/';
 const MAX_EVIDENCE_BLOB_BYTES = 4 * 1024 * 1024;
+const MAX_MIRROR_BYTES = 4 * 1024 * 1024;
+export const MIRRORS_SCHEMA = 'review-mirrors@1';
 
 function isReserved(file) {
   const name = process.platform === 'win32' ? file.toLowerCase() : file;
@@ -161,6 +164,8 @@ export async function readStagedChange(repo, env = process.env) {
  *   changedPaths: string[],
  *   patchBytes: number,
  *   fileClasses: Array<{ path: string, fileClass: string }>,
+ *   pathBytes: Array<{ path: string, bytes: number }>,
+ *   mirrors: Array<{ sha256: string, canonical: string, copies: string[] }>,
  * }>} null when nothing is staged
  */
 export async function materializeStagedSnapshot({ repo, parentDir, env = process.env, checkoutIndex = exportIndex, scope }) {
@@ -170,7 +175,7 @@ export async function materializeStagedSnapshot({ repo, parentDir, env = process
   const reserved = paths.find(isReserved);
   if (reserved) rejectReserved(reserved);
 
-  const modes = await stagedModes(scope, env);
+  const entries = await stagedClasses(scope, env);
   const dir = await mkdtemp(path.resolve(parentDir, 'staged-'));
   try {
     const indexDir = await mkdtemp(path.resolve(parentDir, 'staged-index-'));
@@ -185,7 +190,6 @@ export async function materializeStagedSnapshot({ repo, parentDir, env = process
       await rm(indexDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
     }
 
-    const entries = classifyChangedPaths(paths, file => isTestPath(file), modes);
     const profile = reviewProfileFor(entries);
     const lanes = riskLanesFor(profile, env);
     const diffHash = createHash('sha256').update(diff).digest('hex');
@@ -200,20 +204,64 @@ export async function materializeStagedSnapshot({ repo, parentDir, env = process
       `${JSON.stringify({ profile, files: entries.map(entry => ({ path: entry.path, fileClass: entry.fileClass })) }, null, 2)}\n`,
       'utf8',
     );
+    // Byte sizes and synchronized mirrors: changed files whose staged bytes are identical are
+    // one behavior written several times (src + dist/upstream copies). The canonical copy is
+    // the non-generated path first; copies stay in the diff and the budget — they are only
+    // named once so stages do not spend their budgets re-reading the same bytes.
+    const pathBytes = [];
+    const byHash = new Map();
+    for (const file of paths) {
+      let bytes = 0;
+      try {
+        const info = await stat(path.join(dir, file));
+        bytes = info.size;
+        if (info.size <= MAX_MIRROR_BYTES) {
+          const digest = createHash('sha256').update(await readFile(path.join(dir, file))).digest('hex');
+          if (!byHash.has(digest)) byHash.set(digest, []);
+          byHash.get(digest).push(file);
+        }
+      } catch {
+        bytes = 0;
+      }
+      pathBytes.push({ path: file, bytes });
+    }
+    const mirrors = mirrorGroupsByHash(byHash);
+    if (mirrors.length > 0) {
+      await writeFile(path.join(review, 'mirrors.json'), `${JSON.stringify({ schema: MIRRORS_SCHEMA, groups: mirrors }, null, 2)}\n`, 'utf8');
+    }
     return {
       dir,
       treeOid: scope.treeOid,
+      baseTreeOid: scope.baseTreeOid,
+      headOid: scope.headOid,
       diffHash,
       profile,
       lanes,
       changedPaths: [...paths],
       patchBytes: diff.length,
       fileClasses: entries.map(entry => ({ path: entry.path, fileClass: entry.fileClass })),
+      pathBytes,
+      mirrors,
     };
   } catch (error) {
     await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
     throw error;
   }
+}
+
+export async function stagedClasses(scope, env) {
+  return classifyChangedPaths(scope.paths, isTestPath, await stagedModes(scope, env));
+}
+
+/** Compare mirrors in the base and index with identical canonical ordering. */
+export function mirrorGroupsByHash(byHash) {
+  return [...byHash.entries()]
+    .filter(([, members]) => members.length > 1)
+    .map(([digest, members]) => {
+      const sorted = [...members].sort((a, b) => Number(isGeneratedPath(a)) - Number(isGeneratedPath(b)) || a.localeCompare(b));
+      return { sha256: digest, canonical: sorted[0], copies: sorted.slice(1) };
+    })
+    .sort((a, b) => a.canonical.localeCompare(b.canonical));
 }
 
 /**

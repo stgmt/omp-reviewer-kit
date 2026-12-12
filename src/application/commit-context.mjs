@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { writeJsonAtomic } from '../infra/atomic-json-file.mjs';
@@ -89,8 +90,100 @@ function canonicalIntent(value) {
   return checks?.length ? { status: value.status, checks } : null;
 }
 
+/**
+ * Field-level validation of one author context payload, without touching the store: the same
+ * rules `contextPayload` enforces, reported as problems an author can fix before submitting.
+ *
+ * @param {unknown} value
+ * @returns {{ ok: boolean, problems: Array<{ field: string, reason: string }>, context: object|null, contextDigest: string|null }}
+ */
+export function validateCommitContext(value) {
+  const problems = [];
+  const problem = (field, reason) => problems.push({ field, reason });
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, problems: [{ field: '$', reason: 'context must be a JSON object' }], context: null, contextDigest: null };
+  }
+  for (const key of Object.keys(value)) {
+    if (!['delivery', 'intent', 'focus', 'unknowns', 'evidence_ids', 'task_id', 'previous_run_id'].includes(key)) problem(key, 'unknown field');
+  }
+  if (!Object.hasOwn(value, 'delivery')) problem('delivery', 'is required (complete | partial | unknown)');
+  else if (!['complete', 'partial', 'unknown'].includes(value.delivery)) problem('delivery', 'must be complete, partial, or unknown');
+  if (!Object.hasOwn(value, 'intent')) {
+    problem('intent', 'is required');
+  } else if (!value.intent || typeof value.intent !== 'object' || Array.isArray(value.intent)) {
+    problem('intent', 'must be an object');
+  } else if (value.intent.status === 'unknown') {
+    for (const key of Object.keys(value.intent)) if (!['status', 'reason'].includes(key)) problem(`intent.${key}`, 'unknown field');
+    if (!isText(value.intent.reason)) problem('intent.reason', 'must state why the task agreement is unavailable');
+  } else if (value.intent.status === 'known') {
+    for (const key of Object.keys(value.intent)) if (!['status', 'checks'].includes(key)) problem(`intent.${key}`, 'unknown field');
+    if (!Array.isArray(value.intent.checks) || value.intent.checks.length === 0) {
+      problem('intent.checks', 'must be a non-empty array for sourced intent (or use intent.status "unknown")');
+    } else {
+      value.intent.checks.forEach((row, index) => {
+        const field = `intent.checks[${index}]`;
+        if (!row || typeof row !== 'object' || Array.isArray(row)) { problem(field, 'must be an object'); return; }
+        for (const key of Object.keys(row)) if (!['kind', 'text', 'source'].includes(key)) problem(`${field}.${key}`, 'unknown field');
+        if (!['requirement', 'prohibition'].includes(row.kind)) problem(`${field}.kind`, 'must be requirement or prohibition');
+        if (!isText(row.text)) problem(`${field}.text`, 'must state the requirement or prohibition');
+        if (!isText(row.source)) problem(`${field}.source`, 'must name where the agreement comes from');
+      });
+    }
+  } else {
+    problem('intent.status', 'must be "known" or "unknown"');
+  }
+  if (Object.hasOwn(value, 'focus')) {
+    if (!Array.isArray(value.focus)) problem('focus', 'must be an array');
+    else value.focus.forEach((row, index) => {
+      const field = `focus[${index}]`;
+      if (!row || typeof row !== 'object' || Array.isArray(row)) { problem(field, 'must be an object'); return; }
+      for (const key of Object.keys(row)) if (!['path', 'scenario'].includes(key)) problem(`${field}.${key}`, 'unknown field');
+      if (!isFocusPath(row.path)) problem(`${field}.path`, 'must be a repository-relative path');
+      if (!isText(row.scenario)) problem(`${field}.scenario`, 'must name the riskiest scenario');
+    });
+  }
+  if (Object.hasOwn(value, 'unknowns')) {
+    if (!Array.isArray(value.unknowns)) problem('unknowns', 'must be an array of strings');
+    else value.unknowns.forEach((row, index) => {
+      if (!isText(row)) problem(`unknowns[${index}]`, 'must be a non-empty string');
+    });
+  }
+  for (const { field, reason } of linkageProblems(value)) problem(field, reason);
+  let payload = null;
+  if (problems.length === 0) {
+    payload = contextPayload(value);
+    if (!payload) problem('$', `payload does not fit the context schema within ${MAX_COMMIT_CONTEXT_BYTES} UTF-8 bytes`);
+  }
+  return { ok: problems.length === 0 && payload !== null, problems, context: payload?.context ?? null, contextDigest: payload?.contextDigest ?? null };
+}
+
+/** The JSON template `--context init` writes: valid as-is in its unknown-intent form. */
+export function commitContextTemplate() {
+  return {
+    delivery: 'unknown',
+    intent: { status: 'unknown', reason: 'TODO: explain what source was unavailable' },
+  };
+}
+
+function linkageProblems(value) {
+  const problems = [];
+  if (Object.hasOwn(value, 'evidence_ids')) {
+    const ids = value.evidence_ids;
+    if (!Array.isArray(ids) || new Set(ids).size !== ids.length || !ids.every(id => isText(id) && /^E-[a-zA-Z0-9_-]+-\d+$/u.test(id))) {
+      problems.push({ field: 'evidence_ids', reason: 'expected distinct E-<slug>-<n> identifiers' });
+    }
+  }
+  for (const field of ['task_id', 'previous_run_id']) {
+    if (Object.hasOwn(value, field) && (!isText(value[field]) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(value[field]))) {
+      problems.push({ field, reason: 'expected a short task or run identifier' });
+    }
+  }
+  if (value.previous_run_id && !value.task_id) problems.push({ field: 'task_id', reason: 'required for a linked round' });
+  return problems;
+}
+
 function contextPayload(value) {
-  if (!hasFields(value, ['delivery', 'intent'], ['focus', 'unknowns'])
+  if (!hasFields(value, ['delivery', 'intent'], ['focus', 'unknowns', 'evidence_ids', 'task_id', 'previous_run_id'])
     || !['complete', 'partial', 'unknown'].includes(value.delivery)) return null;
   const intent = canonicalIntent(value.intent);
   if (!intent) return null;
@@ -107,6 +200,10 @@ function contextPayload(value) {
     const unknowns = canonicalList(value.unknowns, text => isText(text) ? text : null);
     if (!unknowns) return null;
     context.unknowns = unknowns;
+  }
+  if (linkageProblems(value).length) return null;
+  for (const key of ['evidence_ids', 'task_id', 'previous_run_id']) {
+    if (Object.hasOwn(value, key)) context[key] = value[key];
   }
   const json = JSON.stringify(context);
   if (Buffer.byteLength(json, 'utf8') > MAX_COMMIT_CONTEXT_BYTES) return null;
@@ -229,6 +326,14 @@ export async function submitCommitContext({ repo, id, context, env = process.env
   if (!payload) throw new Error(`Invalid commit context: expected the author schema within ${MAX_COMMIT_CONTEXT_BYTES} UTF-8 bytes.`);
   const { dir, key } = target(repo, id, env);
   const request = requireStoredRequest(dir, id, key);
+  if (payload.context.evidence_ids?.length) {
+    const { loadBaseEvidence } = await import('../native/evidence/manifest.mjs');
+    const { evidenceAdmission } = await import('../domain/review-policy.mjs');
+    const { headOid, paths } = request.scope;
+    const base = loadBaseEvidence({ repo, headOid, changedPaths: paths, env });
+    const { problems } = evidenceAdmission(paths, base, payload.context.evidence_ids);
+    if (problems.length) throw new Error(problems.map(p => p.reason).join('; '));
+  }
   await writeJsonAtomic(dir, CONTEXT_FILE, { protocol: PROTOCOL, id, requestDigest: request.requestDigest, ...payload });
   return ready(request, payload);
 }
@@ -243,6 +348,49 @@ export function readPreparedCommitContext({ repo, id, requestDigest, contextDige
     if (state.state === 'ready' && state.contextDigest === contextDigest) return state;
   }
   throw new Error('Prepared commit context is missing, invalid, or changed.');
+}
+
+/**
+ * The most recently submitted ready context whose request was made at an ancestor of `headOid`
+ * or that head itself. An unborn branch has no verifiable ancestry in either direction.
+ * A suggestion is never submitted automatically.
+ *
+ * @param {{ repo: string, headOid?: string|null, env?: NodeJS.ProcessEnv, isAncestor?: (ancestor: string, head: string) => boolean }} input
+ * @returns {Promise<{ id: string, headOid: string|null, context: object, contextDigest: string }|null>}
+ */
+export async function findAncestorContext({ repo, headOid = null, env = process.env, isAncestor = null } = {}) {
+  const key = repoIdentity(repo);
+  if (!key) return null;
+  let entries;
+  try {
+    entries = await readdir(storeDir(key, env), { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const ancestorOf = isAncestor ?? ((ancestor, head) => {
+    try {
+      execFileSync('git', ['-C', repo, 'merge-base', '--is-ancestor', ancestor, head], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const candidates = [];
+  for (const entry of entries.filter(item => item.isDirectory() && isDigest(item.name))) {
+    const dir = path.join(storeDir(key, env), entry.name);
+    const request = loadRequest(dir, entry.name, key);
+    if (!request) continue;
+    const state = readState(dir, request);
+    if (state.state !== 'ready') continue;
+    const ancestorHead = request.scope.headOid;
+    if (ancestorHead === null || headOid === null || !ancestorOf(ancestorHead, headOid)) continue;
+    let mtime = 0;
+    try { mtime = (await stat(path.join(dir, CONTEXT_FILE))).mtimeMs; } catch { /* order is best-effort */ }
+    candidates.push({ id: entry.name, headOid: ancestorHead, context: state.context, contextDigest: state.contextDigest, mtime });
+  }
+  candidates.sort((a, b) => b.mtime - a.mtime);
+  const [newest] = candidates;
+  return newest ? { id: newest.id, headOid: newest.headOid, context: newest.context, contextDigest: newest.contextDigest } : null;
 }
 
 export async function showCommitContexts({ repo, id = null, env = process.env }) {

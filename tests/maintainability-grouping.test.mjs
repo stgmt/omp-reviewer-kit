@@ -72,6 +72,32 @@ test('Given the same parameters in a test file, When grouped, Then the test file
   assert.deepEqual(result.excluded, [{ path: 'tests/a.test.mjs', ground: 'test-class' }]);
 });
 
+test('Given an upstream mirror path, When classified, Then it is a generated path', () => {
+  assert.equal(isGeneratedPath('hosts/dsh/upstream/adapters/tool-contracts.js'), true);
+  assert.equal(isGeneratedPath('src/adapters/tool-contracts.js'), false);
+});
+
+test('Given a synchronized mirror copy, When grouped, Then its signatures are excluded as mirror-copy and raise no support', () => {
+  const signatures = [
+    definition('src/a.mjs', ['a', 'b', 'c'], 1),
+    definition('src/b.mjs', ['a', 'b', 'c'], 2),
+    definition('src/c.mjs', ['a', 'b', 'c'], 3),
+    definition('dist/a.mjs', ['a', 'b', 'c'], 1),
+    definition('dist/b.mjs', ['a', 'b', 'c'], 2),
+    definition('dist/c.mjs', ['a', 'b', 'c'], 3),
+  ];
+  const result = groupClumps({
+    signatures,
+    classOf: () => 'executable',
+    changedPaths: ['src/a.mjs', 'dist/a.mjs'],
+    config,
+    supportComplete: true,
+    mirrorPaths: ['dist/a.mjs', 'dist/b.mjs', 'dist/c.mjs'],
+  });
+  assert.deepEqual(result.groups, [], 'three canonical sites stay below the threshold of four');
+  assert.ok(result.excluded.some(entry => entry.path === 'dist/a.mjs' && entry.ground === 'mirror-copy'), JSON.stringify(result.excluded));
+});
+
 test('Given sixteen sites and a change that touches two of them, When grouped, Then support is sixteen and the staged touch count is two', () => {
   const signatures = Array.from({ length: 16 }, (_, index) => definition(`src/f${index}.mjs`, ['sessionId', 'runRoot', 'attemptId'], index + 1));
   const result = group({ signatures, changedPaths: ['src/f0.mjs', 'src/f1.mjs'] });

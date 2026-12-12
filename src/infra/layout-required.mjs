@@ -42,6 +42,8 @@ export const REQUIRED_FILES = [
   'src/domain/file-class.mjs',
   'src/domain/diff-identity.mjs',
   'src/domain/review-instructions.mjs',
+  'src/domain/review-policy.mjs',
+  'src/native/maintainability/baseline.mjs',
   'src/application/commit-context.mjs',
   'src/domain/prompt-token.mjs',
   'src/domain/suspicion-map.mjs',
