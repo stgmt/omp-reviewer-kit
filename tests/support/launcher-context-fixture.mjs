@@ -10,6 +10,7 @@ export const actualLauncher = path.join(kitRoot, 'scripts', 'run-review.mjs');
 export async function copyReviewLauncher(root) {
   await mkdir(path.join(root, 'scripts'), { recursive: true });
   await copyFile(actualLauncher, path.join(root, 'scripts', 'run-review.mjs'));
+  await copyFile(path.join(kitRoot, 'scripts', 'evidence-preview.mjs'), path.join(root, 'scripts', 'evidence-preview.mjs'));
   await copyFile(path.join(kitRoot, 'package.json'), path.join(root, 'package.json'));
   await cp(path.join(kitRoot, 'src'), path.join(root, 'src'), { recursive: true });
 }

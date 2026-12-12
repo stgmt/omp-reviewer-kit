@@ -55,6 +55,16 @@ If an unanswered context request is possible, run `--context show` first; this s
 
 ## Reading a BLOCK
 
+The BLOCK line carries a verdict class between `BLOCK` and the reasons — read it before the report:
+
+- `review: BLOCK [FINDINGS] (...)` — a stage confirmed a defect in the change. Fix it.
+- `review: BLOCK [EVIDENCE_GAP] (...)` — the measured base evidence does not settle a staged
+  test's behaviour (see the evidence bullets below). There may be zero code findings.
+- `review: BLOCK [PROCEDURAL] (...)` — the host itself failed (a stage died on its provider, e.g.
+  a 429, or no verdict marker was produced, or a stage stalled). The change was not judged:
+  commit the same staged bytes again — completed stages are reused, so the retry resumes instead
+  of starting over, and no `--no-verify` bypass is needed to retry.
+
 - `reviewer verdict BLOCK` — a stage confirmed a finding. Fix it.
 - `reviewer verdict BLOCK without stage confirmation` — the report named findings no stage
   confirmed. The host settles that contradiction itself with a second verifier pass; a block that
@@ -72,6 +82,12 @@ If an unanswered context request is possible, run `--context show` first; this s
   commit on the current branch BEFORE the merge commit, then redo the merge/commit. An
   owner-approved waiver inside a base manifest (`source: "owner-waived"` with owner, reason,
   scope and expiry) is the alternative to measured records.
+  Before committing, preview the gate without running a review:
+  `node .omp/review-kit/run-review.mjs --evidence preview [--paths a.mjs,b.mjs]` — it prints, per
+  path, whether the base scope covers it and by which pattern (`*` inside one path segment such
+  as `dir/billing_*.go` is supported; unsupported patterns are named, never silently ignored),
+  whether the records `sha256` matches the manifest, and the record sections with their stable
+  ids (`E-<slug>-<n>`) the verifier will see.
 - `evidence not proven: <ids>`, `evidence contradicted: <ids>` or `evidence reconciliation
   not proven: <reason>` — a full review ran and the base records do not prove (or contradict) a
   staged test's expected behaviour; there may be zero code findings. The host prints up to
@@ -81,6 +97,12 @@ If an unanswered context request is possible, run `--context show` first; this s
   evidence-first sequence as above: measure, update the records and the manifest `sha256`,
   commit only the evidence files first (before a merge commit), then repeat the original commit.
   Staging the updated records together with the change cannot work — the review reads HEAD.
+  Records sections are matched by stable id, and a section may declare its behaviour kind with a
+  `Behavior: internal-test|external-provider|deployment-execution` line. An `internal-test`
+  section is measured by the test run itself: it never needs an external provider observation,
+  and an honest "no external observation exists" admission inside such a section is not a
+  conflict. Checks about tests that are not in this diff are suppressed by the host and recorded
+  as notes (`evidence <id> suppressed: ...`), never as blockers on neighbour commits.
 
 - An infrastructure BLOCK (`reviewer task exit 1`, `review: stage ... failed: ...` lines,
   `fallback chain ...`) is a provider/model failure, not a finding about your change. The host

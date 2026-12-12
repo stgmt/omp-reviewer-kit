@@ -83,6 +83,8 @@ export const REQUIRED_FILES = [
   'src/native/compat/report.mjs',
   // Evidence reconciliation: base-revision measured records and one independent stage.
   'src/native/evidence/manifest.mjs',
+  'src/native/evidence/cache.mjs',
+  'scripts/evidence-preview.mjs',
   'agents/review-evidence-reconciler.md',
   // Analyzer stages: one shared artifact contract for maintainability, reuse and version census.
   'src/native/analysis/artifact.mjs',

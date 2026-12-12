@@ -69,6 +69,33 @@ test('Given a BLOCK that a verifier confirmed, When evaluated, Then the block ki
   assert.equal(result.blockKind, 'finding');
 });
 
+test('Given no verdict marker at all (host failure), When evaluated, Then the class is PROCEDURAL, not a finding', () => {
+  const result = evaluate({
+    reviewer: { exitCode: 1, aborted: false, yieldStatus: 'error', text: 'provider 429, no report produced' },
+  });
+  assert.equal(result.pass, false);
+  assert.equal(result.markerVerdict, null);
+  assert.match(result.reasons.join('\n'), /reviewer verdict markers: 0/);
+  assert.equal(result.verdictClass, 'PROCEDURAL');
+});
+
+test('Given two verdict markers, When evaluated, Then the class is PROCEDURAL', () => {
+  const result = evaluate({
+    reviewer: reviewerPass('Report.\n\nREVIEW_RESULT=PASS\nREVIEW_RESULT=BLOCK'),
+  });
+  assert.equal(result.pass, false);
+  assert.equal(result.verdictClass, 'PROCEDURAL');
+});
+
+test('Given a confirmed finding, When evaluated, Then the class is FINDINGS', () => {
+  const verifier = completed('review-finding-verifier', { confirmed_findings: [{ candidate_id: 'c1', priority: 'P1' }], confirmed_coverage_gaps: [] });
+  const result = evaluate({
+    reviewer: reviewerPass('### Confirmed findings\n\n- P1 a real defect\n\nREVIEW_RESULT=BLOCK'),
+    stages: [scout, hunter, verifier],
+  });
+  assert.equal(result.verdictClass, 'FINDINGS');
+});
+
 test('Given a PASS, When evaluated, Then no block kind is claimed', () => {
   const result = evaluate();
   assert.equal(result.pass, true);

@@ -82,7 +82,7 @@ test('Given the directory is not a Git repository, When the native host runs, Th
       stdout: { write: () => {} },
     });
     assert.equal(code, 1, stderr.join(''));
-    assert.match(stderr.join(''), /^review: BLOCK \(host error: /m);
+    assert.match(stderr.join(''), /^review: BLOCK \[PROCEDURAL\] \(host error: /m);
   } finally {
     await rm(base, { recursive: true, force: true });
   }

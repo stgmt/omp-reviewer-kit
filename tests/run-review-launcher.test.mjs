@@ -65,5 +65,5 @@ test('Given the host cannot start, When the launcher reports it, Then it blocks 
   runHost({ bun: 'bun', host: 'host', repo: 'repo', env: {}, spawnImpl: () => child, proc, stderr });
   child.emit('error', new Error('no bun'));
   assert.equal(proc.exitCode, 1);
-  assert.match(stderr.text(), /^review: BLOCK \(cannot start the native review host: no bun\)$/m);
+  assert.match(stderr.text(), /^review: BLOCK \[PROCEDURAL\] \(cannot start the native review host: no bun\)$/m);
 });
