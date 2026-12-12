@@ -158,7 +158,7 @@ export function maintainabilityBlocks(candidate, { centralization = new Set() } 
  * and a maintainability item the policy lets block, count. Nothing here decides the verdict; it
  * decides which reason a BLOCK carries, so a block no stage supported cannot read as a finding.
  */
-function confirmedFindingCount(stage, candidateIds) {
+function confirmedFindingCount(stage, candidateIds, details) {
   // One claim has one record: a confirmed claim may arrive as a confirmed finding or as a confirmed
   // disposition, so the larger count is the answer and the two never add up.
   const findings = listLength(stage.data?.confirmed_findings);
@@ -171,9 +171,17 @@ function confirmedFindingCount(stage, candidateIds) {
   // and a confirmed gap is not a finding that a PASS contradicts.
   const confirmedDecisions = Array.isArray(stage.data?.decisions)
     ? stage.data.decisions.filter(decision => (stage.recheck === true || candidateIds.has(String(decision?.candidate_id ?? '')))
-      && ['confirmed', 'still_present'].includes(String(decision?.disposition ?? ''))).length
-    : 0;
-  return Math.max(findings, confirmedDecisions);
+      && ['confirmed', 'still_present'].includes(String(decision?.disposition ?? '')))
+    : [];
+  const ids = new Set();
+  for (const item of Array.isArray(stage.data?.confirmed_findings) ? stage.data.confirmed_findings : []) {
+    details.push({ rule: 'finding', item: item ?? {}, source: stage.agent });
+    ids.add(item?.candidate_id);
+  }
+  for (const item of confirmedDecisions) {
+    if (!ids.has(item.candidate_id)) details.push({ rule: 'finding', item, source: stage.agent });
+  }
+  return Math.max(findings, confirmedDecisions.length);
 }
 
 /**
@@ -201,19 +209,27 @@ function hunterCandidateIds(stages, reuseCandidateIds) {
 }
 
 function confirmedStageEvidence({ verifiers, scouts, fileClasses, maintainabilitySummary, maintainabilityStages, maintainabilityCentralization, candidateIds }) {
-  const confirmedFindings = verifiers.reduce((count, stage) => count + confirmedFindingCount(stage, candidateIds), 0);
+  const details = [];
+  const confirmedFindings = verifiers.reduce((count, stage) => count + confirmedFindingCount(stage, candidateIds, details), 0);
   const harnessAbsent = !scouts.map(stage => stage.data?.test_harness).includes('present');
   const classes = classIndex(fileClasses);
   const confirmedGaps = verifiers.flatMap(stage => (Array.isArray(stage.data?.confirmed_coverage_gaps)
     ? stage.data.confirmed_coverage_gaps
     : []));
-  const blockingGaps = confirmedGaps.filter(gap => coverageGapBlocks(gap, { harnessAbsent, fileClasses: classes })).length;
-  const blockingMaintainability = maintainabilitySummary && maintainabilitySummary.policy === 'block'
+  const gaps = confirmedGaps.filter(gap => coverageGapBlocks(gap, { harnessAbsent, fileClasses: classes }));
+  const blockingGaps = gaps.length;
+  for (const item of gaps) details.push({ rule: 'coverage', item, source: VERIFIER_AGENT });
+  const maintenance = maintainabilitySummary && maintainabilitySummary.policy === 'block'
     ? maintainabilityStages
       .flatMap(stage => (Array.isArray(stage.data?.candidates) ? stage.data.candidates : []))
-      .filter(candidate => maintainabilityBlocks(candidate, { centralization: maintainabilityCentralization })).length
-    : 0;
-  return { confirmedFindings, blockingGaps, blockingMaintainability };
+      .filter(candidate => maintainabilityBlocks(candidate, { centralization: maintainabilityCentralization }))
+    : [];
+  for (const item of maintenance) {
+    const observations = maintainabilityStages.flatMap(stage => stage.data?.observed ?? []);
+    const paths = observations.filter(entry => entry.candidate_id === item.candidate_id).map(entry => entry.path);
+    details.push({ rule: 'maintainability', item, paths, source: MAINTAINABILITY_AGENT });
+  }
+  return { confirmedFindings, blockingGaps, blockingMaintainability: maintenance.length, details };
 }
 
 // A sentence that reports the absence of findings is not a finding: it names what the section does
@@ -315,7 +331,7 @@ export function evidenceReasons(evidence, required = false) {
   return ['evidence reconciliation returned no checks'];
 }
 
-export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses = [], planned = [], maintainability = null, contract = null, evidenceReconciliation = null, evidenceRequired = false, stagedEvidencePaths = [], evidenceCitationReasons = [], maintainabilityCentralization = new Set(), reuseCandidateIds = [], recheck = null }) {
+export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses = [], planned = [], maintainability = null, contract = null, evidenceReconciliation = null, evidenceRequired = false, stagedEvidencePaths = [], evidenceCitationReasons = [], maintainabilityCentralization = new Set(), reuseCandidateIds = [], recheck = null, objectionReasons = [] }) {
   const reasons = [];
   const notes = [];
   const kinds = [];
@@ -324,6 +340,7 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
     kinds.push(kind);
   };
   if (stagedEvidencePaths.length > 0) add('evidence', `evidence files are staged: ${stagedEvidencePaths.join(', ')}; evidence must be committed in an owner-approved base commit`);
+  for (const reason of objectionReasons) add(reason.startsWith('OBJECTION_UPHELD:') ? 'finding' : 'stage-invalid', reason);
   for (const reason of evidenceCitationReasons) add('evidence', reason);
   if (!reviewer) {
     add('infrastructure', 'reviewer task result missing');
@@ -454,7 +471,9 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
       }
     }
   }
-  for (const reason of evidenceReasons(evidenceReconciliation, evidenceRequired)) add('evidence', reason);
+  for (const reason of evidenceReasons(evidenceReconciliation, evidenceRequired)) {
+    add(evidenceReconciliation?.incomplete ? 'stage-invalid' : 'evidence', reason);
+  }
   // Only an unrelated check is suppressed. A relevant gap names the missing measurement.
   {
     const noted = new Set();
@@ -483,7 +502,8 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
   const pass = reasons.length === 0 && (marker.verdict === 'PASS' || adjudicated);
   const blockKind = pass ? null : dominantBlockKind(kinds);
   const verdictClass = classifyVerdict({ pass, kinds: pass ? [] : kinds });
-  return { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, recheckNeeded, blockKind, markerVerdict: marker.verdict, verdictClass };
+  const causes = reasons.map((reason, i) => ({ kind: kinds[i], reason }));
+  return { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, recheckNeeded, blockKind, markerVerdict: marker.verdict, verdictClass, causes, confirmed: evidence.details };
 }
 
 function listLength(value) {

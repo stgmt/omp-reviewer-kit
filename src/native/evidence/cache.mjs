@@ -16,7 +16,9 @@ export const EVIDENCE_CACHE_SCHEMA = 'review-evidence-cache@2';
 // A model may adjudicate assertions, never grant a waiver or declare the gate inapplicable.
 export function isReconciliation(data) {
   return ['ok', 'not_proven', 'conflict'].includes(data?.status) && Array.isArray(data.checks)
-    && data.checks.every(check => ['ok', 'not_proven', 'conflict'].includes(check?.verdict) && typeof check.id === 'string' && check.id.trim());
+    && data.checks.length > 0
+    && data.checks.every(check => ['ok', 'not_proven', 'conflict'].includes(check?.verdict) && typeof check.id === 'string' && check.id.trim())
+    && new Set(data.checks.map(check => check.id.trim())).size === data.checks.length;
 }
 export const EVIDENCE_CACHE_DIR_ENV = 'OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR';
 

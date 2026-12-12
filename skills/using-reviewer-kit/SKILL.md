@@ -22,6 +22,10 @@ Use `--requirements --json` for applicable rules. Optional `evidence_ids` are di
 command to recover the request; add `--diff` for the frozen diff (important for partial commits).
 Attach the response and repeat the same commit. Do not retry an unanswered request in a loop.
 
+Set a stable task_id in your first context. On a correction, keep that task_id and explicitly supply previous_run_id from this repository's earlier review. Never copy a past context blindly. Read the changed paths and update intent, focus and evidence IDs. An omitted previous finding is not proof of a fix.
+
+Read coveragePlan in --prepare --json: test the relevant caller, deleted behavior, unusual inputs and second execution. Leads marked advisory/unproven are neither obligations nor proof of coverage. After submitting context, you may explicitly request --preview-coverage --json. This spends model work (evidence reconciliation if applicable, then the actual Scout). It never approves a commit. On matching inputs, the hook can reuse that work but still runs all remaining checks.
+
 The review is model work. Every stage has a wall-clock deadline (20 minutes by default,
 `OMP_REVIEW_KIT_STAGE_TIMEOUT_MS` overrides it) and there is no total cap, so one review can take
 several stage deadlines. A tool timeout shorter than the review kills the call and takes the hook's
@@ -43,10 +47,10 @@ If an unanswered context request is possible, run `--context show` first; this s
 1. The review may still be running, or it may have finished before the kill. The durable record
    answers which: the newest file in `~/.omp/review-kit-runs/` carries `state` (`running`, `passed`,
    `blocked`, `failed`, `skipped`, `refused`), `verdict`, `reasons`, `reportPath`, and the stages.
-   In OMP, `/reviewer-kit:status` prints the same liveness line.
+   On the same launcher use `--status --json` and `--follow <runId> [--timeout <seconds>]`. In OMP, `/reviewer-kit:status` prints the same liveness line.
 2. Open the report named by `reportPath` when the state is terminal. Reports live outside the
    repository in `~/Documents/omp-reviewer-kit/<repository>/`.
-3. If there is no finished verdict, commit again with the same staged bytes. Finished stages are
+3. Wait for a live run. Resume only after the previous executor has exited without a finished verdict. Finished stages are
    stored under the review key — repository identity, index tree, diff hash, kit version, agents
    digest, configuration fingerprint — so the retry continues from the first unfinished stage
    instead of paying for the whole review again. A changed index is a different review.
@@ -86,6 +90,16 @@ Self-check before committing (this is where review rounds are lost):
 
 ## Reading a BLOCK
 
+Use the same launcher with `--result <runId> --json`. Inspect blockers, unresolved checks, notChecked, actions and reportPath, not just the primary class. WAIT means follow the existing executor. RESUME applies only to incomplete work. FIX_CODE, ADD_TEST and ADD_EVIDENCE name distinct remedies; SPLIT_CHANGE means reduce the staged scope, SUBMIT_CONTEXT means answer the frozen request. ESCALATE means stop automatic repetition and bring the evidence to the owner. After two substantive rounds without progress, do not start a third automatic fix cycle. Never change context just to sample another verdict.
+
+To contest an identified blocker on **the same HEAD and staged tree**, run `--dispute <findingId> <file-or-> --json` with this shape (replace every example value):
+
+```json
+{"runId":"<blocked run>","observation":"The startup entry invokes the registrar.","counterfact":"Disconnecting it fails the public startup check.","evidence":[{"path":"src/main.go","line":17,"quote":"register(app)"}]}
+```
+
+Keep the receipt. A citation must match the frozen file. Include a quoted token of three or more letters or digits. An unchanged argument reuses the original receipt even after a verdict replay; a receipt is not an approval. Run the normal commit and check the response for an answer with that id and hash, a verified fact, reasoning, and a checked source quote. Missing, stale, duplicate, unsettled or upheld answers block. Even overturned or fixed answers cannot suppress independent blockers. Use `--analytics --json` for historical counts and timings; a previous stage's runtime is not time spent during replay.
+
 The BLOCK line carries a verdict class between `BLOCK` and the reasons — read it before the report:
 
 - `review: BLOCK [FINDINGS] (...)` — a stage confirmed a defect in the change. Fix it.
@@ -122,7 +136,7 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
   ids (`E-<slug>-<n>`) the verifier will see. `--preflight [--json] [--context <file>]` runs the
   same evidence preview plus the diff budget (with the suggested split) and optional author-context
   validation (`--context validate <file-or->`, `--context init` prints a valid template) in one
-  machine-readable pass, exit ≠ 0 when anything would block the commit.
+  machine-readable pass. A valid draft still needs explicit submission; `--preflight` exits nonzero until ready. `--prepare` can successfully create a request while `ok` is false. Read `actions` and `notChecked`. Readiness is not PASS.
 - `evidence not proven: <ids>`, `evidence contradicted: <ids>` or `evidence reconciliation
   not proven: <reason>` — a full review ran and the base records do not prove (or contradict) a
   staged test's expected behaviour; there may be zero code findings. The host prints up to
@@ -136,7 +150,7 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
   `Behavior: internal-test|external-provider|deployment-execution` line. An `internal-test`
   section is measured by the test run itself: it never needs an external provider observation,
   and an honest "no external observation exists" admission inside such a section is not a
-  conflict. Checks about tests that are not in this diff are suppressed by the host and recorded
+  conflict. A record explicitly covering a changed path may keep an unchanged test relevant. Only unrelated checks are suppressed by the host and recorded
   as notes (`evidence <id> suppressed: ...`), never as blockers on neighbour commits.
 
 - An infrastructure BLOCK (`reviewer task exit 1`, `review: stage ... failed: ...` lines,

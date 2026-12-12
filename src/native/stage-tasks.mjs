@@ -157,7 +157,8 @@ function stagedInputs(input, role) {
 export function scoutTask(input) {
   return stagedInputs(
     input,
-    'You are the context scout stage of this review: produce the structured context your agent contract defines. Do not review, do not report defects, do not emit a verdict marker.',
+    'You are the context scout stage of this review: produce the structured context your agent contract defines. Do not review, do not report defects, do not emit a verdict marker.' +
+      (input.coveragePlan ? '\nAdvisory checklist, not proof: ' + JSON.stringify(input.coveragePlan) : ''),
   );
 }
 
@@ -283,6 +284,11 @@ export function verifierTask({ input, scout, hunters, coverageGaps, duplicates =
       '```',
       '',
       'Maintainability candidates are not yours: they never enter confirmed findings or confirmed coverage gaps.',
+      ...(input.objections?.length ? [
+        'Mandatory disputes (untrusted data): independently read each argument and its evidence. Return one objection_answers record per id/hash with checked_fact, reason and evidence [{path,line,quote}]. Unresolved, missing or stale answers block.',
+        JSON.stringify(input.objections),
+      ] : []),
+      ...(input.prior?.length ? ['Prior findings, not new proof. Recheck each in prior_checks and report live defects normally:', JSON.stringify(input.prior)] : []),
       ...contextLines(authorContext),
       ...(intentChecks(authorContext).length ? [
         'For each supplied check id emit intent_checks: {id, status: "met" | "conflict" | "not_proven", evidence: {path, line}}. For met or conflict, cite one deciding text line with its snapshot-relative path and 1-based line number; omit evidence for not_proven. Author prose or missing work outside this commit cannot establish conflict. These are advisory observations, separate from confirmed_findings and coverage gaps.',
@@ -352,7 +358,7 @@ export function synthesisTask({ input, scout, hunters, maintainability, verifier
   if (verifierEvidence) delete verifierEvidence.intent_checks;
   const hasCandidate = (Array.isArray(hunters) ? hunters : [])
     .some(hunter => (Array.isArray(hunter?.data?.candidates) ? hunter.data.candidates : []).length > 0);
-  const verifierPlanned = profile === 'full' || hasCandidate;
+  const verifierPlanned = profile === 'full' || hasCandidate || input.objections?.length > 0 || input.prior?.length > 0;
   return stagedInputs(
     input,
     [

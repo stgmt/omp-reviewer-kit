@@ -82,18 +82,23 @@ for (const admitted of [true, false]) test(admitted
       kitRoot: KIT_ROOT,
       parentDir: tmpdir(),
       env: { OMP_REVIEW_KIT_JOURNAL_DIR: journalRoot },
-      runTask: fakeTask().runTask,
+      stageRunner: { async run(agent, name) {
+        if (name === 'Synthesis') return { result: reviewerYield('REVIEW_RESULT=PASS') };
+        return { evidence: completed(agent, name.startsWith('RiskHunter-') ? { lane: name.slice('RiskHunter-'.length), candidates: [] } : { test_harness: 'present', reviewed_paths: ['b.txt'] }) };
+      } },
       runContract: contractStub,
     });
+    assert.equal(first.verdict.pass, admitted, first.verdict.reasons.join());
     assert.equal(first.journal.hit, false);
     assert.ok(first.journal.key, 'the staged state must have a key');
 
-    // The stored verdict is what the next identical tree gets, whatever it says.
+    // Even an internally consistent stored PASS must never waive evidence admission.
     const stored = await readJournal(journalRoot, first.journal.key);
     assert.ok(stored, 'a finished review must be journaled');
     await writeJournal(journalRoot, first.journal.key, {
       ...stored,
-      verdict: { pass: true, verdict: 'PASS', reasons: [] },
+      response: { ...stored.response, verdict: 'PASS', verdictClass: 'PASS', blockers: [], actions: [], unresolved: [] },
+      verdict: { pass: true, verdict: 'PASS', markerVerdict: 'PASS', reasons: [] },
       text: 'REVIEW_RESULT=PASS',
       provenance: { role: 'task', model: 'fake/model' },
     });

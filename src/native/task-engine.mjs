@@ -213,7 +213,7 @@ export async function createStageRunner({ cwd, kitRoot, onProgress = () => {}, o
       let stopped = false;
       const pending = tool.execute(`review-${agent}-${name}`, { agent, name, task }, controller.signal, update => {
         onProgress(describeUpdate(update));
-        for (const event of progressEvents(update)) emit(event);
+        for (const event of progressEvents(update, name)) emit(event);
       });
       const settled = await raceStageDeadline({
         pending,
@@ -337,14 +337,16 @@ export function evidenceFromResult(result) {
  * @param {{ details?: { progress?: object[] } }} [update]
  * @returns {Array<{ agent: string|null, lane: string|null, status: string|null, durationMs: number|null, tokens: number|null, requests: number|null, contextTokens: number|null, role: string|null, model: string|null }>}
  */
-export function progressEvents(update) {
+export function progressEvents(update, taskName = '') {
+  // Progress only. A missing lane in the *result* must still fail the mandatory lane check.
+  const planned = /^RiskHunter-(.+)$/u.exec(taskName)?.[1] ?? null;
   const progress = update?.details?.progress;
   if (!Array.isArray(progress)) return [];
   return progress
     .filter(entry => entry && typeof entry === 'object' && typeof entry.agent === 'string')
     .map(entry => ({
       agent: entry.agent,
-      lane: entry.lane ?? null,
+      lane: entry.lane ?? (entry.agent === 'review-risk-hunter' ? planned : null),
       status: typeof entry.status === 'string' ? entry.status : null,
       durationMs: typeof entry.durationMs === 'number' ? entry.durationMs : null,
       tokens: typeof entry.tokens === 'number' ? entry.tokens : null,

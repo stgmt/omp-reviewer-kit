@@ -103,7 +103,7 @@ test('Given the review blocks, When the host runs, Then it exits 1 and names eve
     });
     assert.equal(code, 1);
     assert.match(stderr.text(), /^review: BLOCK \[FINDINGS\] \(reviewer verdict BLOCK; no completed stage evidence for review-finding-verifier\)$/m);
-    assert.match(stderr.text(), /^review: next - fix the confirmed findings, stage the fix, and commit again; finished stages are reused$/m);
+    assert.match(stderr.text(), /^review: next - fix and test the confirmed findings, or dispute by id with evidence; do not retry an unchanged BLOCK$/m);
   });
 });
 
@@ -183,7 +183,7 @@ test('Given an infrastructure block, When the host runs, Then it names the faile
     assert.ok(stderr.text().includes('review: stage review-finding-verifier failed: 429 OpenCode Go usage limit reached (monthly, resets in 6d 10h); attempted opencode-2/deepseek-v4.1-flash; fallback chain 5, attempted 1 model(s)'), stderr.text());
     assert.ok(stderr.text().includes('review: reviewer failed: 429 OpenCode Go usage limit reached (monthly, resets in 6d 10h); requested opencode-2/deepseek-v4.1-flash:low; fallback chain 5, applied=false'), stderr.text());
     assert.match(stderr.text(), /^review: BLOCK \[PROCEDURAL\] \(reviewer task exit 1; no completed stage evidence for review-finding-verifier\)$/m);
-    assert.match(stderr.text(), /^review: next - procedural failure, not a finding about the change: commit the same staged bytes again/m);
+    assert.match(stderr.text(), /^review: next - resume unfinished checks after correcting the procedural failure; other blockers still apply/m);
     assert.doesNotMatch(stderr.text(), /^review: next - fix the confirmed findings/m);
   });
 });
@@ -198,7 +198,7 @@ test('Given a verdict replayed from the journal, When the host runs, Then it say
       runReview: async () => reviewed({ pass: true, text: '## Review\n\nREVIEW_RESULT=PASS', journal: { hit: true, finishedAt: '2026-12-11T15:52:17.000Z' } }),
     });
     assert.equal(code, 0);
-    assert.match(stderr.text(), /^review: journal replay \(verdict stored 2026-12-11T15:52:17\.000Z; OMP_REVIEW_KIT_JOURNAL=off forces fresh stages\)$/m);
+    assert.match(stderr.text(), /^review: journal replay \(verdict stored 2026-12-11T15:52:17\.000Z; unchanged inputs reuse the decision\)$/m);
   });
 });
 
@@ -295,6 +295,21 @@ test('Given the reviewer fell back after a provider error and still produced a v
     const body = await readFile(reportPath, 'utf8');
     assert.match(body, /^- Requested model error \(recovered; fallback produced the verdict\): 403 /m);
     assert.match(body, /^# reviewer-kit review: PASS$/m);
+  });
+});
+
+test('Given a recovered 429 and a real finding, When the fallback issues BLOCK, Then the author is not told the reviewer failed', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const code = await main([repo], {
+      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs }, stderr, stdout: sink(),
+      runReview: async () => reviewed({ pass: false, text: 'REVIEW_RESULT=BLOCK', reasons: ['reviewer verdict BLOCK'],
+        fallback: { applied: true, requested: 'first', chainLength: 6, error: '429 quota exceeded' } }),
+    });
+    assert.equal(code, 1);
+    assert.doesNotMatch(stderr.text(), /reviewer failed/);
+    assert.match(stderr.text(), /recovered.*429 quota exceeded/);
+    assert.match(stderr.text(), /BLOCK \[FINDINGS\]/);
   });
 });
 

@@ -162,7 +162,14 @@ test('Given an evidence-only change with no base manifest, When --preflight --js
     schema: 'review-evidence@1', scope: ['feature.mjs'], records: 'records.md', sha256: sha256(records), source: 'human',
   }));
   git(repo, 'add', 'evidence/manifest.json', 'evidence/records.md');
-  const result = runLauncher(launcher, [repo, '--preflight', '--json']);
+  const env = { OMP_REVIEW_KIT_CONTEXT_DIR: repo + '-ctx' };
+  t.after(() => rmSync(env.OMP_REVIEW_KIT_CONTEXT_DIR, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const prep = JSON.parse(runLauncher(launcher, [repo, '--prepare', '--json'], { env }).stdout);
+  assert.equal(prep.ok, false);
+  assert.deepEqual(prep.actions, ['SUBMIT_CONTEXT']);
+  assert.equal(prep.requirements.some(r => r.id === 'evidence'), false);
+  assert.equal(runLauncher(launcher, [repo, '--context', 'submit', prep.request.id, '-'], { env, input: JSON.stringify(validContext) }).status, 0);
+  const result = runLauncher(launcher, [repo, '--preflight', '--json'], { env });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.ok, true);
@@ -198,7 +205,7 @@ test('Given a valid base manifest but evidence staged with code, When --prefligh
   assert.equal(parsed.evidence.stagedRefused, true);
 });
 
-test('Given a covered staged path and a valid context file, When --preflight runs, Then exit 0 human READY without a review verdict', async t => {
+test('Given a valid but unsubmitted draft, When --preflight runs, Then it validates the draft without declaring the commit ready', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo();
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -209,10 +216,10 @@ test('Given a covered staged path and a valid context file, When --preflight run
   writeFileSync(ctxFile, JSON.stringify(validContext));
   t.after(() => rmSync(ctxFile, { force: true }));
   const result = runLauncher(launcher, [repo, '--preflight', '--context', ctxFile]);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /covered by gateway\/model\/billing_\*\.go/);
   assert.match(result.stdout, /^context: ok$/m);
-  assert.match(result.stdout, /^preflight: READY/m);
+  assert.match(result.stdout, /^preflight: SUBMIT_CONTEXT/m);
   assert.doesNotMatch(result.stdout, /REVIEW_RESULT=PASS/);
 });
 
@@ -249,19 +256,33 @@ test('Given billing scope, When preparing the change, Then IDs bind to the exact
   };
   const first = prepare();
   assert.equal(first.request.state, 'required');
+  assert.equal(first.ok, false);
+  assert.deepEqual(first.actions, ['SUBMIT_CONTEXT']);
+  const missing = { ...validContext, task_id: 'billing', previous_run_id: 'no-such-review' };
+  const draft = runLauncher(launcher, [repo, '--preflight', '--json', '--context', '-'], { input: JSON.stringify(missing), env });
+  assert.equal(draft.status, 1);
+  assert.equal(JSON.parse(draft.stdout).context.problems[0].field, 'previous_run_id');
+  assert.equal(runLauncher(launcher, [repo, '--context', 'submit', first.request.id, '-'], { input: JSON.stringify(missing), env }).status, 1);
   assert.equal(first.evidence.coverage[0].pattern, 'gateway/model/billing_*.go');
   assert.ok(first.requirements.some(rule => rule.id === 'evidence' && rule.action === 'ADD_EVIDENCE'));
   const submit = ids => runLauncher(launcher, [repo, '--context', 'submit', first.request.id, '-'], { env, input: JSON.stringify({ ...validContext, evidence_ids: ids }) });
   assert.equal(submit(['E-missing-1']).status, 1);
   assert.equal(submit(['E-billing-1', 'E-billing-1']).status, 1);
   assert.equal(submit(['E-billing-1']).status, 0);
-  assert.equal(prepare().request.state, 'ready');
+  const ready = prepare();
+  assert.equal(ready.request.state, 'ready');
+  assert.equal(ready.ok, true);
+  assert.deepEqual(ready.actions, []);
+  const human = runLauncher(launcher, [repo, '--preflight'], { env });
+  assert.equal(human.status, 0);
+  assert.match(human.stdout, /^preflight: READY/m);
   writeFileSync(path.join(repo, file), 'package model\n// revision\n');
   git(repo, 'add', file);
   const second = prepare();
   assert.notEqual(first.request.id, second.request.id);
   assert.equal(second.request.state, 'required');
   assert.equal(second.ancestor.id, first.request.id);
+  assert.deepEqual(second.ancestor.modifiedPaths, [file]);
   assert.deepEqual(second.ancestor.context.evidence_ids, ['E-billing-1']);
 });
 

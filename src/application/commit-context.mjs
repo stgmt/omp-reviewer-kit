@@ -309,7 +309,7 @@ function readState(dir, request) {
   return required(request, 'invalid');
 }
 
-export async function requestCommitContext({ scope, env = process.env }) {
+export async function requestCommitContext({ scope, env = process.env, inspectOnly = false }) {
   const canonical = canonicalScope(scope);
   if (!canonical?.repo) throw new Error('Invalid frozen commit context scope.');
   if (canonical.paths.length === 0) return { state: 'skipped' };
@@ -317,7 +317,7 @@ export async function requestCommitContext({ scope, env = process.env }) {
   const dir = path.join(storeDir(canonical.repo, env), request.id);
   const stored = loadRequest(dir, request.id, canonical.repo);
   if (stored?.requestDigest === request.requestDigest) return readState(dir, request);
-  await writeJsonAtomic(dir, REQUEST_FILE, request);
+  if (!inspectOnly) await writeJsonAtomic(dir, REQUEST_FILE, request);
   return required(request, stored === undefined ? 'missing' : 'invalid');
 }
 
@@ -326,6 +326,10 @@ export async function submitCommitContext({ repo, id, context, env = process.env
   if (!payload) throw new Error(`Invalid commit context: expected the author schema within ${MAX_COMMIT_CONTEXT_BYTES} UTF-8 bytes.`);
   const { dir, key } = target(repo, id, env);
   const request = requireStoredRequest(dir, id, key);
+  if (payload.context.previous_run_id) {
+    const { previousResponse } = await import('../infra/review-session.mjs');
+    await previousResponse({ repo, env, context: payload.context });
+  }
   if (payload.context.evidence_ids?.length) {
     const { loadBaseEvidence } = await import('../native/evidence/manifest.mjs');
     const { evidenceAdmission } = await import('../domain/review-policy.mjs');

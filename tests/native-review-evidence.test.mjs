@@ -179,6 +179,12 @@ test('Given measured base records, When a reconciler impersonates a waiver, Then
   const first = await run({ status: 'waived', checks: [] });
   assert.equal(first.verdict.pass, false);
   assert.match(first.verdict.reasons.join('; '), /no structured evidence result/);
+  for (const ids of [[], ['E1', ' E1 '], [{ trim: true }]]) {
+    const invalid = await run({ status: 'ok', checks: ids.map(id => ({ id, verdict: 'ok' })) });
+    assert.equal(invalid.journal.hit, false);
+    assert.equal(invalid.verdict.pass, false);
+    assert.deepEqual(invalid.response.actions, ['RESUME']);
+  }
   const second = await run({ status: 'ok', checks: [{ id: 'E1', record: 'Measured feature value=2', test_path: 'feature.mjs', test_line: 1, expected: '2', observed: '2', verdict: 'ok' }] });
   assert.equal(second.evidenceCache.hit, false);
   assert.equal(second.verdict.pass, true, second.verdict.reasons.join('; '));
@@ -261,6 +267,9 @@ test('Given a missing evidence result, When the review runs, Then it blocks as n
     const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(null, []) });
     assert.equal(result.verdict.pass, false);
     assert.match(result.verdict.reasons.join(' '), /not proven|no structured evidence result/);
+    assert.equal(result.verdict.verdictClass, 'PROCEDURAL');
+    assert.deepEqual(result.response.actions, ['RESUME']);
+    assert.match(result.response.notChecked.join(), /no structured evidence result/);
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(parent, { recursive: true, force: true });

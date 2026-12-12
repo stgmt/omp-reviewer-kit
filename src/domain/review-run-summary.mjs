@@ -3,20 +3,23 @@
 // of a review: nothing in this module can change a verdict or an exit code.
 
 export const RUN_SCHEMA = 'review-run-record@2';
-export const RUN_STATES = ['running', 'passed', 'blocked', 'failed', 'skipped', 'refused', 'interrupted'];
-export const TERMINAL_RUN_STATES = ['passed', 'blocked', 'failed', 'skipped', 'refused', 'interrupted'];
+export const TERMINAL_RUN_STATES = ['passed', 'blocked', 'failed', 'skipped', 'refused', 'interrupted', 'previewed'];
+export const RUN_STATES = ['running', ...TERMINAL_RUN_STATES];
 
 /** Most keys one stage may report, so a runaway structured payload cannot bloat a record. */
 const MAX_COUNT_KEYS = 16;
+const ACTIONS = new Set(['FIX_CODE', 'ADD_TEST', 'ADD_EVIDENCE', 'SUBMIT_CONTEXT', 'DISPUTE', 'SPLIT_CHANGE', 'WAIT', 'RESUME', 'ESCALATE']);
+const countOrNull = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
 /**
  * The state word for a finished review. A skipped review never reached the reviewer.
  *
  * @param {{ pass: boolean } | undefined} verdict
- * @param {{ staged?: boolean }} [result]
- * @returns {'passed'|'blocked'|'failed'|'skipped'}
+ * @param {{ staged?: boolean, preview?: boolean, ok?: boolean, refused?: object }} [result]
+ * @returns {'passed'|'blocked'|'failed'|'skipped'|'refused'|'previewed'}
  */
 export function runStateFor(verdict, result = {}) {
+  if (result.preview === true) return result.ok === true ? 'previewed' : 'failed';
   if (result.staged === false) return 'skipped';
   // A refused diff never reached a reviewer: it is neither a pass nor a finding.
   if (result.refused) return 'refused';
@@ -85,23 +88,33 @@ function countMap(value) {
   return counts;
 }
 
+// Keep durationMs as the original OMP measurement for v2 readers. Replaying a result
+// costs no agent time; the wall clock of this attempt is the run's own durationMs.
+function agentTiming(entry, replay) {
+  const durationMs = finiteOrNull(entry.durationMs);
+  const reused = replay === true || entry.reused === true;
+  return { durationMs, reused, spentMs: reused ? 0 : durationMs, historicalDurationMs: reused ? durationMs : null };
+}
+
 /**
  * One stage of a record, reduced to the known observation fields.
  *
  * @param {object} stage
+ * @param {boolean} [replay] entire verdict came from the journal
  */
-export function normalizeStage(stage) {
+export function normalizeStage(stage, replay = false) {
   const entry = stage && typeof stage === 'object' ? stage : {};
   return {
     agent: textOrNull(entry.agent),
     status: textOrNull(entry.status),
+    startedAt: textOrNull(entry.startedAt, 40),
     lane: textOrNull(entry.lane),
     exitCode: finiteOrNull(entry.exitCode),
     aborted: entry.aborted === true,
     timedOut: entry.timedOut === true,
     timeoutMs: finiteOrNull(entry.timeoutMs),
     structure: textOrNull(entry.structure),
-    durationMs: finiteOrNull(entry.durationMs),
+    ...agentTiming(entry, replay),
     tokens: finiteOrNull(entry.tokens),
     requests: finiteOrNull(entry.requests),
     contextTokens: finiteOrNull(entry.contextTokens),
@@ -136,6 +149,16 @@ export function normalizeRunRecord(record) {
     repoName: textOrNull(source.repoName),
     state,
     verdict: textOrNull(source.verdict),
+    verdictClass: ['PASS', 'FINDINGS', 'EVIDENCE_GAP', 'PROCEDURAL'].includes(source.verdictClass) ? source.verdictClass : null,
+    taskHash: typeof source.taskHash === 'string' && /^[a-f0-9]{64}$/.test(source.taskHash) ? source.taskHash : null,
+    previousRunHash: typeof source.previousRunHash === 'string' && /^[a-f0-9]{64}$/.test(source.previousRunHash) ? source.previousRunHash : null,
+    round: countOrNull(source.round),
+    followUp: typeof source.followUp === 'boolean' ? source.followUp : null,
+    noProgress: countOrNull(source.noProgress),
+    actions: [...new Set(stringList(source.actions).filter(action => ACTIONS.has(action)))],
+    blockerCount: countOrNull(source.blockerCount),
+    unresolvedCount: countOrNull(source.unresolvedCount),
+    objectionCount: countOrNull(source.objectionCount),
     reasons: stringList(source.reasons).slice(0, 50),
     notes: stringList(source.notes).slice(0, 50),
     startedAt: textOrNull(source.startedAt, 40),
@@ -150,12 +173,13 @@ export function normalizeRunRecord(record) {
     journalKey: textOrNull(source.journalKey, 128),
     treeOid: textOrNull(source.treeOid, 128),
     journalHit: source.journalHit === true,
+    historicalDurationMs: source.journalHit === true ? finiteOrNull(source.historicalDurationMs) : null,
     ignoredStagedPaths: stringList(source.ignoredStagedPaths).slice(0, 50),
     reviewer: {
       role: textOrNull(reviewer.role),
       model: textOrNull(reviewer.model),
       fallbackApplied: reviewer.fallbackApplied === true,
-      durationMs: finiteOrNull(reviewer.durationMs),
+      ...agentTiming(reviewer, source.journalHit === true),
       tokens: finiteOrNull(reviewer.tokens),
       requests: finiteOrNull(reviewer.requests),
       contextTokens: finiteOrNull(reviewer.contextTokens),
@@ -167,7 +191,7 @@ export function normalizeRunRecord(record) {
       verdictMs: finiteOrNull(timings.verdictMs),
       reportMs: finiteOrNull(timings.reportMs),
     },
-    stages: Array.isArray(source.stages) ? source.stages.map(normalizeStage) : [],
+    stages: Array.isArray(source.stages) ? source.stages.map(stage => normalizeStage(stage, source.journalHit === true)) : [],
   };
 }
 
@@ -179,6 +203,12 @@ export function isTerminalRun(record) {
   return TERMINAL_RUN_STATES.includes(record?.state);
 }
 
+// A mixed BLOCK can require a retry even when a finding is the dominant class.
+export function hasProceduralFailure(record) {
+  return record.state === 'failed' || record.state === 'interrupted' || record.verdictClass === 'PROCEDURAL'
+    || record.actions?.includes('RESUME') || record.stages?.some(stage => stage.timedOut) === true;
+}
+
 /**
  * The stage timings as one line: `scout 1m02s · hunter 2m10s · verifier 58s`. Unknown timings are
  * omitted rather than printed as a guess.
@@ -188,9 +218,18 @@ export function isTerminalRun(record) {
  */
 export function stageSummaryLine(stages) {
   const parts = (Array.isArray(stages) ? stages : [])
-    .filter(stage => stage && stage.durationMs !== null && stage.durationMs !== undefined)
-    .map(stage => `${shortAgent(stage.agent)} ${formatDuration(stage.durationMs)}`);
+    .filter(stage => stage && (stage.reused || stage.durationMs != null))
+    .map(stage => `${shortAgent(stage.agent)} ${formatStageDuration(stage)}`);
   return parts.join(' · ');
+}
+
+export function formatStageDuration(stage) {
+  return stage.reused ? `0ms (reused ${formatDuration(stage.durationMs)})` : formatDuration(stage.durationMs);
+}
+
+export function formatRunDuration(record) {
+  const replay = record.journalHit ? ` (replay of ${formatDuration(record.historicalDurationMs)})` : '';
+  return formatDuration(record.durationMs) + replay;
 }
 
 /** `review-context-scout` → `scout`, `review-risk-hunter` → `hunter`, `review-finding-verifier` → `verifier`. */

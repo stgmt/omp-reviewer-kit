@@ -6,6 +6,7 @@
 //   node scripts/review-runs.mjs --run <runId>   one record, in full
 //   node scripts/review-runs.mjs --status        is the review working, quiet, stalled or orphaned?
 //   node scripts/review-runs.mjs --json          the same data as machine-readable JSON
+//   node scripts/review-runs.mjs --analytics --json   aggregate all retained runs, never raw records
 //   node scripts/review-runs.mjs --follow <id>   watch a running review until it settles
 // Exit 0 when something was found, 1 when nothing matched, 2 on a usage error. This command never
 // writes, never stops a review and never changes a verdict.
@@ -13,12 +14,13 @@
 import path from 'node:path';
 
 import { isMainModule } from '../src/infra/main-module.mjs';
+import { sameRepositoryPredicate } from '../src/infra/repo-identity.mjs';
 
-import { formatLivenessLine } from '../src/domain/review-liveness.mjs';
+import { formatLivenessLine, formatNextAction, runActivity } from '../src/domain/review-liveness.mjs';
 import { gitCommitWaiting, probeRun } from '../src/infra/review-liveness-probe.mjs';
 import { resolveStageTimeout } from '../src/native/task-engine.mjs';
 
-import { TERMINAL_RUN_STATES, formatDuration, isTerminalRun, stageSummaryLine } from '../src/domain/review-run-summary.mjs';
+import { TERMINAL_RUN_STATES, formatDuration, formatRunDuration, formatStageDuration, isTerminalRun, stageSummaryLine } from '../src/domain/review-run-summary.mjs';
 import { isRunAlive, latestRunRecord, readRunRecord, readRunRecords, runRecordFile, runsRootDir } from '../src/infra/review-run-store.mjs';
 
 const DEFAULT_LIMIT = 10;
@@ -34,6 +36,9 @@ export function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     const [name, inline] = token.includes('=') ? [token.slice(0, token.indexOf('=')), token.slice(token.indexOf('=') + 1)] : [token, undefined];
+    if (argv.includes('--analytics') && !['--analytics', '--repo', '--json', '--help', '-h'].includes(name)) {
+      throw new Error('--analytics accepts only --repo and --json');
+    }
     const take = () => {
       if (inline !== undefined) return inline;
       index += 1;
@@ -47,6 +52,10 @@ export function parseArgs(argv) {
         break;
       case '--last':
         options.mode = 'last';
+        break;
+      case '--analytics':
+        if (inline !== undefined) throw new Error('--analytics takes no value');
+        options.mode = 'analytics';
         break;
       case '--status':
         options.mode = 'status';
@@ -88,13 +97,13 @@ export function formatRunLine(record) {
       ? String(record.state).toUpperCase()
       : isRunAlive(record) ? 'RUNNING' : 'INTERRUPTED');
   const state = String(label).padEnd(8);
-  const duration = formatDuration(record.durationMs);
+  const duration = formatRunDuration(record);
   const repo = record.repoName ?? 'unknown';
   const stages = stageSummaryLine(record.stages);
   return `${record.runId}  ${state} ${duration}  ${repo}${stages.length > 0 ? `  ${stages}` : ''}`;
 }
 
-export const HELP = `Usage: node scripts/review-runs.mjs [--last] [--all] [--status] [--repo <path>] [--run <runId>] [--json] [--follow <runId>] [--timeout <seconds>]
+export const HELP = `Usage: node scripts/review-runs.mjs [--last] [--all] [--status] [--analytics] [--repo <path>] [--run <runId>] [--json] [--follow <runId>] [--timeout <seconds>]
 
 Records live in <home>/.omp/review-kit-runs, or OMP_REVIEW_KIT_RUNS_DIR when set.`;
 
@@ -104,38 +113,53 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
  * Prints each stage transition of one run until it settles. Read-only: the follow never touches the
  * file, never signals a process, and gives up when its optional timeout expires.
  *
- * @param {{ dir: string, runId: string, out: (line: string) => void, timeoutMs?: number|null, intervalMs?: number, now?: () => number }} input
+ * @param {{ dir: string, runId: string, repoRoot?: string|null, out: (line: string) => void, timeoutMs?: number|null, intervalMs?: number, now?: () => number, deadlineMs?: number }} input
  * @returns {Promise<boolean>} whether the run settled
  */
-export async function followRun({ dir, runId, out, timeoutMs = null, intervalMs = FOLLOW_INTERVAL_MS, now = () => Date.now() }) {
+export async function followRun({ dir, runId, repoRoot = null, out, timeoutMs = null, intervalMs = FOLLOW_INTERVAL_MS, now = () => Date.now(), deadlineMs = resolveStageTimeout() }) {
+  const matchesRepo = repoRoot ? sameRepositoryPredicate(repoRoot) : null;
   const started = now();
   const seen = new Map();
+  let lastActivity = null;
   let announced = false;
   for (;;) {
     const record = await readRunRecord(runRecordFile(dir, runId));
-    if (!record) {
+    if (!record || (matchesRepo && !matchesRepo(record.repoRoot))) {
       if (!announced) out(`run ${runId} not found in ${dir}`);
       return false;
     }
     announced = true;
+    const at = now();
+    // Same pid, freshness and deadline checks as status. A git process-table scan
+    // is context only and must not run on every poll.
+    const probe = await probeRun(record, { dir, now: at, deadlineMs, waiter: () => null });
+    const row = runActivity(record, probe, at);
     for (const stage of record.stages) {
       const key = `${stage.agent}|${stage.lane ?? ''}`;
+      if (stage.status === 'running') {
+        seen.delete(key);
+        continue;
+      }
       const signature = `${stage.status}|${stage.durationMs ?? ''}|${stage.tokens ?? ''}`;
       if (seen.get(key) === signature) continue;
       seen.set(key, signature);
-      out(`stage ${stage.agent}${stage.lane ? ` lane=${stage.lane}` : ''} ${stage.status ?? 'running'} ${formatDuration(stage.durationMs)}`);
+      out(`stage ${stage.agent}${stage.lane ? ` lane=${stage.lane}` : ''} ${stage.status ?? 'running'} ${formatStageDuration(stage)}`);
     }
-    if (TERMINAL_RUN_STATES.includes(record.state)) {
-      out(formatRunLine(record));
+    if (row.kind === 'finished') {
+      out(formatRunLine(record) + formatNextAction(row));
       return true;
     }
-    if (!isRunAlive(record)) {
-      out(`run ${runId} is no longer running and did not settle (interrupted)`);
-      out(formatRunLine(record));
+    if (row.kind === 'exited' || row.kind === 'unknown') {
+      out(formatLivenessLine(runId, row) + (row.kind === 'exited' ? ' (interrupted)' : ''));
       return false;
     }
-    if (timeoutMs !== null && now() - started > timeoutMs) {
-      out(`run ${runId} still running after ${formatDuration(now() - started)}; stopped watching`);
+    const activity = `${row.kind}|${row.stage}|${row.lane}|${Math.floor((at - started) / 30_000)}`;
+    if (activity !== lastActivity && (row.stage || row.kind !== 'working' || at - started >= 30_000)) {
+      out(formatLivenessLine(runId, row));
+    }
+    lastActivity = activity;
+    if (timeoutMs !== null && at - started >= timeoutMs) {
+      out(`run ${runId} still running after ${formatDuration(at - started)}; stopped watching; next=${row.nextAction}`);
       return false;
     }
     await sleep(intervalMs);
@@ -183,12 +207,13 @@ export async function statusReport({
     if (!waiters.has(repoRoot)) waiters.set(repoRoot, gitCommitWaiting(repoRoot));
     return waiters.get(repoRoot);
   };
-  for (const record of running) rows.push(await probe(record, { dir, now: at, deadlineMs, waiter }));
+  const observe = async record => runActivity(record, await probe(record, { dir, now: at, deadlineMs, waiter }), at);
+  for (const record of running) rows.push(await observe(record));
   // `unknown` is not a live review either: a record that cannot be judged counts as abandoned for
   // display, and is shown only while it is fresh.
   const aliveNow = rows.filter(row => row.kind !== 'exited' && row.kind !== 'unknown');
   const fresh = aliveNow.length === 0 && rows.length > 0 ? rows.filter(row => withinWindow(recordOf(records, row.runId), at)).slice(0, STATUS_ABANDONED_LIMIT) : aliveNow;
-  const shown = fresh.length > 0 ? fresh : (await Promise.all(finished.slice(0, 1).map(record => probe(record, { dir, now: at, deadlineMs }))));
+  const shown = fresh.length > 0 ? fresh : await Promise.all(finished.slice(0, 1).map(observe));
   if (shown.length === 0) {
     if (rows.length > 0) {
       if (json) out('[]');
@@ -249,12 +274,18 @@ export async function main(argv, { out = line => process.stdout.write(`${line}\n
   const dir = runsRootDir({ env });
 
   if (options.mode === 'follow') {
-    const settled = await followRun({ dir, runId: options.runId, out, timeoutMs: options.timeoutMs });
+    const settled = await followRun({ dir, runId: options.runId, repoRoot: options.repo, out, timeoutMs: options.timeoutMs, deadlineMs: resolveStageTimeout(env) });
     return settled ? 0 : 1;
   }
-  if (options.mode === 'status') {
-    const all = await readRunRecords({ dir, repoRoot: options.repo ?? undefined });
-    return statusReport({ dir, records: all, out, json: options.json, env });
+  if (options.mode === 'status' || options.mode === 'analytics') {
+    const records = await readRunRecords({ dir, repoRoot: options.repo ?? undefined });
+    if (options.mode === 'status') return statusReport({ dir, records, out, json: options.json, env });
+    const { reviewAnalytics } = await import('../src/domain/review-analytics.mjs');
+    const report = reviewAnalytics(records);
+    const { runs, blocked, passed, proceduralFailures, medianMs, noProgress, escalations } = report.totals;
+    out(options.json ? JSON.stringify(report, null, 2)
+      : `${runs} settled · median ${formatDuration(medianMs)} · BLOCK ${blocked}/${passed + blocked} verdicts · procedural ${proceduralFailures} · no progress ${noProgress} · escalations ${escalations}`);
+    return records.length ? 0 : 1;
   }
 
   if (options.runId) {
@@ -293,7 +324,7 @@ export function formatRunDetail(record) {
     `Run: ${record.runId}`,
     `State: ${settledState}${record.verdict ? ` (${record.verdict})` : ''}`,
     `Repository: ${record.repoRoot ?? 'unknown'}`,
-    `Started: ${record.startedAt ?? 'unknown'}; duration: ${formatDuration(record.durationMs)}`,
+    `Started: ${record.startedAt ?? 'unknown'}; duration: ${formatRunDuration(record)}`,
   ];
   const lanes = Array.isArray(record.lanes) ? record.lanes : [];
   const stages = Array.isArray(record.stages) ? record.stages : [];
@@ -305,7 +336,7 @@ export function formatRunDetail(record) {
     for (const stage of stages) {
       const counts = Object.entries(stage.counts ?? {}).map(([key, value]) => `${key} ${value}`).join(', ');
       const failure = stage.providerError ? ` | error: ${stage.providerError}${stage.attemptedModels?.length ? `; attempted ${stage.attemptedModels.join(', ')}` : ''}` : '';
-      lines.push(`${stage.agent ?? 'stage'} | ${stage.status ?? 'unknown'} | ${formatDuration(stage.durationMs)} | ${stage.tokens ?? 'unknown'} | ${stage.requests ?? 'unknown'} | ${counts || '-'}${failure}`);
+      lines.push(`${stage.agent ?? 'stage'} | ${stage.status ?? 'unknown'} | ${formatStageDuration(stage)} | ${stage.tokens ?? 'unknown'} | ${stage.requests ?? 'unknown'} | ${counts || '-'}${failure}`);
     }
   }
   if (reasons.length > 0) {
