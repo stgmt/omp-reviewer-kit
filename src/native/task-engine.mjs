@@ -3,6 +3,7 @@
 // roles, effort, credentials and fallback chains are resolved by OMP from the owner's
 // configuration; this module reads none of them and writes no model settings.
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -361,17 +362,31 @@ export function progressEvents(update, taskName = '') {
   if (!Array.isArray(progress)) return [];
   return progress
     .filter(entry => entry && typeof entry === 'object' && typeof entry.agent === 'string')
-    .map(entry => ({
-      agent: entry.agent,
-      lane: entry.lane ?? (entry.agent === 'review-risk-hunter' ? planned : null),
-      status: typeof entry.status === 'string' ? entry.status : null,
-      durationMs: typeof entry.durationMs === 'number' ? entry.durationMs : null,
-      tokens: typeof entry.tokens === 'number' ? entry.tokens : null,
-      requests: typeof entry.requests === 'number' ? entry.requests : null,
-      contextTokens: typeof entry.contextTokens === 'number' ? entry.contextTokens : null,
-      role: entry.modelRole ?? null,
-      model: entry.resolvedModel ?? null,
-    }));
+    .map(entry => {
+      const event = {
+        agent: entry.agent,
+        lane: entry.lane ?? (entry.agent === 'review-risk-hunter' ? planned : null),
+        status: typeof entry.status === 'string' ? entry.status : null,
+        durationMs: typeof entry.durationMs === 'number' ? entry.durationMs : null,
+        tokens: typeof entry.tokens === 'number' ? entry.tokens : null,
+        requests: typeof entry.requests === 'number' ? entry.requests : null,
+        contextTokens: typeof entry.contextTokens === 'number' ? entry.contextTokens : null,
+        role: entry.modelRole ?? null,
+        model: entry.resolvedModel ?? null,
+      };
+      // OMP displays just the last five tools and shortens arguments to 80 columns.
+      // Compare only exact, conservative ASCII path previews, not file identities.
+      const reads = [];
+      if (Array.isArray(entry.recentTools)) for (const item of entry.recentTools.slice(0, 5)) {
+        if (item?.tool !== 'read' || item.isError !== false || !['path', 'file_path'].includes(item.argsKey)
+          || !Number.isSafeInteger(item.endMs) || item.endMs < 0 || typeof item.args !== 'string'
+          || item.args.length >= 80 || item.args.includes('...') || !/^(?:[A-Za-z]:)?[\\/]?[\w.-]+(?:[\\/][\w.-]+)*$/u.test(item.args)) continue;
+        reads.push({ at: item.endMs, token: createHash('sha256').update(item.args).digest('hex') });
+      }
+      // Private in-memory handoff; neither logs, JSON nor spread copies carry tokens.
+      Object.defineProperty(event, 'taskObservation', { value: { taskName, cost: entry.cost, toolCount: entry.toolCount, reads } });
+      return event;
+    });
 }
 
 /**

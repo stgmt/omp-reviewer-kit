@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { stat as statFs } from 'node:fs/promises';
 import path from 'node:path';
 
-import { classifyLiveness } from '../domain/review-liveness.mjs';
+import { classifyLiveness, runningStages } from '../domain/review-liveness.mjs';
 import { TERMINAL_RUN_STATES } from '../domain/review-run-summary.mjs';
 import { isRunAlive, runRecordFile } from './review-run-store.mjs';
 
@@ -47,17 +47,21 @@ export async function probeRun(record, {
   const pidAlive = running ? alive(record) : false;
   const ageTrusted = age !== null && (deadlineMs <= 0 || age <= deadlineMs);
   const runnerAlive = !running ? false : (pidAlive ? (ageTrusted ? true : 'unknown') : false);
-  const stage = running ? [...(record.stages ?? [])].reverse().find(entry => entry.status === 'running') ?? null : null;
+  const activity = running ? runningStages(record, now) : null;
+  // PID trust uses the newest write. Detect a stalled lane independently, only
+  // after determining that the process is still the writer of this record.
+  const progressAgeMs = runnerAlive === true && activity?.age != null ? Math.max(age, activity.age) : age;
   // A dead runner is `exited` whatever a commit is doing, and the process table is expensive: it is
   // asked once per live review, never once per abandoned record.
   const commitWaiting = runnerAlive === true ? waiter(record.repoRoot) : null;
   const liveness = classifyLiveness({
     state: record.state,
     verdict: record.verdict ?? null,
-    stage,
+    stage: activity?.primary,
+    stages: activity?.stages,
     startedAt: record.startedAt ?? null,
     durationMs: record.durationMs ?? null,
-    progressAgeMs: age,
+    progressAgeMs,
     runnerAlive,
     commitWaiting,
     reportPath: record.reportPath ?? null,

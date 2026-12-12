@@ -11,6 +11,29 @@ const MAX_COUNT_KEYS = 16;
 const ACTIONS = new Set(['FIX_CODE', 'ADD_TEST', 'ADD_EVIDENCE', 'SUBMIT_CONTEXT', 'DISPUTE', 'SPLIT_CHANGE', 'WAIT', 'RESUME', 'ESCALATE']);
 const countOrNull = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
+// A dependency contains source paths and symbols. Only counters and enumerated
+// reason codes cross the observation boundary, including on legacy record reads.
+const INVALIDATIONS = new Set([
+  'first_round', 'base_changed', 'scope_mismatch', 'prior_incomplete', 'missing_proof',
+  'policy_changed', 'evidence_changed', 'objections_changed', 'context_changed',
+  'query_limit', 'no_literal_queries', 'missing_tree', 'query_removed', 'new_query',
+  'source_changed', 'consumer_changed', 'search_changed', 'negative_search_changed',
+  'too_many_matches', 'dependency_scan_incomplete',
+]);
+
+export function fixRoundCounts(value) {
+  if (!['full', 'differential'].includes(value?.mode)) return null;
+  const reasons = Array.isArray(value.invalidations) ? value.invalidations.slice(0, 32) : [];
+  return {
+    mode: value.mode,
+    facts: countOrNull(value.facts), reusedFacts: countOrNull(value.reusedFacts),
+    fullPaths: countOrNull(value.fullPaths), searchedPaths: countOrNull(value.searchedPaths),
+    missedPreviousRound: countOrNull(value.missedPreviousRound), newScope: countOrNull(value.newScope),
+    introducedByFix: countOrNull(value.introducedByFix),
+    invalidations: reasons.map(code => INVALIDATIONS.has(code) ? code : 'unknown'),
+  };
+}
+
 /**
  * The state word for a finished review. A skipped review never reached the reviewer.
  *
@@ -108,6 +131,7 @@ export function normalizeStage(stage, replay = false) {
     agent: textOrNull(entry.agent),
     status: textOrNull(entry.status),
     startedAt: textOrNull(entry.startedAt, 40),
+    lastProgressAt: textOrNull(entry.lastProgressAt, 40),
     lane: textOrNull(entry.lane),
     exitCode: finiteOrNull(entry.exitCode),
     aborted: entry.aborted === true,
@@ -159,6 +183,11 @@ export function normalizeRunRecord(record) {
     blockerCount: countOrNull(source.blockerCount),
     unresolvedCount: countOrNull(source.unresolvedCount),
     objectionCount: countOrNull(source.objectionCount),
+    fixRound: fixRoundCounts(source.fixRound),
+    reportedCostUsd: Number.isFinite(source.reportedCostUsd) && source.reportedCostUsd >= 0 ? source.reportedCostUsd : null,
+    observedToolStarts: countOrNull(source.observedToolStarts),
+    observedReadPreviews: countOrNull(source.observedReadPreviews),
+    repeatedReadPreviews: countOrNull(source.repeatedReadPreviews),
     reasons: stringList(source.reasons).slice(0, 50),
     notes: stringList(source.notes).slice(0, 50),
     startedAt: textOrNull(source.startedAt, 40),

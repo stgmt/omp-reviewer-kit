@@ -153,7 +153,8 @@ export async function followRun({ dir, runId, repoRoot = null, out, timeoutMs = 
       out(formatLivenessLine(runId, row) + (row.kind === 'exited' ? ' (interrupted)' : ''));
       return false;
     }
-    const activity = `${row.kind}|${row.stage}|${row.lane}|${Math.floor((at - started) / 30_000)}`;
+    const active = row.activeStages.map(stage => [stage.agent, stage.lane]);
+    const activity = JSON.stringify([row.kind, active, Math.floor((at - started) / 30_000)]);
     if (activity !== lastActivity && (row.stage || row.kind !== 'working' || at - started >= 30_000)) {
       out(formatLivenessLine(runId, row));
     }
@@ -281,11 +282,13 @@ export async function main(argv, { out = line => process.stdout.write(`${line}\n
     const records = await readRunRecords({ dir, repoRoot: options.repo ?? undefined });
     if (options.mode === 'status') return statusReport({ dir, records, out, json: options.json, env });
     const { reviewAnalytics } = await import('../src/domain/review-analytics.mjs');
-    const report = reviewAnalytics(records);
+    const { readAuthorEvents } = await import('../src/infra/author-metrics.mjs');
+    const events = await readAuthorEvents({ repo: options.repo, env });
+    const report = reviewAnalytics(records, events);
     const { runs, blocked, passed, proceduralFailures, medianMs, noProgress, escalations } = report.totals;
     out(options.json ? JSON.stringify(report, null, 2)
       : `${runs} settled · median ${formatDuration(medianMs)} · BLOCK ${blocked}/${passed + blocked} verdicts · procedural ${proceduralFailures} · no progress ${noProgress} · escalations ${escalations}`);
-    return records.length ? 0 : 1;
+    return records.length || events.length ? 0 : 1;
   }
 
   if (options.runId) {

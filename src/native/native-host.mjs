@@ -68,6 +68,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
   let preparedContext = null;
   let lease;
   let responseDraft;
+  let assertDeliveryBranch;
   const previewCoverage = argv[4] === '--preview-coverage';
   let reportDraft;
   let recordDraft;
@@ -87,6 +88,10 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
           : 'review: ESCALATE - stale ownership, PID may have been reused; inspect --status for ' + lease.runId);
         return 1;
       }
+    }
+    if (env.OMP_REVIEW_KIT_DELIVERY_ID) {
+      const { bindDeliveryRun } = await import('../infra/author-delivery-store.mjs');
+      assertDeliveryBranch = await bindDeliveryRun({ repo, env, runId: run.runId, preparedContext });
     }
     // A waiter owns no run: a newer failed record would hide the executor's actual verdict.
     releaseSignals = interrupts ? interruptOnSignals(run) : null;
@@ -159,6 +164,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
         }
         const identity = await captureStagedIdentity({ repo, env });
         if (!sameCommitContextScope(preparedContext.scope, identity)) throw new Error('the staged tree or HEAD changed during review');
+        assertDeliveryBranch?.();
         readPreparedCommitContext(binding);
       } catch (error) {
         return await contextChanged(error);

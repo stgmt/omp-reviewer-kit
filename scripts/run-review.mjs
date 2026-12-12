@@ -1,4 +1,4 @@
-// omp-reviewer-kit runner v0.41.0
+// omp-reviewer-kit runner v0.42.0
 // omp-reviewer-kit runner: the Node launcher of the native review. The review runs under Bun in
 // src/native/native-host.mjs because OMP's library is a Bun package. The launcher checks Bun and
 // prepares the pinned library outside the repository when a host install does not include it.
@@ -97,9 +97,18 @@ export function packageRootOf(entry) {
   }
 }
 
-function block(message) {
+async function block(message, repo, env, failure) {
   process.stderr.write(`review: BLOCK (${message})\n`);
   process.exitCode = 1;
+  if (!env?.OMP_REVIEW_KIT_DELIVERY_ID) return;
+  try {
+    const { deliveryStore } = await import('../src/infra/author-delivery-store.mjs');
+    const store = deliveryStore(repo, env);
+    const record = await store.read(env.OMP_REVIEW_KIT_DELIVERY_ID);
+    if (record.state === 'RUNNING' && record.attempt === env.OMP_REVIEW_KIT_DELIVERY_ATTEMPT && !record.runId) {
+      await store.save({ ...record, failure });
+    }
+  } catch { /* The original launcher diagnostic and failure status still stand. */ }
 }
 
 /**
@@ -446,7 +455,7 @@ async function evidenceCommand({ repo, args, env }) {
   throw new Error('usage: --evidence init | --evidence preview [--paths a.mjs,b.mjs]');
 }
 
-async function main(argv) {
+export async function main(argv) {
   const inspectModes = ['--preflight', '--prepare', '--requirements'];
   const atRoot = argv[0]?.startsWith('--');
   const repo = path.resolve(atRoot ? process.cwd() : (argv[0] ?? process.cwd()));
@@ -470,6 +479,18 @@ async function main(argv) {
       return;
     }
     env = await pinGitInvocationPaths(repo, env);
+    if (['--commit', '--resume', '--delivery-status'].includes(args[0]) || (args[0] === '--dispute' && args[1]?.startsWith('D-'))) {
+      const { authorDelivery } = await import('../src/application/author-delivery.mjs');
+      const startedAt = Date.now();
+      const root = await resolveRepositoryRoot({ repo, env });
+      const result = await authorDelivery({ repo: root, args, env, readiness, authorContextInput })
+        .catch(error => ({ state: 'REFUSED', reason: error.message }));
+      process.stdout.write(JSON.stringify(result) + '\n');
+      process.exitCode = ['COMMITTED', 'RECEIVED'].includes(result.state) ? 0 : 1;
+      await import('../src/infra/author-metrics.mjs').then(({ recordAuthorEvent }) =>
+        recordAuthorEvent({ repo: root, env, args, result, startedAt })).catch(() => {});
+      return;
+    }
     if (args[0] === '--result' || args[0] === '--dispute') {
       const { claimSnapshot, loadResponse } = await import('../src/infra/review-session.mjs');
       const root = await resolveRepositoryRoot({ repo, env });
@@ -533,7 +554,7 @@ async function main(argv) {
     probe = spawnSync(bun, ['--version'], { encoding: 'utf8', windowsHide: true });
   }
   if (probe.error || probe.status !== 0) {
-    return block(`bun is required for the native review (set OMP_REVIEW_KIT_BUN or install https://bun.sh): ${probe.error?.message ?? `exit ${probe.status}`}`);
+    return block(`bun is required for the native review (set OMP_REVIEW_KIT_BUN or install https://bun.sh): ${probe.error?.message ?? `exit ${probe.status}`}`, prepared.scope.repo, env, 'BUN_UNAVAILABLE');
   }
   if (!findLibrary()) {
     try {
@@ -542,7 +563,7 @@ async function main(argv) {
       env.OMP_REVIEW_KIT_RUNTIME_ROOT = runtime;
       env.NODE_PATH = [path.join(runtime, 'node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
     } catch (error) {
-      return block(`the OMP library (@oh-my-pi/pi-coding-agent) is not installed and its runtime could not be prepared: ${error.message}`);
+      return block(`the OMP library (@oh-my-pi/pi-coding-agent) is not installed and its runtime could not be prepared: ${error.message}`, prepared.scope.repo, env, 'RUNTIME_UNAVAILABLE');
     }
   }
   runHost({ bun, host, repo: prepared.scope.repo, env, prepared, previewCoverage });

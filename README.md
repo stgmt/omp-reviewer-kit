@@ -48,6 +48,28 @@ The hook lets the commit proceed only when the native host exits 0 and prints `r
 
 A coverage gap blocks only when it carries `severity: "blocking"` with a concrete reachable `impact`, its file class is not `test`, its per-entry `test_harness` is `present`, and the scout reports a runnable harness. Advisory gaps, `test`-class files, harness-mismatched items and impact-free gaps are recorded under `### Notes` and never block. The verdict applies this filter deterministically from the staged file-class manifest, not only from the prompt.
 
+### Commit a staged change
+
+Stage only intended files. From the repository root use the existing launcher (in this kit, `node scripts/run-review.mjs`). The optional `review-kit` package bin accepts `commit`, `resume`, `status` and `dispute` without leading dashes. No global command or hook rewrite is required.
+
+```sh
+node .omp/review-kit/run-review.mjs --commit --context author.json -m "Reject empty names"
+# If output is lost: recover the latest delivery in this worktree, or give its D-… ID.
+node .omp/review-kit/run-review.mjs --resume
+# After BLOCK: fix, test and stage your correction, then confirm unchanged intent:
+node .omp/review-kit/run-review.mjs --commit --continue <deliveryId>
+```
+
+Example author input (replace the decision and source with the real agreement):
+
+```json
+{"delivery":"complete","intent":{"status":"known","checks":[{"kind":"requirement","text":"Reject empty names","source":"owner request"}]}}
+```
+
+The first command submits that input, checks readiness and invokes Git through the normal pre-commit hook. It does not stage files. Run it as a background job; stdout is a compact JSON result, stderr carries progress. `COMMITTED` includes the Git SHA. A review PASS by itself cannot establish that Git updated the expected branch. For merges use the manual protocol below. `--delivery-status <deliveryId>` reports active stages; use `--follow <runId>` to wait for review rather than polling. An estimate requires five comparable runs and is not a deadline.
+
+A correction reuses the message and task, not the verdict. Supply `--context` again if intent, focus, evidence or scope changed; an added path requires this explicitly. Do not retry unchanged findings. To contest a finding on the same snapshot use `--dispute <deliveryId> <findingId> --evidence <file-or->` with `observation`, `counterfact`, and `evidence: [{path,line,quote}]` only. Keep the receipt and continue. Inspect `--result <runId> --json` for all decisions, objections, pending work and the full report. Stop on ESCALATE. Private delivery state lives beside private responses, not in the repository or public run telemetry.
+
 ### Prepare a change without running a model
 
 Run these commands from the repository root. In this kit's own checkout use `scripts/run-review.mjs` for the launcher.
@@ -249,6 +271,8 @@ The Node launcher (`scripts/run-review.mjs`) checks that Bun and the pinned libr
 3. Accepts the review only when the reviewer task completed successfully, yielded one Markdown report, and every mandatory stage completed. They include the Scout, a Hunter per lane, the verifier for full reviews and whenever planned for docs, and applicable evidence and maintainability stages.
 4. Writes the report and exits 0 for PASS or 1 for BLOCK. A missing or ambiguous native result is BLOCK.
 
+At most two independent tasks overlap in separate sessions. A Hunter depends on Scout; Maintainability can inspect the frozen candidate file independently. Missing required paths make a native Scout result incomplete, including on a journal read. On a linked correction the host can reuse bounded literal-reference facts after checking the base, policy, evidence, objections and the changed Git blobs, including new consumers of an earlier negative search. These are leads, not proof of completeness. `fixRound.search` counts logical search paths, not file reads or seconds. `missed_previous_round` requires a verifier explanation grounded in both trees; `new_scope` names an added review path. Neither label dismisses a finding.
+
 There is no model-routing preflight, dispatcher, re-emit or whole-review retry. The reviewer's `yield` is the only way the report leaves the agent.
 
 ## Claude Code Plugin and Target Sync
@@ -368,6 +392,8 @@ This installs five skills in `~/.agents/skills`, not a second review engine. Exi
 Repositories are not part of it on purpose. Their `.githooks/pre-commit` carries `hook-format v1` and the digest of its own body — never the release version — so a new release leaves the file byte-identical and no repository is rewritten. The review itself always runs from the installed plugin, which is what the release actually replaces. `scripts/sync-targets.mjs` therefore writes a hook once, for a repository that has none or one from before formats existed, and has nothing to do afterwards.
 
 ### When the gate runs
+
+To see what is pending without invoking tests, models or mutations, use `node scripts/release-preflight.mjs --status --json [--review <runId>]` in the originating checkout. Exit 2 means work remains (freeze, review or proof), 1 means an error or confirmed BLOCK, and 0 means the supplied review and certificate match. This observation is **not** release approval: tests are NOT_RUN and release.ready is false. Do not copy private review records into a separate export.
 
 The gate proves the catalog for one state of the bytes, so it runs once per release, on the frozen diff, after the review passed — `node scripts/release-preflight.mjs --require-frozen --recalibrate`. A review round with open findings is not a reason to recalibrate: the diff is about to change.
 

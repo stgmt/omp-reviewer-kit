@@ -8,6 +8,7 @@ import path from 'node:path';
 
 import {
   RUN_SCHEMA,
+  fixRoundCounts,
   formatDuration,
   isTerminalRun,
   normalizeRunRecord,
@@ -19,6 +20,37 @@ import { formatDiffSize } from '../domain/diff-budget.mjs';
 
 /** Minimum gap between two live rewrites of the same record, so a chatty reviewer cannot spin the disk. */
 const LIVE_WRITE_INTERVAL_MS = 1000;
+
+// Cost and started-tool counts are cumulative per TaskTool task, not deltas.
+// A rolling window can repeat the same completion across many progress events.
+// Identical same-ms completions in one task collapse conservatively. All tokens
+// are scoped to this recorder, and only numeric totals enter the run record.
+function observeTaskTotals() {
+  const costs = new Map();
+  const starts = new Map();
+  const seen = new Set();
+  const previews = new Set();
+  function update(map, key, value) {
+    map.set(key, Math.max(map.get(key) ?? 0, value));
+    return [...map.values()].reduce((total, count) => total + count, 0);
+  }
+  return (record, event) => {
+    const observation = event.taskObservation;
+    if (!observation) return;
+    const { taskName, cost, toolCount, reads } = observation;
+    const key = JSON.stringify([event.agent, event.lane, taskName]);
+    if (Number.isFinite(cost) && cost >= 0) record.reportedCostUsd = update(costs, key, cost);
+    if (Number.isSafeInteger(toolCount) && toolCount >= 0) record.observedToolStarts = update(starts, key, toolCount);
+    if (record.observedToolStarts === null && !reads.length) return;
+    for (const { token, at } of reads) {
+      if (seen.size >= 10_000) break;
+      seen.add(`${key}:${at}:${token}`);
+      previews.add(token);
+    }
+    record.observedReadPreviews = seen.size;
+    record.repeatedReadPreviews = seen.size - previews.size;
+  };
+}
 
 /**
  * A run identifier that sorts by start time and stays unique: `2026-11-01T09-12-33-120Z-a1b2c3`.
@@ -108,7 +140,15 @@ function refusalReason(refused) {
 function responseMetadata(response) {
   if (!response) return {};
   const count = value => Array.isArray(value) ? value.length : null;
+  const findings = status => Array.isArray(response.blockers) ? response.blockers.filter(row => row?.status === status).length : null;
+  const plan = response.fixRound;
   return {
+    fixRound: plan ? fixRoundCounts({
+      mode: plan.mode, facts: count(plan.facts), reusedFacts: count(plan.reusedFacts),
+      fullPaths: plan.search?.fullPaths, searchedPaths: plan.search?.searchedPaths,
+      invalidations: Array.isArray(plan.invalidations) ? plan.invalidations.map(row => row?.reason) : [],
+      missedPreviousRound: findings('missed_previous_round'), newScope: findings('new_scope'), introducedByFix: findings('introduced_by_fix'),
+    }) : null,
     taskHash: typeof response.taskId === 'string' && response.taskId.length > 0
       ? createHash('sha256').update(response.taskId).digest('hex') : null,
     previousRunHash: typeof response.previousRunId === 'string' && response.previousRunId.length > 0
@@ -121,6 +161,21 @@ function responseMetadata(response) {
     objectionCount: count(response.objections),
     noProgress: response.noProgress,
   };
+}
+
+// Only carry timestamps for an unambiguous (agent,lane) pair. In particular
+// FindingRecheck can use the verifier again. Guessing its clock would manufacture overlap.
+function completedStages(record, result) {
+  const stages = recordStages(result?.stages ?? []);
+  if (result?.journal?.hit || !record?.stages?.length) return stages;
+  for (const stage of stages) {
+    if (stage.reused) continue;
+    const matches = row => row.agent === stage.agent && row.lane === stage.lane;
+    if (stages.filter(matches).length !== 1) continue;
+    const observed = record.stages.find(matches);
+    if (observed?.startedAt) stage.startedAt = observed.startedAt;
+  }
+  return stages;
 }
 
 export function buildRunRecord({ runId, record, result, reportPath = null, reportMs = null, finishedAt, durationMs }) {
@@ -163,7 +218,7 @@ export function buildRunRecord({ runId, record, result, reportPath = null, repor
       verdictMs: result?.runSummary?.timings?.verdictMs ?? null,
       reportMs: reportMs ?? null,
     },
-    stages: recordStages(result?.stages ?? []),
+    stages: completedStages(record, result),
   });
 }
 
@@ -197,6 +252,7 @@ export function createRunRecorder({
   prune = pruneRuns,
   reconcile = reconcileRuns,
 } = {}) {
+  const observeTotals = observeTaskTotals();
   const startedMs = now();
   const runId = createRunId(startedMs);
   const dir = runsRootDir({ env, home });
@@ -287,10 +343,11 @@ export function createRunRecorder({
      * @param {object} event
      */
     async event(event) {
-      if (!event || typeof event !== 'object' || failure) return;
+      if (!event || typeof event !== 'object' || failure || isTerminalRun(record)) return;
       const agent = event.agent ?? null;
       const lane = event.lane ?? null;
       if (!agent) return;
+      observeTotals(record, event);
       const existing = record.stages.find(stage => stage.agent === agent && stage.lane === lane);
       const status = event.status ?? 'running';
       const at = now();
@@ -301,6 +358,7 @@ export function createRunRecorder({
         lane,
         status,
         startedAt: started ? new Date(at - age).toISOString() : existing?.startedAt ?? null,
+        lastProgressAt: new Date(at).toISOString(),
         durationMs: event.durationMs ?? null,
         tokens: event.tokens ?? null,
         requests: event.requests ?? null,

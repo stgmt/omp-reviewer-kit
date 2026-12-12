@@ -1,0 +1,251 @@
+import test from 'node:test';
+import { deliveryStore } from '../src/infra/author-delivery-store.mjs';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, copyFileSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const launcher = fileURLToPath(new URL('../scripts/run-review.mjs', import.meta.url));
+const context = { delivery: 'complete', intent: { status: 'known', checks: [{ kind: 'requirement', text: 'Keep only the staged line', source: 'partial index scenario' }] } };
+
+function fixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'author-round-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const cwd = path.join(root, 'project');
+  const env = { ...process.env, HOME: root, USERPROFILE: root, GIT_CONFIG_NOSYSTEM: '1' };
+  for (const key of Object.keys(env)) if (/^OMP_REVIEW_KIT_|^GIT_(DIR|INDEX_FILE|WORK_TREE|COMMON_DIR|CONFIG_GLOBAL|CONFIG_COUNT)$/u.test(key)) delete env[key];
+  env.OMP_REVIEW_KIT_RUNS_DIR = path.join(root, 'runs');
+  execFileSync('git', ['init', '-q', cwd], { env });
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+  git('config', 'user.name', 'Author');
+  git('config', 'user.email', 'author@example.org');
+  git('config', 'core.hooksPath', '.githooks');
+  writeFileSync(path.join(cwd, 'app.js'), 'export const value = 1;\n');
+  git('add', 'app.js');
+  writeFileSync(path.join(cwd, 'app.js'), 'export const value = 2;\n');
+  const run = (...args) => spawnSync(process.execPath, [launcher, ...args], { cwd, env, encoding: 'utf8', input: JSON.stringify(context) });
+  return { cwd, git, run, env };
+}
+
+test('Given a missing effective hook, when committing through the author command, then no Git commit or index expansion is possible', t => {
+  const { git, run } = fixture(t);
+  const before = git('write-tree');
+  const result = run('--commit', '--context', '-', '-m', 'deliver one line');
+  assert.equal(result.status, 1);
+  assert.equal(git('write-tree'), before);
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+  assert.equal(git('diff', '--name-only'), 'app.js');
+  assert.match(result.stdout, /HOOK_REQUIRED/u, result.stderr);
+  assert.equal(JSON.parse(result.stdout).state, 'REFUSED');
+});
+
+// Real Git and shipped hook/stub; a deterministic review producer at the plugin
+// boundary exercises the transaction, not the native model or its verdict.
+function installed(t) {
+  const fx = fixture(t);
+  const { cwd, env } = fx;
+  const root = path.dirname(path.dirname(launcher));
+  for (const [source, target] of [['githooks/pre-commit', '.githooks/pre-commit'], ['review-kit/run-review.mjs', '.omp/review-kit/run-review.mjs']]) {
+    const file = path.join(cwd, target);
+    mkdirSync(path.dirname(file), { recursive: true });
+    copyFileSync(path.join(root, 'templates', source), file);
+    chmodSync(file, 0o755);
+  }
+  env.OMP_REVIEW_KIT_PLUGIN_DIR = path.join(path.dirname(cwd), 'plugin');
+  const scripts = path.join(env.OMP_REVIEW_KIT_PLUGIN_DIR, 'scripts');
+  mkdirSync(scripts, { recursive: true });
+  const source = file => new URL(`../src/${file}.mjs`, import.meta.url).href;
+  writeFileSync(path.join(scripts, 'run-review.mjs'), `
+    import { captureStagedScope } from '${source('native/snapshot')}';
+    import { requestCommitContext } from '${source('application/commit-context')}';
+    import { bindDeliveryRun } from '${source('infra/author-delivery-store')}';
+    import { prepareResponse } from '${source('infra/review-session')}';
+    const repo = process.cwd(), env = process.env;
+    const scope = await captureStagedScope({ repo, env });
+    const preparedContext = await requestCommitContext({ scope, env });
+    const ctx = preparedContext.context;
+    const pass = !!ctx.previous_run_id;
+    const runId = '2026-12-12T21-36-03-914Z-' + (pass ? 'aaaaaa' : 'bbbbbb');
+    await bindDeliveryRun({ repo, env, runId, preparedContext });
+    const response = { treeOid: scope.treeOid, headOid: scope.headOid, taskId: ctx.task_id, round: pass ? 2 : 1,
+      verdict: pass ? 'PASS' : 'BLOCK', verdictClass: pass ? 'PASS' : 'FINDINGS', unresolved: [],
+      actions: pass ? [] : ['FIX_CODE'], blockers: pass ? [] : [{id: 'F-1', observed: 'wrong value', paths: ['app.js'], line: 1}] };
+    const draft = await prepareResponse({ repo, env, runId, response, reportPath: null });
+    await draft.publishWithRetry();
+    process.exitCode = pass ? 0 : 1;
+  `);
+  return fx;
+}
+
+test('Given a real staged subset, when a new process resumes BLOCK and continues the fix, then exactly one reviewed Git tree is committed', async t => {
+  const { run, git, cwd, env } = installed(t);
+  const store = deliveryStore(cwd, env);
+  const first = run('--commit', '--context', '-', '-m', 'commit only staged code');
+  assert.equal(first.status, 1, first.stderr);
+  const block = JSON.parse(first.stdout);
+  assert.equal(block.state, 'NEEDS_FIX', first.stdout + first.stderr);
+  assert.equal(block.remaining, 1);
+  const id = block.deliveryId;
+  assert.deepEqual(JSON.parse(run('--resume', id).stdout), block);
+  assert.deepEqual(JSON.parse(run('--resume').stdout), block);
+  const bin = fileURLToPath(new URL('../scripts/review-kit.mjs', import.meta.url));
+  const status = spawnSync(process.execPath, [bin, 'status', id], { cwd, env, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(status.stdout), block);
+  const retry = run('--commit', '--context', '-', '-m', 'new message, same tree');
+  assert.deepEqual(JSON.parse(retry.stdout), block);
+  assert.doesNotMatch(retry.stderr, /review: delivery/u);
+  assert.deepEqual(JSON.parse(run('--commit', '--continue', id).stdout), block);
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+  git('add', 'app.js');
+  const tree = git('write-tree');
+  writeFileSync(path.join(cwd, 'app.js'), 'export const value = 3;\n');
+  const fixed = run('--commit', '--continue', id);
+  assert.equal(fixed.status, 0, fixed.stdout + fixed.stderr);
+  const result = JSON.parse(fixed.stdout);
+  assert.equal(result.state, 'COMMITTED');
+  assert.equal(result.commit, git('rev-parse', 'HEAD'));
+  assert.equal(git('rev-parse', 'HEAD^{tree}'), tree);
+  assert.equal(git('diff', '--name-only'), 'app.js');
+  const saved = await store.read(id);
+  assert.match(git('reflog', '-1', '--format=%gs', 'HEAD'), new RegExp(`^review-kit ${saved.attempt}:`));
+  // Recreate loss of the wrapper between Git's ref update and final save.
+  await store.save({ ...saved, state: 'RUNNING', commit: undefined, runnerPid: -1 });
+  assert.deepEqual(JSON.parse(run('--resume', id).stdout), result);
+  assert.deepEqual(JSON.parse(run('--commit', '--continue', id).stdout), result);
+  assert.equal(git('rev-list', '--all', '--count'), '1');
+});
+
+test('Given a disputed delivery, when the author cites the staged line, then the receipt is scoped and a changed index cannot use it', t => {
+  const { run, git, cwd } = installed(t);
+  const first = JSON.parse(run('--commit', '--context', '-', '-m', 'one line').stdout);
+  const file = path.join(cwd, 'objection.json');
+  writeFileSync(file, JSON.stringify({ observation: 'review claims value equals two', counterfact: 'staged value is one', evidence: [{ path: 'app.js', line: 1, quote: 'export const value = 1;' }] }));
+  const dispute = () => run('--dispute', first.deliveryId, 'F-1', '--evidence', file);
+  const received = dispute();
+  assert.equal(received.status, 0, received.stdout + received.stderr);
+  const receipt = JSON.parse(received.stdout).receipt;
+  assert.equal(receipt.runId, first.runId);
+  assert.deepEqual(JSON.parse(dispute().stdout).receipt, receipt);
+  git('add', 'app.js');
+  const stale = dispute();
+  assert.equal(stale.status, 1);
+  assert.match(stale.stdout, /SOURCE/u);
+});
+
+test('Given two competing authors, when another owner holds the delivery lease, then commit returns WAIT without starting Git', async t => {
+  const { run, git, cwd, env } = installed(t);
+  const owner = 'D-' + 'b'.repeat(32);
+  const lease = await deliveryStore(cwd, env).claim(owner);
+  try {
+    const busy = run('--commit', '--context', '-', '-m', 'concurrent commit');
+    assert.deepEqual(JSON.parse(busy.stdout), { state: 'BUSY', deliveryId: owner, action: 'WAIT' });
+    assert.equal(git('rev-list', '--all', '--count'), '0');
+  } finally { await lease.release(); }
+});
+
+test('Given an expanded scope, when continuing, then the prior intent is not silently submitted', t => {
+  const { run, git, cwd } = installed(t);
+  const first = JSON.parse(run('--commit', '--context', '-', '-m', 'one line').stdout);
+  writeFileSync(path.join(cwd, 'another.js'), 'export const added = 42;\n');
+  git('add', 'another.js');
+  const next = run('--commit', '--continue', first.deliveryId);
+  assert.match(JSON.parse(next.stdout).reason, /SCOPE_EXPANDED/u);
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+});
+
+test('Given a foreign hook, when the author requests a commit, then it cannot manufacture COMMITTED', t => {
+  const { run, git, cwd } = installed(t);
+  writeFileSync(path.join(cwd, '.githooks/pre-commit'), '#!/bin/sh\nexit 0\n');
+  const result = run('--commit', '--context', '-', '-m', 'commit without receipt');
+  assert.equal(JSON.parse(result.stdout).reason, 'HOOK_REQUIRED');
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+});
+
+test('Given a commit command, when supplied flags or pathspecs outside its protocol, then no extra arguments reach Git', async () => {
+  const { parseDelivery } = await import('../src/application/author-delivery.mjs');
+  for (const extra of [['-a'], ['--no-verify'], ['--', 'app.js'], ['-m', 'override'], ['--context', 'other']]) {
+    assert.throws(() => parseDelivery(['--commit', '--context', '-', '-m', 'ok', ...extra]), /Invalid/u);
+  }
+});
+
+test('Given a delivery on an unborn branch, when HEAD is redirected without changing its OID, then both admission and final authorization reject it', async t => {
+  const { cwd: repo, git, env } = fixture(t);
+  const { newDeliveryId, bindDeliveryRun } = await import('../src/infra/author-delivery-store.mjs');
+  const store = deliveryStore(repo, env);
+  const id = newDeliveryId();
+  const ref = git('symbolic-ref', 'HEAD');
+  const scope = { treeOid: git('write-tree'), headOid: null };
+  const record = { id, ...scope, ref, requestId: 'snapshot', contextDigest: 'digest', state: 'RUNNING', attempt: 'nonce' };
+  await store.save(record);
+  env.OMP_REVIEW_KIT_DELIVERY_ID = id;
+  env.OMP_REVIEW_KIT_DELIVERY_ATTEMPT = record.attempt;
+  const input = { repo, env, runId: 'run', preparedContext: { id: record.requestId, contextDigest: record.contextDigest, scope } };
+  git('symbolic-ref', 'HEAD', 'refs/heads/another');
+  await assert.rejects(bindDeliveryRun(input), /branch changed/u);
+  git('symbolic-ref', 'HEAD', ref);
+  const check = await bindDeliveryRun(input);
+  check();
+  await assert.rejects(bindDeliveryRun(input), /snapshot or author context changed/u);
+  git('symbolic-ref', 'HEAD', 'refs/heads/another');
+  assert.throws(check, /branch changed/u);
+});
+
+test('Given missing Bun on the real launcher, when a new process continues, then it rechecks the runtime and preserves a safe diagnostic', t => {
+  const { run, git, env, cwd } = installed(t);
+  env.OMP_REVIEW_KIT_PLUGIN_DIR = path.dirname(path.dirname(launcher));
+  env.OMP_REVIEW_KIT_BUN = path.join(cwd, 'missing-first');
+  const first = run('--commit', '--context', '-', '-m', 'no model calls');
+  const result = JSON.parse(first.stdout);
+  assert.equal(result.reason, 'BUN_UNAVAILABLE', first.stderr);
+  assert.equal(result.action, 'RESUME');
+  assert.equal(JSON.parse(run('--resume').stdout).reason, 'BUN_UNAVAILABLE');
+  env.OMP_REVIEW_KIT_BUN = path.join(cwd, 'missing-second');
+  const retry = run('--commit', '--continue', result.deliveryId);
+  assert.match(retry.stderr, /missing-second/u);
+  assert.doesNotMatch(retry.stdout, /missing-second/u);
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+});
+
+test('Given Git rejects the message after PASS, when explicitly correcting the subject, then only the reviewed tree is committed', t => {
+  const { run, git, cwd } = installed(t);
+  const first = JSON.parse(run('--commit', '--context', '-', '-m', 'initial').stdout);
+  git('add', 'app.js');
+  const gate = path.join(cwd, '.githooks', 'commit-msg');
+  writeFileSync(gate, '#!/bin/sh\ngrep -q corrected "$1"\n');
+  chmodSync(gate, 0o755);
+  const refused = JSON.parse(run('--commit', '--continue', first.deliveryId).stdout);
+  assert.equal(refused.state, 'INTERRUPTED');
+  assert.equal(refused.reason, 'GIT_REJECTED_AFTER_PASS');
+  assert.equal(refused.verdict, 'PASS');
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+  const ok = run('--commit', '--continue', first.deliveryId, '-m', 'corrected');
+  assert.equal(JSON.parse(ok.stdout).state, 'COMMITTED', ok.stderr);
+  assert.equal(git('show', '-s', '--format=%s'), 'corrected');
+});
+
+test('Given a reduced index, when continuing, then the removed path requires explicit confirmation', t => {
+  const { run, git, cwd } = installed(t);
+  writeFileSync(path.join(cwd, 'extra.js'), 'export const extra = 1;\n');
+  git('add', 'extra.js');
+  const first = JSON.parse(run('--commit', '--context', '-', '-m', 'two paths').stdout);
+  git('rm', '--cached', '--', 'extra.js');
+  assert.match(JSON.parse(run('--commit', '--continue', first.deliveryId).stdout).reason, /SCOPE_REDUCED/u);
+});
+
+test('Given a dead owner without a response, when resuming, then it is recoverable unless a Git lock remains', async t => {
+  const { run, cwd, env } = installed(t);
+  const id = JSON.parse(run('--commit', '--context', '-', '-m', 'one line').stdout).deliveryId;
+  const store = deliveryStore(cwd, env);
+  const lost = { ...await store.read(id), state: 'RUNNING', runId: undefined, runnerPid: -1 };
+  await store.save(lost);
+  assert.equal(JSON.parse(run('--resume', id).stdout).action, 'RESUME');
+  assert.equal((await store.read(id)).state, 'INTERRUPTED');
+  assert.equal(JSON.parse(run('--commit', '--continue', id).stdout).state, 'NEEDS_FIX');
+  await store.save(lost);
+  writeFileSync(path.join(cwd, '.git', 'index.lock'), '');
+  const stopped = JSON.parse(run('--resume', id).stdout);
+  assert.equal(stopped.action, 'ESCALATE');
+  assert.equal(stopped.reason, 'INDEX_LOCK_WITHOUT_OWNER');
+});
