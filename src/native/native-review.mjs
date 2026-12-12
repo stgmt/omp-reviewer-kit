@@ -337,13 +337,13 @@ export async function runNativeReview({
       evidenceManifest = baseEvidence.manifest ?? null;
       const stored = stageJournal ? await stageJournal.read(EVIDENCE_STAGE) : null;
       // The reconciliation cache answers the same question across commits: same base revision,
-      // same records bytes, same changed test files. A hit reuses the settled result (the host
+      // same records bytes, same staged bytes. A hit reuses the settled result (the host
       // filter below still applies per commit); a miss runs the stage once and stores it.
-      const cacheTestFiles = await changedTestFiles(dir, fileClasses, changedPaths);
+      const cacheFiles = await changedFiles(dir, changedPaths);
       const cacheKey = evidenceCacheKey({
         baseSha: baseEvidence.baseSha ?? null,
         recordsSha256: baseEvidence.sha256,
-        testFiles: cacheTestFiles,
+        files: cacheFiles,
       });
       const cacheDir = evidenceCacheDir({ env });
       evidenceCache = { key: cacheKey, hit: false, journalHit: false };
@@ -914,26 +914,23 @@ function summarizeMaintainability({ policy, skipped, reason, analysis }) {
 }
 
 /**
- * The changed test-class files of the snapshot with their staged bytes — the assertion surface the
- * reconciliation cache key is taken over. A file that cannot be read is left out (a miss re-runs
- * the stage; a wrong hit never can, because the key then differs).
+ * Every changed file of the snapshot with its staged bytes (base64, so binary files hash by their
+ * real bytes) — the full staged surface the reconciliation cache key is taken over. A path with
+ * no file in the snapshot (a staged deletion) still enters the key by name with an absent marker,
+ * so two different deletion-only states never share a key.
  *
  * @param {string} snapshotDir
- * @param {Array<{ path: string, fileClass: string }>} fileClasses
  * @param {string[]} changedPaths
  * @returns {Promise<Array<{ path: string, content: string }>>}
  */
-async function changedTestFiles(snapshotDir, fileClasses, changedPaths) {
-  const classes = new Map((Array.isArray(fileClasses) ? fileClasses : []).map(entry => [entry.path, entry.fileClass]));
-  const testPaths = (Array.isArray(changedPaths) ? changedPaths : [])
-    .filter(file => classes.get(file) === 'test')
-    .sort();
+async function changedFiles(snapshotDir, changedPaths) {
+  const paths = [...(Array.isArray(changedPaths) ? changedPaths : [])].sort();
   const files = [];
-  for (const file of testPaths) {
+  for (const file of paths) {
     try {
-      files.push({ path: file, content: await readFile(path.join(snapshotDir, file), 'utf8') });
+      files.push({ path: file, content: (await readFile(path.join(snapshotDir, file))).toString('base64') });
     } catch {
-      // Unreadable in the snapshot: excluded from the key, so the stage re-runs.
+      files.push({ path: file, content: '<absent>' });
     }
   }
   return files;

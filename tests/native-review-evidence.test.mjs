@@ -53,7 +53,7 @@ async function stagedRepo({ includeUnchangedTest = false } = {}) {
 
 async function stagedRepoWithEvidence(records, options = {}) {
   const repo = await stagedRepo(options);
-  const manifest = { schema: 'review-evidence@1', scope: ['feature.mjs'], records: 'records.json', sha256: sha256(records), source: 'human' };
+  const manifest = { schema: 'review-evidence@1', scope: options.scope ?? ['feature.mjs'], records: 'records.json', sha256: sha256(records), source: 'human' };
   await mkdir(path.join(repo, 'evidence'), { recursive: true });
   await writeFile(path.join(repo, 'evidence', 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   await writeFile(path.join(repo, 'evidence', 'records.json'), records);
@@ -450,6 +450,77 @@ test('Given the same evidence question twice with the journal off, When the revi
     assert.equal(second.evidenceCache?.hit, true, 'the identical question is a cache hit');
     assert.equal(secondCalls.includes('Evidence'), false, 'a cache hit does not re-run the reconciler');
     assert.equal(second.verdict.pass, true, second.verdict.reasons.join('; '));
+
+    // A changed staged byte is a different question: the key is taken over every changed file,
+    // not only test-class files, so the reconciler runs again instead of answering from cache.
+    await writeFile(path.join(repo, 'feature.mjs'), 'export const feature = 3;\n');
+    git(repo, ['add', 'feature.mjs']);
+    const thirdCalls = [];
+    const third = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, thirdCalls) });
+    assert.equal(third.evidenceCache?.hit, false, 'a changed staged byte misses the cache');
+    assert.ok(thirdCalls.includes('Evidence'), 'the changed question re-runs the evidence stage');
+    assert.equal(third.verdict.pass, true, third.verdict.reasons.join('; '));
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given a staged deletion and then the same path restored empty, When the review runs twice, Then the absent marker keeps the cache keys apart and the evidence stage re-runs', async () => {
+  const repo = await stagedRepoWithEvidence('records\n', { scope: ['feature.mjs', 'base.mjs'] });
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const env = {
+      OMP_REVIEW_KIT_JOURNAL: 'off',
+      OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'evidence-cache'),
+    };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+
+    git(repo, ['rm', '-q', 'base.mjs']);
+    const firstCalls = [];
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, firstCalls) });
+    assert.equal(first.evidenceCache?.hit, false, 'a staged deletion misses the empty cache');
+    assert.ok(firstCalls.includes('Evidence'), 'the evidence stage runs for the deletion state');
+
+    // The identical changed-path set, but the path now exists with empty content: without the
+    // absent marker (or with an empty-string content) the two keys would collide.
+    await writeFile(path.join(repo, 'base.mjs'), '');
+    git(repo, ['add', 'base.mjs']);
+    const secondCalls = [];
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, secondCalls) });
+    assert.equal(second.evidenceCache?.hit, false, 'an emptied file is a different question than a deletion');
+    assert.ok(secondCalls.includes('Evidence'), 'the evidence stage runs again for the emptied file');
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Given staged binary bytes that differ only in invalid UTF-8 runs, When the review runs twice, Then the cache keys differ and the evidence stage re-runs', async () => {
+  const repo = await stagedRepoWithEvidence('records\n', { scope: ['feature.mjs', 'data.bin'] });
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const env = {
+      OMP_REVIEW_KIT_JOURNAL: 'off',
+      OMP_REVIEW_KIT_EVIDENCE_CACHE_DIR: path.join(parent, 'evidence-cache'),
+    };
+    const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'records', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
+
+    await writeFile(path.join(repo, 'data.bin'), Buffer.from([0xff, 0x80]));
+    git(repo, ['add', 'data.bin']);
+    const firstCalls = [];
+    const first = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, firstCalls) });
+    assert.equal(first.evidenceCache?.hit, false, 'the first binary state misses the empty cache');
+    assert.ok(firstCalls.includes('Evidence'), 'the evidence stage runs for the first binary state');
+
+    // Both byte strings decode to the same lossy UTF-8 text; only the raw bytes (base64 into the
+    // key) keep the two questions apart.
+    await writeFile(path.join(repo, 'data.bin'), Buffer.from([0xff, 0x81]));
+    git(repo, ['add', 'data.bin']);
+    const secondCalls = [];
+    const second = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: stageRunnerWithEvidence(evidence, secondCalls) });
+    assert.equal(second.evidenceCache?.hit, false, 'differing invalid bytes are a different question, not a cache hit');
+    assert.ok(secondCalls.includes('Evidence'), 'the evidence stage runs again for the second binary state');
   } finally {
     await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

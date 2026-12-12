@@ -28,6 +28,24 @@ test('Given a changed records hash, base or test byte, When the key is taken, Th
   assert.notEqual(evidenceCacheKey({ ...base, testFiles: [{ path: 'x_test.go', content: 'assert 2\n' }] }), key);
 });
 
+test('Given both files and testFiles inputs, When the key is taken, Then the staged-files list wins', () => {
+  const files = [{ path: 'feature.mjs', content: 'staged\n' }];
+  const both = evidenceCacheKey({ baseSha: base.baseSha, recordsSha256: base.recordsSha256, files, testFiles: base.testFiles });
+  const filesOnly = evidenceCacheKey({ baseSha: base.baseSha, recordsSha256: base.recordsSha256, files });
+  assert.equal(both, filesOnly);
+});
+
+test('Given a changed non-test file byte, When the key is taken over all staged files, Then it differs', () => {
+  const files = [{ path: 'feature.mjs', content: 'export const feature = 2;\n' }];
+  const key = evidenceCacheKey({ baseSha: base.baseSha, recordsSha256: base.recordsSha256, files });
+  const other = evidenceCacheKey({
+    baseSha: base.baseSha,
+    recordsSha256: base.recordsSha256,
+    files: [{ path: 'feature.mjs', content: 'export const feature = 3;\n' }],
+  });
+  assert.notEqual(other, key, 'the reconciler reads the changed code too, so its bytes are part of the question');
+});
+
 test('Given a stored result, When it is read back, Then the same result returns; a malformed entry is a miss', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'evidence-cache-'));
   try {

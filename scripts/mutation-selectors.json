@@ -5139,7 +5139,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c3433f44b072dd9c9fe113fd1825a4b31012b8bf94063da0e5ad5e18bc564f27",
-      "testHash": "4337ffcb503e5eaa04648418afb2cd4a954f0ed29c670ef231a7a6415f4da976"
+      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
     },
     "native-review-evidence-citations-dropped": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5148,7 +5148,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8421d4eb32d070b0732aa67211ad9056ddd8ea3946081f3cb3d3e91173974ae9",
-      "testHash": "4337ffcb503e5eaa04648418afb2cd4a954f0ed29c670ef231a7a6415f4da976"
+      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
     },
     "evidence-task-records-hash": {
       "testFile": "tests/evidence-verdict.test.mjs",
@@ -5175,7 +5175,7 @@
       ],
       "ancestors": [],
       "mutantHash": "5eb67e8c66e12d579a1bf6f246a95cae3ab4e9e81e56af592e8a062f56c8418b",
-      "testHash": "4337ffcb503e5eaa04648418afb2cd4a954f0ed29c670ef231a7a6415f4da976"
+      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
     },
     "manifest-invalid-json-null": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5229,7 +5229,7 @@
       ],
       "ancestors": [],
       "mutantHash": "4961916e07833f92592f674fdd9c1a13a2cbe2ed5a27dff6c588a1427b978671",
-      "testHash": "4337ffcb503e5eaa04648418afb2cd4a954f0ed29c670ef231a7a6415f4da976"
+      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
     },
     "manifest-evidence-git-env-dropped": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5247,7 +5247,7 @@
       ],
       "ancestors": [],
       "mutantHash": "36562372d52a7266cbf7267ccc7a0b874287c68cea3ba00533a4f4ce494983e7",
-      "testHash": "4337ffcb503e5eaa04648418afb2cd4a954f0ed29c670ef231a7a6415f4da976"
+      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
     },
     "native-review-evidence-unborn-head-mislabeled": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5256,7 +5256,7 @@
       ],
       "ancestors": [],
       "mutantHash": "71e3165790ac16277bde55265181e2816c819aaca4bb6959521de7342ec9cb0f",
-      "testHash": "4337ffcb503e5eaa04648418afb2cd4a954f0ed29c670ef231a7a6415f4da976"
+      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
     },
     "evidence-citation-missing-test-accepted": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5311,6 +5311,24 @@
       "ancestors": [],
       "mutantHash": "e8fe93fb84ce14c7a126c8db3f285f5adc30a052fc2718ca6dea234a24b81f7d",
       "testHash": "44d9ea932b1b292307a5412c00a861053813d0c13d200255193e86ceb2532c3e"
+    },
+    "evidence-cache-absent-path-dropped": {
+      "testFile": "tests/native-review-evidence.test.mjs",
+      "tests": [
+        "Given a staged deletion and then the same path restored empty, When the review runs twice, Then the absent marker keeps the cache keys apart and the evidence stage re-runs"
+      ],
+      "ancestors": [],
+      "mutantHash": "6de4f8340bbd45fbfb12547f8ad7ab73bbd64430e2be333f853c36b6a97a152a",
+      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
+    },
+    "evidence-cache-binary-lossy-encoding": {
+      "testFile": "tests/native-review-evidence.test.mjs",
+      "tests": [
+        "Given staged binary bytes that differ only in invalid UTF-8 runs, When the review runs twice, Then the cache keys differ and the evidence stage re-runs"
+      ],
+      "ancestors": [],
+      "mutantHash": "8e12c6d43b904ee20411f6f21787058090a7c4ce93a5fff43ea3ebeb89c4fbc2",
+      "testHash": "96a9ff9aac772ee5ca1089135324116077b7082ae1e7912e919acf516a654ea6"
     }
   }
 }

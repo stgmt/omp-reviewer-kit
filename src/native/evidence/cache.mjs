@@ -1,6 +1,6 @@
 // The reconciliation cache: one structured reconciler result per exact evidence question.
-// The key is (base revision, records sha256, digest of the changed test files' bytes): an
-// identical repeat — the same tests judged against the same measured records from the same base —
+// The key is (base revision, records sha256, digest of every changed file's staged bytes): an
+// identical repeat — the same staged bytes judged against the same measured records from the same base —
 // must not pay for the same model stage again, and a hit/miss is recorded like every other reuse
 // decision. Fail-open by construction: a cache that cannot be read or written costs a re-run,
 // never a verdict.
@@ -26,16 +26,18 @@ export function evidenceCacheDir({ env = process.env } = {}) {
 
 /**
  * The key of one reconciliation question: the base revision the records were read from, the
- * records' own sha256, and a digest over the changed test files (path + bytes, sorted). Two
- * questions that differ in any part differ in key; a production-only neighbour commit that leaves
- * every test file untouched asks the same question as its predecessor.
+ * records' own sha256, and a digest over the changed files (path + bytes, sorted). The reconciler
+ * reads the staged code as well as the tests, so every changed byte is part of the question; two
+ * questions that differ in any part differ in key. (The key must not be weaker than the question:
+ * two fixture repositories committed inside the same second share a HEAD sha, and a key taken over
+ * test-class files alone returned another review's verdict for them.)
  *
- * @param {{ baseSha?: string|null, recordsSha256?: string|null, testFiles?: Array<{ path: string, content: string }> }} input
+ * @param {{ baseSha?: string|null, recordsSha256?: string|null, files?: Array<{ path: string, content: string }>, testFiles?: Array<{ path: string, content: string }> }} input
  * @returns {string}
  */
-export function evidenceCacheKey({ baseSha = null, recordsSha256 = null, testFiles = [] } = {}) {
+export function evidenceCacheKey({ baseSha = null, recordsSha256 = null, files = null, testFiles = [] } = {}) {
   const parts = [String(baseSha ?? ''), String(recordsSha256 ?? '')];
-  const sorted = [...(Array.isArray(testFiles) ? testFiles : [])]
+  const sorted = [...(Array.isArray(files) ? files : Array.isArray(testFiles) ? testFiles : [])]
     .filter(entry => entry && typeof entry.path === 'string')
     .sort((a, b) => a.path.localeCompare(b.path));
   for (const entry of sorted) parts.push(entry.path, String(entry.content ?? ''));
