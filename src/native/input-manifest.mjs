@@ -18,7 +18,12 @@ function git({ repo, env }, args, input, maxBuffer) {
       cwd: repo, env: { ...(env ?? process.env), GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
       windowsHide: true, encoding: 'buffer', timeout: 8000, maxBuffer,
     }, (error, stdout) => error ? reject(error) : resolve(stdout));
-    child.stdin?.on('error', reject);
+    // A child that never reads stdin (ls-tree) may exit before the EOF write
+    // lands; on Linux that write raises EPIPE even for empty input. The exit
+    // code and the exact-output checks in blobs() decide the result, so a
+    // stdin write error must not reject an otherwise successful command. A
+    // truncated batch still fails the length check below.
+    child.stdin?.on('error', () => {});
     child.stdin?.end(input);
   });
 }
