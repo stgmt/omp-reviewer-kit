@@ -1,6 +1,8 @@
 // An explanation of the host decision, never another decision engine. Persist separately from telemetry.
 import { createHash } from 'node:crypto';
 import { POLICY_DIGEST, POLICY_VERSION, RULES } from './review-policy.mjs';
+import { assertionLedger } from './review-assertions.mjs';
+export { compactBlockers } from './review-assertions.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const text = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
@@ -26,12 +28,34 @@ function describe({ rule, item, paths = [], source }) {
   };
 }
 
+// Carry questions, not proofs. An interrupted round may have no fresh blockers
+// at all, so include outstanding rechecks even before session normalization.
+export function openAssertions(previous) {
+  const ledger = previous?.assertions;
+  if (!ledger) return [];
+  const open = new Set([...(previous.pendingRechecks ?? []), ...(previous.blockers ?? [])]
+    .filter(row => row.rule === 'evidence').map(row => row.id));
+  const current = ledger.entries.filter(entry => open.has(entry.id) && (entry.stable || entry.anchor))
+    .map(({ id, identity, proof, anchor }) => ({ id, identity, line: proof.line, anchor }));
+  return [...current, ...(ledger.pending ?? []).filter(entry => open.has(entry.id))];
+}
+
 // A linked round is explicit. Absence, including a clean but narrower diff, does not establish a fix.
-function compareRound({ previous, rechecks, findings, objections }) {
+function compareRound({ previous, rechecks, findings, objections, assertions }) {
   const history = [];
-  const prior = new Map((previous?.blockers ?? []).map(item => [item.id, item]));
+  const prior = new Map([...(previous?.pendingRechecks ?? []), ...(previous?.blockers ?? [])].map(item => [item.id, item]));
   const now = new Map(findings.map(item => [item.id, item]));
-  const decisions = new Map(rechecks.filter(item => text(item.evidence)).map(item => [item.finding_id, item]));
+  const decisions = new Map();
+  for (const item of rechecks) {
+    if (!item?.finding_id) continue;
+    const valid = !decisions.has(item.finding_id) && typeof item.evidence === 'string' && text(item.evidence);
+    decisions.set(item.finding_id, valid ? item : null);
+  }
+  for (const { id, verified, proof } of assertions.entries) {
+    if (verified && prior.get(id)?.rule === 'evidence' && !decisions.has(id) && !objections.some(o => o.findingId === id)) {
+      decisions.set(id, { status: 'fixed', evidence: `${proof.baseSha}:${proof.recordId}` });
+    }
+  }
   for (const item of now.values()) {
     item.status = prior.has(item.id) ? 'still_present' : item.status ?? 'new';
     if (!prior.has(item.id) && prior.has(item.relatedId)) item.status = 'introduced_by_fix';
@@ -60,8 +84,16 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
   const unresolved = [];
   const actions = new Set();
   const checks = evidence?.checks ?? [];
-  for (const item of checks) {
-    if (item.verdict !== 'ok') findings.push(describe({ rule: 'evidence', item }));
+  const assertions = assertionLedger(evidence, { treeOid, headOid, round: (previous?.round ?? 0) + 1 });
+  for (const [index, item] of checks.entries()) {
+    if (item.verdict === 'ok') continue;
+    const { id, stable } = assertions.entries[index];
+    const unchanged = stable && fixRound?.mode === 'differential' && fixRound.previousTreeOid === previous?.treeOid
+      && previous?.fixRound?.paths?.includes(item.test_path) && Array.isArray(fixRound.changedPaths) && !fixRound.changedPaths.includes(item.test_path);
+    findings.push({ ...describe({ rule: 'evidence', item }),
+      ...(unchanged ? { origin: { kind: 'unchanged_test', treeOid: previous.treeOid, path: item.test_path,
+        priorCheck: previous.assertions?.entries?.find(entry => entry.id === id)?.verdict ?? 'not_identified' } } : {}),
+      ...attribution.get(item), id });
   }
   for (const { kind, reason } of verdict.causes ?? []) {
     if (kind === 'evidence') {
@@ -75,7 +107,11 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
   if (!verdict.pass && !findings.length && !unresolved.length) {
     unresolved.push(describe({ rule: 'procedural', item: { reason: verdict.reasons.join('; ') } }));
   }
-  const round = compareRound({ previous, rechecks, findings, objections });
+  const round = compareRound({ previous, rechecks, findings, objections, assertions });
+  if (round.pendingRechecks.length) {
+    const pending = new Set(round.pendingRechecks.map(item => item.id));
+    assertions.pending = openAssertions(previous).filter(item => pending.has(item.id));
+  }
   for (const entry of round.blockers) actions.add(RULES[entry.rule].action);
   if (round.blockers.length) actions.add('DISPUTE');
   if (unresolved.length) actions.add('RESUME');
@@ -84,7 +120,7 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
     version: POLICY_VERSION, policyDigest: POLICY_DIGEST, headOid, treeOid, taskId, previousRunId: previous?.runId ?? null,
     round: (previous?.round ?? 0) + 1, verdict: verdict.verdict, verdictClass: verdict.verdictClass ?? null,
     ...(fixRound ? { fixRound } : {}),
-    ...round, stopAutomatic, actions: stopAutomatic ? ['ESCALATE', ...actions] : [...actions], unresolved, notChecked: [...new Set([...notChecked, ...unresolved.map(entry => entry.observed)])],
+    ...round, assertions, stopAutomatic, actions: stopAutomatic ? ['ESCALATE', ...actions] : [...actions], unresolved, notChecked: [...new Set([...notChecked, ...unresolved.map(entry => entry.observed)])],
     unexpectedAnswers: answers.filter(answer => !objections.some(row => row.id === answer?.objection_id)),
     decisions, objections: objections.map(({ id, hash, findingId }) => ({ id, hash, findingId, answers: answers.filter(answer => answer?.objection_id === id) })),
   };

@@ -1,0 +1,88 @@
+// A private, explanatory ledger, not another source of truth for the verdict.
+// v1 mirrors the exact scalar equality contract of the evidence reconciler.
+import { createHash } from 'node:crypto';
+
+const schema = 'review-assertions@1';
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const key = parts => 'F-' + createHash('sha256').update(JSON.stringify([schema, 'evidence', ...parts])).digest('hex').slice(0, 24);
+
+export const assertionSite = line => nonempty(line) ? key(['site', line.trim()]) : undefined;
+
+function scalar(type, value) {
+  if (type === 'string') return typeof value === 'string' ? value : undefined;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return; }
+  }
+  if (type === 'boolean' && typeof value === 'boolean') return value;
+  if (type === 'number' && Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))) return value;
+}
+
+// Keep case, punctuation, whitespace and string literals. Never infer a field, test
+// or provider from free text or from where the model found a measurement.
+function requirement(row) {
+  const { test_path: path, test_name: test, scenario, behavior_kind: behavior, field, value_type: type,
+    operator = 'eq', unit, subject, provider } = row;
+  const expected = scalar(type, row.expected);
+  if (![path, scenario, field, unit, operator].every(nonempty) || expected === undefined
+    || !['internal-test', 'external-provider', 'deployment-execution'].includes(behavior)
+    || (behavior === 'internal-test' && !nonempty(test)) || (behavior === 'external-provider' && !nonempty(provider))
+    || [subject, provider, test].some(value => value !== undefined && !nonempty(value))) return null;
+  // The v1 agent did not emit subject/operator. When the host has the
+  // assertion itself, distinguish otherwise identical checks on different
+  // receivers/operators without trying to infer the language from prose.
+  const site = (!subject || !row.operator) ? assertionSite(row.assertion) : undefined;
+  return { path, test, scenario, behavior, subject, provider, field, operator, type, expected, unit, site };
+}
+
+export function assertionLedger(evidence, { treeOid, headOid, round }) {
+  const checks = evidence?.checks ?? [];
+  const identities = checks.map(requirement);
+  const keys = identities.map(value => value && key([value]));
+  const counts = new Map();
+  for (const id of keys) counts.set(id, (counts.get(id) ?? 0) + 1);
+  const entries = checks.map((row, i) => {
+    const identity = identities[i];
+    // Two sites with an identical tuple could be distinct assertions. Use a
+    // round-local handle for each occurrence; never match them by array position.
+    // Host source previews are capped at 200 characters. A matching prefix
+    // is not sufficient to establish identity across revisions.
+    const stable = !!identity && counts.get(keys[i]) === 1 && !(identity.site && row.assertion.length >= 200);
+    const id = stable ? keys[i] : key(['local', headOid, treeOid, round, i, identity, row.test_path, row.test_name,
+      row.behavior_kind, row.scenario, row.field, row.value_type, row.expected, row.unit, row.provider, row.operator, row.subject]);
+    const proof = { baseSha: evidence.baseSha ?? null, recordId: row.record_id ?? null, line: row.test_line ?? null };
+    const verified = stable && row.verdict === 'ok' && identity.operator === 'eq' && !evidence.incomplete
+      && evidence.provenance === 'base' && nonempty(proof.recordId) && nonempty(proof.baseSha) && proof.baseSha === headOid
+      && Number.isSafeInteger(proof.line) && proof.line > 0
+      && row.deterministic === `exact observation ${identity.field}` && !row.missing_fields?.length
+      && scalar(identity.type, row.observed) === identity.expected;
+    return { id, stable, identity, proof, verdict: row.verdict, verified };
+  });
+  return { schema, entries };
+}
+
+// The display key never participates in history or objection handling. Old
+// responses do not contain typed facts; their literal trigger is a label only.
+export function compactBlockers(response) {
+  const assertions = response.assertions;
+  const entries = new Map((assertions?.schema === schema ? assertions.entries : []).map(entry => [entry.id, entry]));
+  const groups = new Map();
+  for (const row of response.blockers) {
+    const { id, rule, line, status } = row;
+    const path = row.paths?.[0];
+    const entry = entries.get(id);
+    const fact = entry?.identity;
+    let label = id;
+    if (rule === 'evidence' && status !== 'disputed' && row.paths?.length === 1 && nonempty(path)) {
+      if (entry?.stable) label = JSON.stringify([rule, path, status, row.disposition, fact.test, fact.scenario, fact.behavior, fact.subject, fact.provider]);
+      else if (!assertions && nonempty(row.trigger)) label = JSON.stringify([rule, path, status, row.disposition, row.trigger]);
+    }
+    if (!groups.has(label)) groups.set(label, { id, rule, path, line, status, count: 0, ids: [],
+      problem: String(row.observed ?? '').slice(0, 180), doneWhen: String(row.closingCheck ?? '').slice(0, 180),
+      ...(rule === 'evidence' ? { scenario: fact?.scenario ?? row.trigger, test: fact?.test, fields: [] } : {}) });
+    const group = groups.get(label);
+    group.ids.push(id);
+    group.count++;
+    if (group.fields) group.fields.push(fact?.field ?? row.symbol ?? null);
+  }
+  return [...groups.values()];
+}

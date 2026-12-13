@@ -14,7 +14,8 @@ async function fixture(t) {
   const git = (args, input) => execFileSync('git', args, { cwd: repo, input, encoding: 'utf8' }).trim();
   git(['init', '--bare', '-q']);
   const tree = files => git(['mktree'], Object.entries(files).map(([file, body]) =>
-    `100644 blob ${git(['hash-object', '-w', '--stdin'], body)}\t${file}\n`).join(''));
+    typeof body === 'string' ? `100644 blob ${git(['hash-object', '-w', '--stdin'], body)}\t${file}\n`
+      : `040000 tree ${tree(body)}\t${file}\n`).join(''));
   const baseTreeOid = tree({});
   const headOid = 'a'.repeat(40);
   const source = { 'api.js': 'export function saveOrder(order) { return order.id; }\n', 'fix.js': 'throw Error();\n' };
@@ -32,8 +33,52 @@ async function fixture(t) {
       config: 'cfg', evidenceIdentity: 'base', receipts: [], changedPaths: Object.keys(files), ...overrides });
     return { taskId: 'ticket', repoIdentity: repo, verdict: 'BLOCK', verdictClass: 'FINDINGS', treeOid, headOid, fixRound, blockers: [{ id: 'F-1' }], unresolved: [], notChecked: [] };
   }
-  return { review, source, repo, identity, context, headOid, tree, baseTreeOid };
+  return { review, source, repo, identity, context, headOid, tree, baseTreeOid, git };
 }
+
+test('Only verified evidence-only commits can bridge a correction, and their changed blobs still invalidate negative searches', async t => {
+  const { repo, source, tree, git, context, identity } = await fixture(t);
+  const { sha256 } = await import('../src/native/evidence/manifest.mjs');
+  const revision = (records, parent, extra = {}) => {
+    const manifest = { schema: 'review-evidence@1', provider: 'local', records: 'records.md', sha256: sha256(records), scope: ['**'] };
+    const files = { ...extra, evidence: { 'manifest.json': JSON.stringify(manifest), 'records.md': records } };
+    const baseTreeOid = tree(files);
+    const headOid = git(['-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', '-c', 'commit.gpgSign=false',
+      'commit-tree', baseTreeOid, ...(parent ? ['-p', parent] : []), '-m', 'measure']);
+    const treeOid = tree({ ...files, ...source });
+    const diff = Buffer.from(git(['diff', '--no-ext-diff', baseTreeOid, treeOid]) + '\n');
+    return { repo, headOid, baseTreeOid, treeOid, diff, changedPaths: Object.keys(source), context, identity,
+      config: 'cfg', receipts: [], evidenceIdentity: `valid:${manifest.sha256}:${JSON.stringify(manifest)}` };
+  };
+  const blocked = async (input, previous) => ({ repoIdentity: identity.repoIdentity, taskId: context.task_id,
+    headOid: input.headOid, treeOid: input.treeOid, verdict: 'BLOCK', verdictClass: 'FINDINGS', blockers: [{ rule: 'evidence' }],
+    unresolved: [], notChecked: [], fixRound: await planFixRound({ ...input, previous }) });
+  const base = revision('original');
+  const previous = await blocked(base);
+  const updated = revision('measured', base.headOid);
+  const linked = await blocked(updated, previous);
+  assert.equal(linked.fixRound.mode, 'differential');
+  assert.deepEqual(linked.fixRound.changedPaths, ['evidence/manifest.json', 'evidence/records.md']);
+  assert.deepEqual(linked.fixRound.reusedFacts, [{ path: 'api.js', symbol: 'saveOrder', references: [] }]);
+  assert.equal(linked.fixRound.evidenceCommits, 1);
+  assert.notEqual(linked.fixRound.inputs.base, previous.fixRound.inputs.base);
+  assert.notEqual(linked.fixRound.inputs.evidence, previous.fixRound.inputs.evidence);
+  assert.notEqual(linked.fixRound.receipt, previous.fixRound.receipt);
+  const mention = revision('saveOrder is now measured', updated.headOid);
+  const changed = await blocked(mention, linked);
+  assert.equal(changed.fixRound.mode, 'differential');
+  assert.deepEqual(changed.fixRound.reusedFacts, []);
+  assert.deepEqual(changed.fixRound.facts[0].references, ['evidence/records.md']);
+  assert.ok(changed.fixRound.invalidations.some(row => row.reason === 'negative_search_changed'));
+  const code = revision('third', updated.headOid, { 'service.js': 'changed' });
+  for (const input of [code, revision('fourth', code.headOid), { ...updated, receipts: ['dispute'] },
+    { ...updated, evidenceIdentity: 'waived' }, { ...updated, baseTreeOid: base.baseTreeOid },
+    { ...updated, context: { ...context, focus: ['other'] } }, { ...updated, config: 'changed' }]) {
+    const { fixRound } = await blocked(input, previous);
+    assert.equal(fixRound.mode, 'full');
+    assert.deepEqual(fixRound.reusedFacts, []);
+  }
+});
 
 test('Given no external saveOrder reference, a local fix reuses that search but a new consumer invalidates its absence', async t => {
   const { review, source } = await fixture(t);
@@ -145,6 +190,16 @@ test('Given two linked frozen snapshots, native review shares a literal fact but
     assert.match(task, /"reusedCount":1/, name);
   }
   assert.match(second.text, /Previous witness: api.js:1/);
+  // Hold current snapshot, blocker list and submitted context fingerprint constant.
+  // A different predecessor proof must not replay even an otherwise settled result.
+  const alternate = { ...first.response, fixRound: { ...first.response.fixRound, receipt: 'broken' } };
+  (await prepareResponse({ repo, env, runId: 'alternate', response: alternate, reportPath: 'r.md' })).publish();
+  calls.length = 0;
+  const third = await run({ ...source, 'fix.js': 'export default true;' }, 'alternate');
+  assert.notEqual(third.journal.key, second.journal.key);
+  assert.equal(third.journal.hit, false);
+  assert.equal(third.response.fixRound.mode, 'full');
+  assert.ok(calls.some(call => call.name === 'ContextScout'));
 });
 
 test('Given a consumer edit, deletion, addition and an unrelated fix, differential search equals cold search and reopens fewer paths', async t => {

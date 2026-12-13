@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const GIT_BUFFER = 512 * 1024 * 1024;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const isGitOid = value => typeof value === 'string' && OBJECT_ID.test(value);
 
 /** Git always receives the caller's environment, including a commit hook's alternate index. */
 export async function runStagedGit(repo, env, args, maxBuffer = GIT_BUFFER) {
@@ -27,7 +28,7 @@ export async function runStagedGit(repo, env, args, maxBuffer = GIT_BUFFER) {
 
 function objectId(stdout) {
   const oid = stdout.toString('utf8').trim();
-  if (!OBJECT_ID.test(oid)) throw new Error('Git returned an invalid object ID');
+  if (!isGitOid(oid)) throw new Error('Git returned an invalid object ID');
   return oid;
 }
 
