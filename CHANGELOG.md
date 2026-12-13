@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.1] - 2026-12-13
+### Fixed
+- Author argument parsing accepts the Git shapes agents reach for by habit: repeated `-m`/`--message` paragraphs (joined with a blank line, as Git does), `--message` as an alias, and `--context=<value>` / `--evidence=<value>` equals forms, for `commit`, `continue` and `dispute`. A second `-m` no longer refuses a commit that Git itself would accept.
+- Every author-argument refusal now names its cause (the unknown option, the duplicate `--context`, the missing value, or the missing required piece) and carries a `next` usage line in the REFUSED JSON, instead of one opaque `Invalid or duplicate commit argument` that forced the calling agent to guess and retry.
+
 ## [0.43.0] - 2026-12-13
 ### Added
 - One stable author entry at the installed plugin's `scripts/run-review.mjs` with verbs instead of the flag grammar: `commit`, `continue`, `resume`, `status`, `follow`, `result`, `dispute`, `prepare`, `preflight`, `requirements`, `evidence init|preview`, `preview-coverage`, `analytics`. Author commands return JSON by default; no command runs the hook review. `scripts/review-runs.mjs` remains the internal diagnostics tool with its `--status/--all/--run/--analytics --json` flags.

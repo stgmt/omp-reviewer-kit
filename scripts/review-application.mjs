@@ -258,7 +258,7 @@ export async function main(argv) {
       const startedAt = Date.now();
       const root = await resolveRepositoryRoot({ repo, env });
       const result = await authorDelivery({ repo: root, args, env, readiness, authorContextInput })
-        .catch(error => ({ state: 'REFUSED', reason: error.message }));
+        .catch(error => ({ state: 'REFUSED', reason: error.message, ...(error.next ? { next: error.next } : {}) }));
       process.stdout.write(JSON.stringify(result) + '\n');
       process.exitCode = ['COMMITTED', 'RECEIVED'].includes(result.state) ? 0 : 1;
       await import('../src/infra/author-metrics.mjs').then(({ recordAuthorEvent }) =>
