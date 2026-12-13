@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.2] - 2026-12-14
+### Fixed
+- An escalated delivery (`stopAutomatic` after two rounds without progress, action ESCALATE) no longer freezes forever: `continue` replays the verdict only while the staged tree is unchanged and no dispute receipt is new. A changed staged tree or a fresh dispute earns a new review round, whose own response recomputes progress. Before, `continue` returned the frozen verdict regardless of staged fixes while `commit` was refused by the still-open delivery — a deadlock a real session hit with both its code and evidence deliveries escalated.
+- Evidence section matching no longer punishes declarations: a `Behavior:` line alone no longer makes a section "structured" and disables legacy prose matching (only observation rows do); a section's `test_path` is bound only by a whole-line `Test: <path>` declaration, so a prose bullet like `- test:unit checkpoint …` cannot capture the token `unit` and reject every check in the section; literal dotted keys inside `assertions` (`{"pushing.value.phase": …}`) resolve like the nested path, with the existing anti-compete rule preserved when both spellings disagree.
+- Evidence refusals name their cause: missing base section (with its id), a check lacking scenario/field/unit, an unknown declared behavior kind, a section Behavior mismatch, a section bound to another test path, and a Behavior-declared section carrying no observation rows each produce their own reason instead of one generic `missing or incompatible …` line.
+
 ## [0.43.1] - 2026-12-13
 ### Fixed
 - Author argument parsing accepts the Git shapes agents reach for by habit: repeated `-m`/`--message` paragraphs (joined with a blank line, as Git does), `--message` as an alias, and `--context=<value>` / `--evidence=<value>` equals forms, for `commit`, `continue` and `dispute`. A second `-m` no longer refuses a commit that Git itself would accept.

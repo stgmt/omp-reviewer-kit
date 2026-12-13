@@ -191,6 +191,40 @@ test('Given Git-shaped author arguments, when parsing, then paragraphs join and 
   for (const args of [['commit'], ['dispute', 'D-1']]) assert.match(refused(args).next, /commit --context/u);
 });
 
+test('Given an escalated delivery, when the staged tree is unchanged then replay, when it changes then a new round runs', async t => {
+  const { run, git, cwd, env } = installed(t);
+  const block = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  assert.equal(block.state, 'NEEDS_FIX');
+  const { loadResponse, prepareResponse } = await import('../src/infra/review-session.mjs');
+  const response = await loadResponse({ repo: cwd, env, runId: block.runId });
+  (await prepareResponse({ repo: cwd, env, runId: block.runId, response: { ...response, stopAutomatic: true }, reportPath: null })).publish();
+  const frozen = JSON.parse(run('continue', block.deliveryId).stdout);
+  assert.equal(frozen.runId, block.runId, 'unchanged tree still replays the escalated verdict');
+  assert.equal(frozen.action, 'ESCALATE');
+  writeFileSync(path.join(cwd, 'app.js'), 'export const value = 3;\n');
+  git('add', 'app.js');
+  const fresh = JSON.parse(run('continue', block.deliveryId).stdout);
+  assert.equal(fresh.state, 'COMMITTED', JSON.stringify(fresh));
+  assert.notEqual(fresh.runId, block.runId, 'changed tree earns a new review round');
+});
+
+test('Given an escalated delivery, when a dispute receipt is filed, then continue on the same tree runs a new round', async t => {
+  const { run, cwd, env } = installed(t);
+  const block = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  assert.equal(block.state, 'NEEDS_FIX');
+  const { loadResponse, prepareResponse } = await import('../src/infra/review-session.mjs');
+  const response = await loadResponse({ repo: cwd, env, runId: block.runId });
+  (await prepareResponse({ repo: cwd, env, runId: block.runId, response: { ...response, stopAutomatic: true }, reportPath: null })).publish();
+  const payload = { observation: 'The staged line already returns the value', counterfact: 'Removing it breaks the fixture assertion',
+    evidence: [{ path: 'app.js', line: 1, quote: 'value' }] };
+  const dispute = spawnSync(process.execPath, [launcher, 'dispute', block.deliveryId, block.findings[0].id, '--evidence', '-'],
+    { cwd, env, encoding: 'utf8', input: JSON.stringify(payload) });
+  assert.equal(JSON.parse(dispute.stdout).state, 'RECEIVED', dispute.stdout + dispute.stderr);
+  const fresh = JSON.parse(run('continue', block.deliveryId).stdout);
+  assert.equal(fresh.state, 'COMMITTED', JSON.stringify(fresh));
+  assert.notEqual(fresh.runId, block.runId, 'a fresh dispute receipt earns a new round even on the same tree');
+});
+
 test('Given two -m paragraphs, when committing through the launcher, then the stored message keeps subject and body', async t => {
   const { run, cwd, env } = installed(t);
   const block = JSON.parse(run('commit', '--context', '-', '-m', 'fix: subject', '-m', 'body paragraph').stdout);

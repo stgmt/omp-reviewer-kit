@@ -836,3 +836,52 @@ test('the base-evidence reads honor the caller environment, not process.env', ()
     rmSync(repoB, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('Given a section that only declares Behavior, When a legacy prose check cites it, Then prose matching still resolves', () => {
+  const record = 'Third provider response: 1536 tokens';
+  const records = `## Cache\nBehavior: external-provider\n${record}\n`;
+  const check = { id: 'E1', record_id: 'E-cache-1', test_path: 'a_test.go', test_line: 3, record, expected: '1536', observed: '1536', verdict: 'ok' };
+  const out = filterEvidenceChecks({ status: 'ok', checks: [check] },
+    { records, sections: buildRecordIndex(records), changedPaths: ['a_test.go'] }).evidence;
+  assert.equal(out.checks[0].verdict, 'ok');
+});
+
+test('Given a typed check on a Behavior-only section, When reconciled, Then the reason names the missing observation rows', () => {
+  const records = '## Cache\nBehavior: internal-test\n- prose only, no rows\n';
+  const check = { id: 'E1', record_id: 'E-cache-1', behavior_kind: 'internal-test', test_path: 'a_test.go', test_line: 3,
+    scenario: 'cold', field: 'writes', value_type: 'number', unit: 'calls', expected: '0', observed: '', verdict: 'ok' };
+  const out = filterEvidenceChecks({ status: 'not_proven', checks: [check] },
+    { records, sections: buildRecordIndex(records), changedPaths: ['a_test.go'] }).evidence;
+  assert.equal(out.checks[0].verdict, 'not_proven');
+  assert.match(out.checks[0].reason, /carries no observation rows/u);
+});
+
+test('Given a prose bullet starting with test:, When sections are parsed, Then it does not become the section test_path', () => {
+  const polluted = parseRecordSections('## Run\n\n- test:unit checkpoint on the merged tree: 796 passed\n- more prose\n');
+  assert.equal(polluted[0].test_path, null);
+  const declared = parseRecordSections('## Run\n\nTest: tests/service/writepath.test.mjs\n\n- test:unit checkpoint with trailing words\n');
+  assert.equal(declared[0].test_path, 'tests/service/writepath.test.mjs');
+});
+
+test('Given an internal-test row whose assertions use a literal dotted key, When reconciled, Then the measurement resolves', () => {
+  const row = { scenario: 'lease-reset', unit: '1', test_name: 'restart', outcome: 'PASS', assertions: { 'pushing.value.phase': 'before-push' } };
+  const out = reconcile(row, { behavior_kind: 'internal-test', field: 'pushing.value.phase', value_type: 'string',
+    expected: 'before-push', unit: '1', scenario: 'lease-reset', test_name: 'restart', missing_fields: ['pushing.value.phase'] }, 'internal-test');
+  assert.equal(out.checks[0].verdict, 'ok', out.checks[0].reason);
+});
+
+test('Given disagreeing nested and literal spellings of one field, When reconciled, Then neither can silently win', () => {
+  const agreeing = { ...providerRow, 'cache.hit': 1000 };
+  assert.equal(reconcile(agreeing).checks[0].verdict, 'ok');
+  const disagreeing = { ...providerRow, cache: { hit: 5 }, 'cache.hit': 1000 };
+  assert.equal(reconcile(disagreeing).checks[0].verdict, 'not_proven');
+});
+
+test('Given a typed check citing a missing section, When reconciled, Then the reason names the section', () => {
+  const check = { id: 'E1', record_id: 'E-missing-1', behavior_kind: 'internal-test', test_path: 'a_test.go', test_line: 3,
+    scenario: 'cold', field: 'writes', value_type: 'number', unit: 'calls', expected: '0', observed: '', verdict: 'ok' };
+  const out = filterEvidenceChecks({ status: 'not_proven', checks: [check] },
+    { records: '', sections: [], changedPaths: ['a_test.go'] }).evidence;
+  assert.equal(out.checks[0].verdict, 'not_proven');
+  assert.match(out.checks[0].reason, /missing base section E-missing-1/u);
+});

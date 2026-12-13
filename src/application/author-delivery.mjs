@@ -170,11 +170,14 @@ async function attempt(input, request, prior) {
   } else if (prior) {
     if (prior.state !== 'NEEDS_FIX') return shortResult(prior);
     const source = await loadResponse({ repo, env, runId: prior.runId });
-    if (source.stopAutomatic) return shortResult(prior, source);
     if (prior.treeOid === scope.treeOid) {
       const receipts = await readObjections({ scope, env });
       if (!receipts.some(row => row.runId === prior.runId)) {
-        if (source.verdictClass !== 'PROCEDURAL' || source.blockers.length) return shortResult(prior, source);
+        // ESCALATE stops replays of the same bytes. It must not freeze the
+        // delivery forever: a changed staged tree (below) or a fresh dispute
+        // receipt is a substantive new attempt and earns a new review round,
+        // whose own response recomputes whether progress is still absent.
+        if (source.stopAutomatic || source.verdictClass !== 'PROCEDURAL' || source.blockers.length) return shortResult(prior, source);
         // Recovery is the same attempt, not a substantive correction. Linking the
         // failed run here would change the journal key and pay for every stage.
         resumeInputs = true;
