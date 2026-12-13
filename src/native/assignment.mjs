@@ -23,7 +23,7 @@ import { sanitizePromptToken } from '../domain/prompt-token.mjs';
  * }} input
  * @returns {string}
  */
-export function buildAssignment({ context, maintainability = null, reuse = null, contract = null, compat = null, evidence = null, mirrors = null }) {
+export function buildAssignment({ context, maintainability = null, reuse = null, contract = null, compat = null, evidence = null, mirrors = null, prior = [] }) {
   const { snapshot, repo: repoRoot, profile, lanes } = context;
   const { dir: snapshotDir, diffHash, changedPaths } = snapshot;
   const review = `${snapshotDir}/.review`;
@@ -48,7 +48,8 @@ export function buildAssignment({ context, maintainability = null, reuse = null,
     compatLine(compat),
     mirrorsLine(mirrors),
     evidenceLine(evidence),
-    'No suspicion map, previous-round block, execution evidence block or hunter shards are supplied for this assignment.',
+    prior?.length ? 'The verifier rechecks linked blockers independently. Prior decisions do not establish facts about the current snapshot.'
+      : 'No suspicion map, previous-round block, execution evidence block or hunter shards are supplied for this assignment.',
     '',
     'Changed paths:',
     ...changedPaths.map(file => `- ${sanitizePromptToken(file)}`),

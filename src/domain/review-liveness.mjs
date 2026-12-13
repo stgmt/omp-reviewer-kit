@@ -56,7 +56,9 @@ export function classifyLiveness(input, { now = Date.now(), deadlineMs = null } 
   const measuredMs = finiteOrNull(input?.durationMs);
   const reportingMs = running ? measuredMs ?? elapsedMs : measuredMs;
   const facts = { stage: stageName, stageStatus, progressAgeMs, elapsedMs: reportingMs, deadlineMs };
-  const where = running ? describeStage(stageName, stageStatus, stage, now) : '';
+  const where = running ? (input?.stages?.length > 1
+    ? input.stages.map(entry => describeStage(entry.agent, entry.status, entry, now)).join(' +')
+    : describeStage(stageName, stageStatus, stage, now)) : '';
   // Whether a commit waits is context, never the classification: identical review state must not
   // change its kind because an unrelated repository elsewhere starts a `git commit`.
   // The waiter answer is three-valued and every value is reported: a waiting commit, a missing one,
@@ -80,14 +82,15 @@ export function classifyLiveness(input, { now = Date.now(), deadlineMs = null } 
   if (input?.runnerAlive !== true) {
     return result(LIVENESS.exited, `runner process is gone; this record will never get a verdict${stageName ? `; last stage ${stageName}` : ''}`, facts);
   }
+  const scope = input?.stages?.length > 1 ? `oldest lane ${stage?.lane ?? stageName}: ` : '';
   if (progressAgeMs !== null && progressAgeMs >= STALL_MS) {
     const deadline = deadlineMs === 0 ? 'stage deadline disabled' : 'a stage that never answers is stopped by its own deadline';
-    return result(LIVENESS.stalled, `silent for ${formatDuration(progressAgeMs)}${where}; ${deadline}${unwaited}; CHECK runner`, facts);
+    return result(LIVENESS.stalled, `${scope}silent for ${formatDuration(progressAgeMs)}${where}; ${deadline}${unwaited}; CHECK runner`, facts);
   }
   if (progressAgeMs !== null && progressAgeMs >= QUIET_MS) {
-    return result(LIVENESS.quiet, `no progress for ${formatDuration(progressAgeMs)}${where}; a long model call, not a hang yet${unwaited}`, facts);
+    return result(LIVENESS.quiet, `${scope}no progress for ${formatDuration(progressAgeMs)}${where}; a long model call, not a hang yet${unwaited}`, facts);
   }
-  return result(LIVENESS.working, `working${where}; last progress ${progressAgeMs === null ? 'unknown' : `${formatDuration(progressAgeMs)} ago`}${unwaited}`, facts);
+  return result(LIVENESS.working, `working${where}; ${scope}last progress ${progressAgeMs === null ? 'unknown' : `${formatDuration(progressAgeMs)} ago`}${unwaited}`, facts);
 }
 
 /** One line for a terminal or a report: the verdict on liveness first, the evidence after it. */
@@ -120,13 +123,27 @@ function stageTime(stage, now) {
   return Number.isFinite(start) && start <= now ? Math.max(now - start, observed ?? 0) : observed;
 }
 
+// A fresh write from a sibling is not evidence that every task is progressing.
+// Keep the last running entry as the compatibility choice for old records with no clocks.
+export function runningStages(record, now) {
+  const stages = (record.stages ?? []).filter(stage => stage.status === 'running');
+  const activeStages = stages.map(stage => {
+    const at = Date.parse(stage.lastProgressAt);
+    return { agent: stage.agent, lane: stage.lane ?? null, elapsedMs: stageTime(stage, now),
+      progressAgeMs: Number.isFinite(at) && now >= at ? now - at : null };
+  });
+  const oldest = activeStages.reduce((index, row, i) => (row.progressAgeMs ?? -1) >= (activeStages[index]?.progressAgeMs ?? -1) ? i : index, -1);
+  return { stages, activeStages, primary: stages[oldest], age: activeStages[oldest]?.progressAgeMs ?? null };
+}
+
 /** Attach the current activity to the probe's verdict, never to the git waiter's answer. */
 export function runActivity(record, probe, now) {
   const active = ['working', 'quiet', 'stalled'].includes(probe.kind);
-  const stage = active ? record.stages?.findLast(entry => entry.status === 'running') : null;
+  const { primary: stage, activeStages } = active ? runningStages(record, now) : { activeStages: [] };
   const actions = nextActions(record, probe.kind);
   return {
     ...probe,
+    activeStages,
     stage: stage?.agent ?? null,
     lane: stage?.lane ?? null,
     stageElapsedMs: stageTime(stage, now),

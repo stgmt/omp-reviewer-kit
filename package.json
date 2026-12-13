@@ -1,6 +1,6 @@
 {
   "name": "omp-reviewer-kit",
-  "version": "0.41.0",
+  "version": "0.42.0",
   "private": true,
   "description": "Multi-stage OMP review system and Git pre-commit hook for evidence-first code review.",
   "type": "module",
@@ -14,6 +14,7 @@
     "node": ">=18.0.0",
     "opencode": ">=1.19.0"
   },
+  "bin": { "review-kit": "./scripts/review-kit.mjs" },
   "exports": {
     ".": "./src/index.mjs",
     "./runner": "./scripts/run-review.mjs",
@@ -38,7 +39,7 @@
   ],
   "omp": {
     "name": "omp-reviewer-kit",
-    "version": "0.41.0",
+    "version": "0.42.0",
     "extensions": [
       "./src/extension.mjs"
     ]

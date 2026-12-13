@@ -78,7 +78,7 @@ export async function checkVersions({ readFile = file => readFileFs(file, 'utf8'
     } catch (error) {
       problems.push(`CHANGELOG.md is unreadable: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (changelog && !new RegExp(`^## \\[${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\] - \\d{4}-\\d{2}-\\d{2}$`, 'm').test(changelog)) {
+    if (!new RegExp(`^## \\[${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\] - \\d{4}-\\d{2}-\\d{2}$`, 'm').test(changelog)) {
       problems.push(`CHANGELOG.md has no dated "## [${version}]" heading`);
     }
   }
@@ -240,14 +240,88 @@ function capture(command, args, { cwd, env = process.env } = {}) {
   });
 }
 
-function gitStatus(cwd) {
-  return new Promise(resolve => {
-    const child = spawn('git', ['status', '--porcelain'], { cwd, shell: false });
-    let out = '';
-    child.stdout?.on('data', chunk => { out += chunk; });
-    child.on('close', () => resolve(out));
-    child.on('error', () => resolve(''));
-  });
+async function gitStatus(cwd) {
+  const result = await capture('git', ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all'], { cwd });
+  if (result.code !== 0) throw new Error(`cannot inspect git status: ${result.stderr.trim()}`);
+  return result.stdout;
+}
+
+async function readCatalog(readFile) {
+  const data = JSON.parse(await readFile(SELECTOR_CATALOG_FILE));
+  if (data?.schema !== 'mutation-selectors@1' || !data.mappings || typeof data.mappings !== 'object' || Array.isArray(data.mappings)) {
+    throw new Error('invalid mutation selector catalog');
+  }
+  return data;
+}
+
+async function gitIndexTree(cwd) {
+  const result = await capture('git', ['write-tree'], { cwd });
+  const oid = result.stdout.trim();
+  if (result.code !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)) throw new Error('cannot identify the Git index tree');
+  return oid;
+}
+
+// A review is bound to the approved tree, not the current HEAD: committing
+// those exact bytes legitimately advances HEAD. Never read a global latest run.
+async function inspectReview({ argv, readReview, indexTree }) {
+  const pos = argv.indexOf('--review');
+  if (pos === -1) return { state: 'NOT_CHECKED' };
+  const runId = argv[pos + 1];
+  if (!runId || runId.startsWith('--')) throw new Error('expected --review <runId>');
+  const response = await readReview(runId);
+  if (response.runId !== runId || response.treeOid !== await indexTree()) return { state: 'STALE', runId };
+  const accepted = response.verdict === 'PASS' && response.blockers?.length === 0 && response.unresolved?.length === 0;
+  return { state: accepted ? 'PASS' : 'BLOCK', runId, blockers: response.blockers?.length, unresolved: response.unresolved?.length };
+}
+
+// A diagnostic never claims the suite passed. It is not a publication gate.
+async function readiness({ argv, log, readFile, mutants, status, cwd, findStale, treeHash, readCert, readReview, indexTree }) {
+  const development = { versions: 'NOT_CHECKED', anchors: 'NOT_CHECKED', tests: 'NOT_RUN' };
+  const review = { state: 'NOT_CHECKED' };
+  const release = { frozen: null, mutationProof: 'NOT_CHECKED', ready: false };
+  const problems = [];
+  const result = { development, review, release, problems, action: 'FIX' };
+  try {
+    const versions = await checkVersions({ readFile });
+    development.versions = versions.ok ? 'PASS' : 'FAIL';
+    problems.push(...versions.problems);
+    if (!mutants.length) throw new Error('empty mutation catalog');
+    const anchors = await checkAnchors(mutants, { readFile });
+    development.anchors = anchors.ok ? 'PASS' : 'FAIL';
+    problems.push(...anchors.broken.map(entry => `${entry.id} matches ${entry.matches}x in ${entry.file}`));
+    const frozen = checkFrozen({ status: await status() });
+    release.frozen = frozen.ok;
+    release.pending = frozen.pending.length;
+    const catalog = await readCatalog(readFile);
+    const selectors = await checkSelectors({ mutants, selectors: catalog.mappings, root: cwd, findStale });
+    release.staleSelectors = selectors.stale.length;
+    Object.assign(review, await inspectReview({ argv, readReview, indexTree }));
+    if (review.state === 'BLOCK') problems.push('Resolve review blockers before release');
+    if (!problems.length && !frozen.ok) {
+      release.mutationProof = 'PENDING_FREEZE';
+      result.action = 'FREEZE';
+    } else if (!problems.length) {
+      const tree = await treeHash();
+      if (!tree) throw new Error('cannot fingerprint the frozen release');
+      const digest = await treeFingerprint({ mutants, readFile, treeHash: tree });
+      const proved = selectors.ok && isUsableCertificate(await readCert(digest), { digest, mutants: mutants.length });
+      release.mutationProof = proved ? 'PASS' : review.state === 'PASS' ? 'PENDING_PROOF' : 'PENDING_REVIEW';
+      if (review.state === 'NOT_CHECKED') result.action = 'PROVIDE_REVIEW';
+      else if (review.state === 'STALE') result.action = 'REVIEW';
+      else result.action = proved ? 'RUN_RELEASE_CHECKS' : 'PROVE_MUTATIONS';
+    }
+  } catch (error) {
+    problems.push(error.message);
+  }
+  if (argv.includes('--json')) log(JSON.stringify(result));
+  else {
+    log(`development: versions=${development.versions} anchors=${development.anchors} tests=${development.tests}`);
+    log(`review: ${review.state}`);
+    log(`release: mutation=${release.mutationProof} staleSelectors=${release.staleSelectors ?? 'unknown'} ready=no`);
+    for (const problem of problems) log(`FAIL ${problem}`);
+    log(`next: ${result.action}`);
+  }
+  return problems.length ? 1 : review.state === 'PASS' && release.mutationProof === 'PASS' ? 0 : 2;
 }
 
 function report(label, ok, detail) {
@@ -260,8 +334,26 @@ function report(label, ok, detail) {
  *   mutants?: typeof MUTANTS, runCommand?: typeof run, status?: () => Promise<string> }} [options]
  * @returns {Promise<number>}
  */
-export async function runPreflight({
-  argv = process.argv.slice(2),
+export async function runPreflight(options = {}) {
+  const { argv = process.argv.slice(2), log = console.log } = options;
+  try {
+    const allowed = argv.includes('--status') ? ['--status', '--json', '--review'] : ['--skip-tests', '--require-frozen', '--recalibrate', '--review'];
+    const seen = new Set();
+    for (let i = 0; i < argv.length; i++) {
+      const flag = argv[i];
+      if (!allowed.includes(flag) || seen.has(flag)) throw new Error(`unexpected argument: ${flag}`);
+      seen.add(flag);
+      if (flag === '--review' && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(argv[++i] ?? '')) throw new Error('expected --review <runId>');
+    }
+    return await executePreflight({ ...options, argv, log });
+  } catch (error) {
+    log(argv.includes('--json') ? JSON.stringify({ action: 'FIX', problems: [error.message] }) : `FAIL release preflight - ${error.message}`);
+    return 1;
+  }
+}
+
+async function executePreflight({
+  argv,
   cwd = process.cwd(),
   log = console.log,
   readFile = file => readFileFs(path.join(cwd, file), 'utf8'),
@@ -270,19 +362,25 @@ export async function runPreflight({
   status = () => gitStatus(cwd),
   findStale = findStaleMutants,
   treeHash = () => workingTreeHash({ cwd }),
+  indexTree = () => gitIndexTree(cwd),
+  readReview = async runId => {
+    const { loadResponse } = await import('../src/infra/review-session.mjs');
+    return loadResponse({ repo: cwd, env: process.env, runId });
+  },
   readCert = digest => readCertificate(digest),
   writeCert = certificate => writeCertificate(certificate),
   pruneCert = () => pruneCertificates(),
   now = () => Date.now(),
 } = {}) {
+  if (argv.includes('--status')) return readiness({ argv, log, readFile, mutants, status, cwd, findStale, treeHash, readCert, readReview, indexTree });
   const recalibrate = argv.includes('--recalibrate');
   // A gate run proves bytes; a tree with unstaged or untracked work is not a stable set of bytes, and
   // the proof would be worthless the moment the finding under the cursor is saved.
-  const requireFrozen = argv.includes('--require-frozen') || recalibrate;
   const skipTests = argv.includes('--skip-tests');
-  const lines = [];
+  const requireFrozen = argv.includes('--require-frozen') || recalibrate || !skipTests || argv.includes('--review');
   let ok = true;
-  const note = (value) => { lines.push(value); log(value); };
+  const note = log;
+  if (!mutants.length) throw new Error('empty mutation catalog');
 
   const versions = await checkVersions({ readFile });
   ok &&= versions.ok;
@@ -308,14 +406,26 @@ export async function runPreflight({
     note(report('diff frozen', true, `warning: ${frozen.pending.length} pending change(s) - run the gate only after the review's last finding`));
   }
 
-  let catalog;
-  try {
-    catalog = JSON.parse(await readFile('scripts/mutation-selectors.json'));
-  } catch (error) {
-    ok = false;
-    note(report('selector catalog', false, `unreadable: ${error instanceof Error ? error.message : String(error)}`));
+  if (!versions.ok || !anchors.ok) return 1;
+  const review = await inspectReview({ argv, readReview, indexTree });
+  if (review.state !== 'NOT_CHECKED' && review.state !== 'PASS') {
+    note(report('review', false, `${review.state}: ${review.runId} does not approve the current tree`));
+    return 1;
   }
-  if (catalog?.mappings) {
+  const catalog = await readCatalog(readFile);
+  const layout = await runCommand(process.execPath, ['scripts/check-layout.mjs'], { cwd });
+  note(report('layout and versions in the package', layout === 0, layout === 0 ? 'ok' : 'check-layout failed'));
+  if (layout !== 0) return 1;
+  const assertFrozen = async () => {
+    if (!checkFrozen({ status: await status() }).ok) throw new Error('diff no longer frozen: the release moved');
+    if (review.state === 'PASS' && (await inspectReview({ argv, readReview, indexTree })).state !== 'PASS') {
+      throw new Error('the reviewed tree moved during preflight');
+    }
+  };
+  if (requireFrozen) await assertFrozen();
+  let provedDigest;
+  // Selector freshness is a prerequisite except when this run proves fresh selectors.
+  {
     const selectors = await checkSelectors({ mutants, selectors: catalog.mappings, root: cwd, findStale });
     const hostRows = await checkHostManifests({ root: cwd, version: versions.ok ? versions.version : 'unknown' });
     const staleHosts = hostRows.filter((row) => row.status !== 'current');
@@ -340,8 +450,9 @@ export async function runPreflight({
       }
       const digest = await treeFingerprint({ mutants, readFile, treeHash: tree });
       const cached = await readCert(digest);
-      const reusable = isUsableCertificate(cached, { digest, mutants: mutants.length });
+      const reusable = selectors.ok && isUsableCertificate(cached, { digest, mutants: mutants.length });
       if (reusable) {
+        provedDigest = digest;
         note(report('mutation certificate', true, `${describeCertificate(cached, now())}; the gate is not run again on these bytes`));
       } else {
         const started = now();
@@ -365,11 +476,12 @@ export async function runPreflight({
           return 1;
         }
         note(report('gate snapshot', true, 'the bytes did not move during the gate run'));
-        const catalogAfter = code === 0 ? JSON.parse(await readFile('scripts/mutation-selectors.json')) : null;
+        const catalogAfter = code === 0 ? await readCatalog(readFile) : null;
         const again = catalogAfter?.mappings ? await checkSelectors({ mutants, selectors: catalogAfter.mappings, root: cwd, findStale }) : { ok: false, stale: ['calibration failed'] };
         ok &&= code === 0 && again.ok;
         note(report('recalibration', code === 0 && again.ok, code === 0 && again.ok ? 'selectors re-proved and the full catalog certified' : 'the gate did not certify the catalog'));
         if (code === 0 && again.ok) {
+          provedDigest = after;
           const stored = createCertificate(gateRun({ digest: after, mutants: mutants.length, durationMs }), { createdAt: new Date(now()).toISOString() });
           try {
             await writeCert(stored);
@@ -387,17 +499,27 @@ export async function runPreflight({
     }
   }
 
-  const layout = await runCommand(process.execPath, ['scripts/check-layout.mjs'], { cwd });
-  ok &&= layout === 0;
-  note(report('layout and versions in the package', layout === 0, layout === 0 ? 'ok' : 'check-layout failed'));
-
+  if (!ok) return 1;
   if (!skipTests) {
+    await assertFrozen();
+    const snapshot = async () => {
+      const tree = await treeHash();
+      if (!tree) throw new Error('cannot fingerprint the release for the test suite');
+      return treeFingerprint({ mutants, readFile, treeHash: tree });
+    };
+    const before = await snapshot();
+    if (recalibrate && before !== provedDigest) throw new Error('certified inputs moved before testing');
     const tests = await runCommand(process.execPath, ['scripts/run-tests.mjs'], { cwd });
     ok &&= tests === 0;
     note(report('test suite', tests === 0, tests === 0 ? 'green' : 'the suite failed'));
-  }
+    await assertFrozen();
+    if (await snapshot() !== before) throw new Error('release inputs moved during the test suite');
+  } else note('test suite: NOT_RUN (--skip-tests)');
 
-  note(ok ? 'release preflight: ready for one review run' : 'release preflight: fix the failures above before the review');
+  if (!ok) note('release preflight: fix the failures above before the review');
+  else if (recalibrate || review.state === 'PASS') {
+    note(`release preflight: review=${review.state} mutation=${provedDigest ? 'PASS' : 'NOT_CHECKED'} tests=${skipTests ? 'NOT_RUN' : 'PASS'}`);
+  } else note('release preflight: ready for one review run');
   return ok ? 0 : 1;
 }
 

@@ -142,7 +142,6 @@ test('Given a finding is still being written, When a recalibration is requested,
     argv: ['--recalibrate', '--skip-tests'],
     ...memoryStore(),
     pruneCert: async () => 0,
-    pruneCert: async () => 0,
     treeHash: async () => 'frozen-tree',
     log: line => lines.push(line),
     mutants: [mutant],
@@ -154,6 +153,7 @@ test('Given a finding is still being written, When a recalibration is requested,
   assert.equal(code, 1, 'recalibration without a frozen tree is refused even without --require-frozen');
   assert.deepEqual(spawned.filter(line => line.includes('run-mutation-tests.mjs')), []);
   assert.match(lines.join('\n'), /not frozen, so nothing was calibrated or committed/);
+  assert.deepEqual(spawned, [], 'pending changes must stop before any subprocess, including layout');
 });
 
 test('Given a frozen diff and a stale selector, When a recalibration is requested, Then the gate runs once and the catalog is checked again', async () => {
@@ -236,6 +236,7 @@ test('Given a diff that must not move, When a recalibration is requested while i
   assert.equal(code, 1);
   assert.equal(spawned.some(line => line.includes('run-mutation-tests.mjs')), false, 'no gate run started');
   assert.match(lines.join('\n'), /not frozen, so nothing was calibrated/);
+  assert.deepEqual(spawned, [], 'pending changes must stop before any subprocess, including layout');
 });
 
 test('Given a certificate from the previous run of the same bytes, When a recalibration is requested, Then the gate does not run again', async () => {

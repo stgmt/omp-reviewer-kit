@@ -231,7 +231,7 @@ describe('Feature: Multi-Stage Plugin Layout & Protocol Contracts', () => {
   it('the host dispatches and the synthesizer never spawns; specialists read the skills named to them', async () => {
     assert.match(reviewerKitAgent, /You do not spawn subagents and you do not re-run a stage/);
     const pipeline = await readFile('src/native/stage-pipeline.mjs', 'utf8');
-    assert.match(pipeline, /runner\.run\(step\.agent, step\.name, task\)/);
+    assert.match(pipeline, /worker\.run\(step\.agent, step\.name, task, signal\)/);
     assert.match(scoutAgent, /read those skill files first/);
     assert.match(hunterAgent, /read those skill files before hunting/);
   });

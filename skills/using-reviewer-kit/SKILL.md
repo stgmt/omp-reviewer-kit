@@ -5,7 +5,21 @@ description: How the omp-reviewer-kit commit review runs and how to read it. Use
 
 # Using omp-reviewer-kit
 
-## The review is the commit
+## Commit, fix, recover or dispute
+
+Run `node .omp/review-kit/run-review.mjs` at the repository root (`node scripts/run-review.mjs` in the kit itself) with one of these argument lists. Stage only the intended paths yourself. Start commits as background jobs and wait for completion. Never use `--no-verify`.
+
+1. **Commit:** `--commit --context <file-or-> -m "message"` submits your context, checks readiness, then runs Git with the normal hook. Use `-` for JSON on stdin. Example (replace with the actual agreement):
+
+   ```json
+   {"delivery":"complete","intent":{"status":"known","checks":[{"kind":"requirement","text":"Reject empty names","source":"owner request"}]}}
+   ```
+
+2. **BLOCK:** inspect every finding; for full evidence use `--result <runId> --json`. After testing and staging fixes, `--commit --continue <deliveryId>` confirms the same intent and links the prior run. Supply `--context <file-or->` again if intent, focus, evidence or scope changed. Stop on ESCALATE. Do not retry unchanged findings.
+3. **Interrupted:** `--resume <deliveryId>` reads the durable state; omit the ID to locate the latest attempt in this worktree if output was lost. Verify its identity. WAIT means leave the owner running. Only COMMITTED with a SHA proves Git succeeded; a review PASS alone does not.
+4. **Dispute:** `--dispute <deliveryId> <findingId> --evidence <file-or->` takes observation, counterfact and evidence as below, but **omit runId**. Save the receipt, then continue the same delivery. Verify the answer by ID and hash, not just receipt creation.
+
+## Manual protocol and diagnostics
 
 `git commit` runs the review inside the pre-commit hook, on the staged diff. There is no separate
 review step in the normal flow: the hook either lets the commit through (`review: PASS`) or refuses

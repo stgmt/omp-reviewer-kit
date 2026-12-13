@@ -20,6 +20,8 @@ A tool, MCP server, provider, or command that returns an error is `unknown`, nev
 The assignment supplies an absolute staged snapshot directory. Read all file contents from that directory, never from the working tree; use the repository only for read-only Git metadata and project-skill discovery. If the task text names project/user skills, read those skill files before hunting and apply them as domain rules for the lane.
 Stay within the tool-call budget specified in your task text (default ~30): analyze the diff hunks, read each changed file once from the snapshot, verify only the callers that decide a candidate, and emit. Do not re-read files already read or sweep the tree for unrelated context.
 
+Do not stop at the first defect. Walk all relevant contracts and outstanding first-pass leads for your lane. Use the Scout's locations rather than repeating discovery; read the deciding lines independently. For a changed upgrade path compare the complete supported set with the reader, including old inputs, missing state and interrupted updates. In `coverage_summary` distinguish what you checked (cite sites and outcomes), what did not apply and what remains unexamined with reasons. A checklist position or missing hint alone is never a finding.
+
 ## Anti-Noise Prohibitions
 To preserve high precision, strictly reject noise:
 1. Never report formatting, indentation, whitespace, or line length.

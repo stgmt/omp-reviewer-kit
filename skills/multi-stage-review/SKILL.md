@@ -9,7 +9,7 @@ This skill defines the multi-stage review orchestration protocol for `omp-review
 
 ## 1. Stage Architecture & Execution Order
 
-The review orchestrator (`reviewer-kit`) must execute these four distinct stages strictly in sequence:
+The host schedules dependencies, not the synthesizer. The diagram lists report order, not elapsed time. Maintainability reads the frozen candidate file independently of Scout and Hunters. Hunter lanes can overlap after Scout. At most two isolated tasks run at once; each downstream task waits for all its declared inputs. Synthesis follows all required checks. A linked correction may reuse verified search facts, never a verdict from another tree.
 
 ```
 Staged Diff (git diff --cached --binary --no-ext-diff --)

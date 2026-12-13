@@ -1,0 +1,230 @@
+import { PluginInstallerService } from './installer-service.mjs';
+import path from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { hookBodyDigest } from '../domain/hook-template.mjs';
+import { isOwnedChain } from '../domain/hook-chain.mjs';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { isRunAlive, readRunRecords, runsRootDir } from '../infra/review-run-store.mjs';
+import { probeRun, indexLockExists } from '../infra/review-liveness-probe.mjs';
+import { captureStagedScope } from '../native/snapshot.mjs';
+import { deliveryStore, newDeliveryId } from '../infra/author-delivery-store.mjs';
+import { claimSnapshot, loadResponse } from '../infra/review-session.mjs';
+import { readObjections, submitObjection } from './review-objections.mjs';
+import { requestCommitContext, submitCommitContext } from './commit-context.mjs';
+
+// Never forward author arguments to Git. In particular, pathspecs, -a and hook
+// switches change what Git commits relative to the snapshot admitted here.
+export function parseDelivery(args) {
+  const [command, ...rest] = args;
+  if (['--resume', '--delivery-status'].includes(command) && rest.length <= 1) return { command, id: rest[0] };
+  if (command === '--dispute' && rest.length === 4 && rest[2] === '--evidence') {
+    return { command, id: rest[0], findingId: rest[1], file: rest[3] };
+  }
+  if (command === '--commit') {
+    const options = new Map();
+    for (let i = 0; i < rest.length; i += 2) {
+      const key = rest[i];
+      if (!['--context', '-m', '--continue'].includes(key) || options.has(key) || !rest[i + 1]?.trim()) throw new Error('Invalid or duplicate commit argument');
+      options.set(key, rest[i + 1]);
+    }
+    const id = options.get('--continue');
+    const file = options.get('--context');
+    const message = options.get('-m');
+    if (id || (file && message)) return { command, id, file, message };
+  }
+  throw new Error('Expected --commit --context <file-or-> -m <message> or --commit --continue <deliveryId>');
+}
+
+function git(repo, env, ...args) {
+  return execFileSync('git', ['--no-replace-objects', ...args], { cwd: repo, env, encoding: 'utf8', windowsHide: true }).trim();
+}
+
+function commit(repo, env, record) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['commit', '-m', record.message], {
+      cwd: repo, windowsHide: true, stdio: ['ignore', process.stderr, 'inherit'],
+      env: { ...env, GIT_REFLOG_ACTION: `review-kit ${record.attempt}`, OMP_REVIEW_KIT_DELIVERY_ID: record.id, OMP_REVIEW_KIT_DELIVERY_ATTEMPT: record.attempt },
+    });
+    child.once('error', reject);
+    child.once('close', code => resolve(code === 0));
+  });
+}
+
+export function shortResult(record, response) {
+  const base = { deliveryId: record.id, state: record.state, runId: record.runId };
+  if (record.commit) return { ...base, commit: record.commit };
+  if (record.state === 'INTERRUPTED') return { ...base, reason: record.reason, action: record.canResume ? 'RESUME' : 'ESCALATE', verdict: record.reviewVerdict };
+  if (!response) return { ...base, action: record.state === 'RUNNING' ? 'WAIT' : 'ESCALATE' };
+  return { ...base, round: response.round, verdict: response.verdict, action: response.stopAutomatic ? 'ESCALATE' : response.actions?.[0] ?? 'ESCALATE',
+    fixed: response.history?.filter(item => item.status === 'fixed').length ?? 0,
+    remaining: response.blockers.length, unresolved: response.unresolved.length,
+    findings: response.blockers.map(item => ({ id: item.id, path: item.paths?.[0], line: item.line,
+      problem: item.observed?.slice(0, 180), doneWhen: item.closingCheck?.slice(0, 180) })),
+    details: `--result ${record.runId} --json` };
+}
+
+async function finish({ repo, env, store }, record, success) {
+  const response = record.runId && await loadResponse({ repo, env, runId: record.runId }).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (response && (response.treeOid !== record.treeOid || response.headOid !== record.headOid || response.taskId !== record.context.task_id)) throw new Error('Mismatched delivery response');
+  const result = { ...record, state: 'INTERRUPTED', finishedAt: Date.now() };
+  if (response?.verdict === 'BLOCK' && !success) result.state = 'NEEDS_FIX';
+  if (response?.verdict === 'PASS' && success) {
+    const [oid, tree, parent] = git(repo, env, 'show', '-s', '--format=%H%n%T%n%P', 'HEAD').split('\n');
+    if (tree === record.treeOid && (parent || null) === record.headOid && git(repo, env, 'symbolic-ref', 'HEAD') === record.ref) {
+      result.commit = oid;
+      result.state = 'COMMITTED';
+    }
+  }
+  if (result.state === 'INTERRUPTED') {
+    result.reviewVerdict = response?.verdict;
+    result.reason = success ? 'UNVERIFIED_COMMIT' : response?.verdict === 'PASS' ? 'GIT_REJECTED_AFTER_PASS' : record.failure ?? 'NO_REVIEW_RESPONSE';
+    result.canResume = !success && !indexLockExists(repo);
+  }
+  await store.save(result);
+  return shortResult(result, response);
+}
+
+function verifiedEntry(repo, hook) {
+  if (!hook?.effective) return false;
+  const target = hook.kind === 'shim' ? path.join(repo, '.githooks', 'pre-commit') : hook.hookPath;
+  const text = readFileSync(target, 'utf8');
+  if (hook.kind === 'chained') return isOwnedChain(text);
+  const shipped = fileURLToPath(new URL('../../templates/githooks/pre-commit', import.meta.url));
+  return hookBodyDigest(text) === hookBodyDigest(readFileSync(shipped, 'utf8'));
+}
+
+async function attempt(input, request, prior) {
+  const { repo, env, store, readiness, authorContextInput } = input;
+  const hook = await new PluginInstallerService().assessHook(repo);
+  if (!verifiedEntry(repo, hook)) return { state: 'REFUSED', reason: 'HOOK_REQUIRED', hook: hook?.kind ?? 'missing' };
+  if (existsSync(path.resolve(repo, git(repo, env, 'rev-parse', '--git-path', 'MERGE_HEAD')))) throw new Error('Merge in progress: use the normal Git merge protocol');
+  const ref = git(repo, env, 'symbolic-ref', 'HEAD');
+  const scope = await captureStagedScope({ repo, env });
+  const id = prior?.id ?? request.id;
+  if (!scope.paths.length) throw new Error('No staged changes');
+  let resumeInputs = false;
+  if (prior && (prior.headOid !== scope.headOid || prior.ref !== ref)) throw new Error('HEAD_CHANGED');
+  if (prior?.state === 'INTERRUPTED') {
+    if (!prior.canResume || indexLockExists(repo)) return { ...shortResult(prior), action: 'ESCALATE' };
+    if (scope.treeOid !== prior.treeOid) throw new Error('INDEX_CHANGED: start a new delivery with explicit context');
+    resumeInputs = true;
+  } else if (prior) {
+    if (prior.state !== 'NEEDS_FIX') return shortResult(prior);
+    const source = await loadResponse({ repo, env, runId: prior.runId });
+    if (source.stopAutomatic) return shortResult(prior, source);
+    if (prior.treeOid === scope.treeOid) {
+      const receipts = await readObjections({ scope, env });
+      if (!receipts.some(row => row.runId === prior.runId)) {
+        if (source.verdictClass !== 'PROCEDURAL' || source.blockers.length) return shortResult(prior, source);
+        // Recovery is the same attempt, not a substantive correction. Linking the
+        // failed run here would change the journal key and pay for every stage.
+        resumeInputs = true;
+      }
+    }
+    if (!request.file && scope.paths.some(p => !prior.paths.includes(p))) throw new Error('SCOPE_EXPANDED: supply --context for the new scope');
+    if (!request.file && prior.paths.some(p => !scope.paths.includes(p))) throw new Error('SCOPE_REDUCED: supply --context for the new scope');
+  }
+  const context = request.file ? await authorContextInput(request.file) : { ...prior.context };
+  context.task_id ??= prior?.context.task_id ?? id;
+  if (prior) {
+    if (context.task_id !== prior.context.task_id) throw new Error('TASK_CHANGED');
+    if (resumeInputs) {
+      if (request.file) throw new Error('Resume interrupted work without replacing the submitted context');
+    } else context.previous_run_id = prior.runId;
+  }
+  const current = await requestCommitContext({ scope, env });
+  const owner = await store.forSnapshot(current.id);
+  if (owner && owner !== id) {
+    const existing = await store.read(owner);
+    if (existing.ref !== ref || existing.state === 'COMMITTED' || existing.requestId !== current.id) {
+      throw new Error('Previously used snapshot in ' + owner + '; inspect --resume and current HEAD before a new commit');
+    }
+    const previous = existing.runId && existing.state === 'NEEDS_FIX' ? await loadResponse({ repo, env, runId: existing.runId }) : null;
+    return shortResult(existing, previous);
+  }
+  const prepared = await submitCommitContext({ repo, env, id: current.id, context });
+  const check = await readiness(scope, env, prepared);
+  if (!check.ok) return { state: 'REFUSED', actions: check.actions, problems: check.context.problems, reason: check.admission.reason ?? check.budget.error, split: check.budget.suggestion };
+  const record = { id, ref, message: request.message ?? prior.message, context, paths: scope.paths, headOid: scope.headOid,
+    treeOid: scope.treeOid, requestId: prepared.id, contextDigest: prepared.contextDigest, state: 'RUNNING',
+    attempt: randomUUID(), startedAt: Date.now(), previousRunId: prior?.runId, runnerPid: process.pid };
+  await store.save(record);
+  await store.remember(record);
+  process.stderr.write(`review: delivery ${id}\n`);
+  const success = await commit(repo, env, record);
+  return finish(input, await store.read(id), success);
+}
+
+async function runningStatus({ repo, env }, store, record) {
+  const rows = await readRunRecords({ repoRoot: repo, env });
+  const run = rows.find(row => row.runId === record.runId);
+  const live = run && await probeRun(run, { dir: runsRootDir({ env }) });
+  const elapsedMs = Math.max(0, Date.now() - record.startedAt);
+  const liveOwner = isRunAlive(record) || (run && isRunAlive(run));
+  if (!liveOwner && indexLockExists(repo)) return { ...shortResult(record), action: 'ESCALATE', reason: 'INDEX_LOCK_WITHOUT_OWNER' };
+  if (liveOwner) {
+    const samples = rows.filter(row => row.profile === run?.profile && row.followUp === run?.followUp && !row.journalHit
+      && ['passed', 'blocked'].includes(row.state) && row.durationMs > 0).map(row => row.durationMs).sort((a, b) => a - b);
+    const median = samples[Math.floor(samples.length / 2)];
+    return { ...shortResult(record), elapsedMs, activity: live?.kind, progressAgeMs: live?.progressAgeMs,
+      action: ['unknown', 'stalled'].includes(live?.kind) ? 'ESCALATE' : 'WAIT',
+      active: run?.stages.filter(s => s.status === 'running').map(s => s.agent),
+      completed: run?.stages.filter(s => s.status === 'completed').length,
+      estimatedRemainingMs: samples.length >= 5 && median > elapsedMs ? median - elapsedMs : null };
+  }
+  // The wrapper disappeared. Never infer commit success from a review verdict
+  // or from the current HEAD tree alone: require this attempt's reflog entry.
+  const lease = await store.claim(record.id);
+  if (!lease.release) return { state: 'BUSY', deliveryId: lease.runId, action: lease.action };
+  try {
+    const latest = await store.read(record.id);
+    if (latest.attempt !== record.attempt || latest.state !== 'RUNNING') return shortResult(latest);
+    const response = record.runId && await loadResponse({ repo, env, runId: record.runId }).catch(() => null);
+    const scope = await captureStagedScope({ repo, env });
+    const headMoved = scope.headOid !== record.headOid || git(repo, env, 'symbolic-ref', 'HEAD') !== record.ref;
+    const committed = headMoved && response?.verdict === 'PASS' && git(repo, env, 'reflog', '-1', '--format=%gs', 'HEAD').startsWith(`review-kit ${record.attempt}:`);
+    if (headMoved && !committed) return { ...shortResult(record), state: 'INTERRUPTED', action: 'ESCALATE', reason: 'HEAD_CHANGED' };
+    return await finish({ repo, env, store }, record, committed);
+  } finally { await lease.release(); }
+}
+
+export async function authorDelivery(input) {
+  const { repo, env, args } = input;
+  const request = parseDelivery(args);
+  const store = deliveryStore(repo, env);
+  if (request.command !== '--commit') {
+    const record = await store.read(request.id ?? await store.latest());
+    if (request.command === '--dispute') {
+      if (record.state !== 'NEEDS_FIX') throw new Error('Dispute requires a blocked delivery');
+      const objection = await input.authorContextInput(request.file);
+      const scope = await captureStagedScope({ repo, env });
+      const lease = await claimSnapshot({ scope, env, runId: `dispute-${record.runId}` });
+      if (!lease.release) return { state: 'BUSY', action: lease.action, runId: lease.runId };
+      try {
+        const source = await loadResponse({ repo, env, runId: record.runId });
+        const receipt = await submitObjection({ scope, env, source, findingId: request.findingId, objection });
+        return { state: 'RECEIVED', deliveryId: record.id, receipt, action: source.stopAutomatic ? 'ESCALATE' : 'RESUME' };
+      } finally { await lease.release(); }
+    }
+    if (record.state === 'RUNNING') return runningStatus(input, store, record);
+    const response = record.runId && record.state === 'NEEDS_FIX' ? await loadResponse({ repo, env, runId: record.runId }) : null;
+    return shortResult(record, response);
+  }
+  const continuing = !!request.id;
+  request.id ??= newDeliveryId();
+  const lease = await store.claim(request.id);
+  if (!lease.release) return { state: 'BUSY', deliveryId: lease.runId, action: lease.action };
+  try {
+    const prior = continuing ? await store.read(request.id) : null;
+    if (prior?.state === 'COMMITTED') {
+      if (git(repo, env, 'symbolic-ref', 'HEAD') !== prior.ref || git(repo, env, 'rev-parse', 'HEAD') !== prior.commit) throw new Error('HEAD_CHANGED');
+      return shortResult(prior);
+    }
+    return await attempt({ ...input, store }, request, prior);
+  } finally { await lease.release(); }
+}

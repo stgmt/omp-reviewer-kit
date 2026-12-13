@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-13
+### Added
+- Commit staged changes with `--commit --context <file-or-> -m <message>`. Recover the delivery with `--resume`, continue tested fixes with `--commit --continue <deliveryId>`, and dispute a finding by delivery ID. The existing launcher and manual protocol remain supported. Only a verified Git update returns COMMITTED.
+- Inspect delivery analytics, overlapping stage time, bounded reference searches and late findings. Diagnostics report observations, not proof of unmeasured savings. Use `release-preflight.mjs --status --json` to distinguish a pending freeze from an invalid release without running the suite or the mutation gate.
+
+### Changed
+- Schedule independent tasks in two isolated slots. Share coverage leads and revalidate literal references against changed Git objects on linked corrections. Never reuse a verdict on a different tree. Reject incomplete native Scout results even on journal reads.
+- Distinguish newly added scope from a defect demonstrably missed in a prior round. Require an independently checked historical citation for the latter. Neither label clears a finding.
+- Recognize unmodified copies of the 0.41.0 DSH instructions with or without a prior installation receipt; continue to refuse unknown edits.
+
 ## [0.41.0] - 2026-12-13
 ### Added
 - Ask the installed launcher for the rules and staged coverage checklist with `--requirements --json`. Use `--prepare --json` to create a snapshot-bound request, submit the context explicitly, then run `--preflight --json`. These checks do not start a model. An optional `--preview-coverage --json` runs Scout and any required evidence stage, never a verdict.

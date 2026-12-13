@@ -24,6 +24,16 @@ test('DSH accepts the original v0.3.0 LF fingerprints only for their own skill n
   }
 });
 
+test('DSH accepts receiptless copies of both changing instructions from v0.41.0 only under their original names', () => {
+  const prior = {
+    'using-reviewer-kit': '446924a07b20650d0280719d7bff40160298f9ec21de39dea553acb3e59b5f53',
+    'multi-stage-review': 'afa0e58ebc2eb110b1147e7ac2141be552d4705790bb170efe25a1ccb8edbb94',
+  };
+  for (const [skill, hash] of Object.entries(prior)) {
+    for (const name of skillNames) assert.equal(recognizedLegacySkill(name, hash), name === skill);
+  }
+});
+
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'deliver dsh '));
   t.after(() => rmSync(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 }));
