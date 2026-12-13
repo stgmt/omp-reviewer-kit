@@ -1,5 +1,4 @@
-// Given/When/Then over the launcher's model-free routes: --context validate/init and
-// --preflight. Real Git repositories and the real copied launcher; no Bun, no review, no model.
+// Model-free inspection of real Git repositories through a copied launcher.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -8,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
+import { submitCommitContext, validateCommitContext } from '../src/application/commit-context.mjs';
 import { sha256 } from '../src/native/evidence/manifest.mjs';
 import { copyReviewLauncher } from './support/launcher-context-fixture.mjs';
 
@@ -38,8 +38,8 @@ async function copiedLauncher(t) {
   return path.join(root, 'scripts', 'run-review.mjs');
 }
 
-function runLauncher(launcher, args, { env = {}, input } = {}) {
-  return spawnSync('node', [launcher, ...args], { encoding: 'utf8', input, env: { ...process.env, ...env } });
+function runLauncher(launcher, args, { env = {}, input, cwd } = {}) {
+  return spawnSync('node', [launcher, ...args], { cwd, encoding: 'utf8', input, env: { ...process.env, ...env } });
 }
 
 const validContext = {
@@ -47,47 +47,28 @@ const validContext = {
   intent: { status: 'known', checks: [{ kind: 'requirement', text: 'Keep routes working.', source: 'task brief' }] },
 };
 
-test('Given a valid context file, When --context validate runs, Then exit 0 with no problems', async t => {
-  const launcher = await copiedLauncher(t);
-  const dir = mkdtempSync(path.join(tmpdir(), 'launcher-preflight-ctx-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  const file = path.join(dir, 'context.json');
-  writeFileSync(file, JSON.stringify(validContext));
-  const result = runLauncher(launcher, ['--context', 'validate', file]);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), { ok: true, problems: [] });
+test('Given valid context, When checked against the author schema, Then there are no problems', () => {
+  const result = validateCommitContext(validContext);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.problems, []);
 });
 
-test('Given a context with an empty checks list, When --context validate runs, Then exit 1 naming intent.checks', async t => {
+test('Given a context with an empty checks list, When validated, Then it names intent.checks', () => {
+  const result = validateCommitContext({ delivery: 'complete', intent: { status: 'known', checks: [] } });
+  assert.equal(result.ok, false);
+  assert.ok(result.problems.some(problem => problem.field === 'intent.checks'));
+});
+
+test('Given malformed JSON on stdin, When preflight reads the draft, Then exit 1 with a $ problem', async t => {
   const launcher = await copiedLauncher(t);
-  const dir = mkdtempSync(path.join(tmpdir(), 'launcher-preflight-ctx-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  const file = path.join(dir, 'context.json');
-  writeFileSync(file, JSON.stringify({ delivery: 'complete', intent: { status: 'known', checks: [] } }));
-  const result = runLauncher(launcher, ['--context', 'validate', file]);
+  const repo = makeRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight', '--context', '-'], { input: '{broken' });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.ok, false);
-  assert.match(parsed.problems.map(problem => problem.field).join(','), /intent\.checks/);
-});
-
-test('Given malformed JSON on stdin, When --context validate - runs, Then exit 1 with a $ problem', async t => {
-  const launcher = await copiedLauncher(t);
-  const result = runLauncher(launcher, ['--context', 'validate', '-'], { input: '{broken' });
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  const parsed = JSON.parse(result.stdout);
-  assert.equal(parsed.ok, false);
-  assert.equal(parsed.problems[0].field, '$');
-});
-
-test('Given --context init, When its output is validated, Then the template passes', async t => {
-  const launcher = await copiedLauncher(t);
-  const init = runLauncher(launcher, ['--context', 'init', 'abc123']);
-  assert.equal(init.status, 0, init.stdout + init.stderr);
-  const template = JSON.parse(init.stdout);
-  assert.equal(template.intent.status, 'unknown');
-  const validated = runLauncher(launcher, ['--context', 'validate', '-'], { input: init.stdout });
-  assert.equal(validated.status, 0, validated.stdout + validated.stderr);
+  assert.equal(parsed.context.ok, false);
+  assert.equal(parsed.context.problems[0].field, '$');
 });
 
 async function repoWithStagedEvidence(t, records) {
@@ -112,7 +93,7 @@ async function repoWithStagedEvidence(t, records) {
 test('Given staged internal-test evidence with no base manifest, When the launcher runs, Then it refuses self-certification before requesting context', async t => {
   const launcher = await copiedLauncher(t);
   const repo = await repoWithStagedEvidence(t, '# Records\n\n## Внутренний замер\n\nBehavior: internal-test\n\n- PASS\n');
-  const result = runLauncher(launcher, [repo]);
+  const result = runLauncher(launcher, [], { cwd: repo });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /review: EVIDENCE_STAGED/);
   assert.doesNotMatch(result.stderr, /CONTEXT_REQUIRED/);
@@ -121,20 +102,20 @@ test('Given staged internal-test evidence with no base manifest, When the launch
 test('Given staged external-provider evidence with no base manifest, When the launcher runs, Then it refuses EVIDENCE_STAGED even before a base is available', async t => {
   const launcher = await copiedLauncher(t);
   const repo = await repoWithStagedEvidence(t, '# Records\n\n## Внешний провайдер\n\nBehavior: external-provider\n\n- row\n');
-  const result = runLauncher(launcher, [repo]);
+  const result = runLauncher(launcher, [], { cwd: repo });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /review: EVIDENCE_STAGED/);
   assert.match(result.stderr, /evidence\/records\.md/);
 });
 
-test('Given a staged path outside the evidence scope, When --preflight --json runs, Then exit 1 with the uncovered path structured', async t => {
+test('Given a staged path outside the evidence scope, When preflight runs, Then exit 1 with the uncovered path structured', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo();
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   mkdirSync(path.join(repo, 'gateway', 'model'), { recursive: true });
   writeFileSync(path.join(repo, 'gateway', 'model', 'other.go'), 'package model\n');
   git(repo, 'add', 'gateway/model/other.go');
-  const result = runLauncher(launcher, [repo, '--preflight', '--json']);
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight']);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.ok, false);
@@ -145,7 +126,7 @@ test('Given a staged path outside the evidence scope, When --preflight --json ru
   assert.deepEqual(parsed.context, { checked: false, ok: null, problems: [] });
 });
 
-test('Given an evidence-only change with no base manifest, When --preflight --json runs, Then it passes like the commit gate', async t => {
+test('Given an evidence-only change with no base manifest, When preflight runs, Then it passes like the commit gate', async t => {
   const launcher = await copiedLauncher(t);
   const repo = mkdtempSync(path.join(tmpdir(), 'launcher-preflight-repo-'));
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -164,29 +145,31 @@ test('Given an evidence-only change with no base manifest, When --preflight --js
   git(repo, 'add', 'evidence/manifest.json', 'evidence/records.md');
   const env = { OMP_REVIEW_KIT_CONTEXT_DIR: repo + '-ctx' };
   t.after(() => rmSync(env.OMP_REVIEW_KIT_CONTEXT_DIR, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
-  const prep = JSON.parse(runLauncher(launcher, [repo, '--prepare', '--json'], { env }).stdout);
+  const prep = JSON.parse(runLauncher(launcher, ['--repo', repo, 'prepare'], { env }).stdout);
   assert.equal(prep.ok, false);
   assert.deepEqual(prep.actions, ['SUBMIT_CONTEXT']);
   assert.equal(prep.requirements.some(r => r.id === 'evidence'), false);
-  assert.equal(runLauncher(launcher, [repo, '--context', 'submit', prep.request.id, '-'], { env, input: JSON.stringify(validContext) }).status, 0);
-  const result = runLauncher(launcher, [repo, '--preflight', '--json'], { env });
+  assert.equal(prep.template.intent.status, 'unknown');
+  assert.equal(validateCommitContext(prep.template).ok, true);
+  assert.equal((await submitCommitContext({ repo, env, id: prep.request.id, context: validContext })).state, 'ready');
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight'], { env });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.evidence.evidenceOnly, true);
 });
 
-test('Given same-commit internal records without a base, When --preflight --json runs, Then it refuses self-certification like the hook', async t => {
+test('Given same-commit internal records without a base, When preflight runs, Then it refuses self-certification like the hook', async t => {
   const launcher = await copiedLauncher(t);
   const repo = await repoWithStagedEvidence(t, '# Records\n\n## Внутренний замер\n\nBehavior: internal-test\n\n- PASS\n');
-  const result = runLauncher(launcher, [repo, '--preflight', '--json']);
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight']);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.ok, false, result.stdout);
   assert.equal(parsed.evidence.stagedRefused, true);
 });
 
-test('Given a valid base manifest but evidence staged with code, When --preflight --json runs, Then it predicts the EVIDENCE_STAGED refusal', async t => {
+test('Given a valid base manifest but evidence staged with code, When preflight runs, Then it predicts the EVIDENCE_STAGED refusal', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo();
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -198,14 +181,14 @@ test('Given a valid base manifest but evidence staged with code, When --prefligh
   manifest.sha256 = sha256(updated);
   writeFileSync(path.join(repo, 'evidence', 'manifest.json'), JSON.stringify(manifest));
   git(repo, 'add', 'gateway/model/billing_foo.go', 'evidence/manifest.json', 'evidence/records.md');
-  const result = runLauncher(launcher, [repo, '--preflight', '--json']);
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight']);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.ok, false);
   assert.equal(parsed.evidence.stagedRefused, true);
 });
 
-test('Given a valid but unsubmitted draft, When --preflight runs, Then it validates the draft without declaring the commit ready', async t => {
+test('Given a valid but unsubmitted draft, When preflight runs, Then it validates the draft without declaring the commit ready', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo();
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -215,22 +198,24 @@ test('Given a valid but unsubmitted draft, When --preflight runs, Then it valida
   const ctxFile = path.join(repo, '..', `ctx-${path.basename(repo)}.json`);
   writeFileSync(ctxFile, JSON.stringify(validContext));
   t.after(() => rmSync(ctxFile, { force: true }));
-  const result = runLauncher(launcher, [repo, '--preflight', '--context', ctxFile]);
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight', '--context', ctxFile]);
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /covered by gateway\/model\/billing_\*\.go/);
-  assert.match(result.stdout, /^context: ok$/m);
-  assert.match(result.stdout, /^preflight: SUBMIT_CONTEXT/m);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.evidence.coverage[0].pattern, 'gateway/model/billing_*.go');
+  assert.deepEqual(parsed.context, { checked: true, ok: true, problems: [] });
+  assert.equal(parsed.ok, false);
+  assert.deepEqual(parsed.actions, ['SUBMIT_CONTEXT']);
   assert.doesNotMatch(result.stdout, /REVIEW_RESULT=PASS/);
 });
 
-test('Given a path budget of one, When --preflight --json runs over two staged paths, Then the refusal carries the split suggestion', async t => {
+test('Given a path budget of one, When preflight runs over two staged paths, Then the refusal carries the split suggestion', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo(['**']);
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   writeFileSync(path.join(repo, 'a.go'), 'package a\n');
   writeFileSync(path.join(repo, 'b.go'), 'package b\n');
   git(repo, 'add', 'a.go', 'b.go');
-  const result = runLauncher(launcher, [repo, '--preflight', '--json'], { env: { OMP_REVIEW_KIT_MAX_DIFF: '1' } });
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight'], { env: { OMP_REVIEW_KIT_MAX_DIFF: '1' } });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.budget.refused, true);
@@ -250,7 +235,7 @@ test('Given billing scope, When preparing the change, Then IDs bind to the exact
   writeFileSync(path.join(repo, file), 'package model\n');
   git(repo, 'add', file);
   const prepare = () => {
-    const result = runLauncher(launcher, [repo, '--prepare', '--json'], { env });
+    const result = runLauncher(launcher, ['--repo', repo, 'prepare'], { env });
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
@@ -259,23 +244,24 @@ test('Given billing scope, When preparing the change, Then IDs bind to the exact
   assert.equal(first.ok, false);
   assert.deepEqual(first.actions, ['SUBMIT_CONTEXT']);
   const missing = { ...validContext, task_id: 'billing', previous_run_id: 'no-such-review' };
-  const draft = runLauncher(launcher, [repo, '--preflight', '--json', '--context', '-'], { input: JSON.stringify(missing), env });
+  const draft = runLauncher(launcher, ['--repo', repo, 'preflight', '--context', '-'], { input: JSON.stringify(missing), env });
   assert.equal(draft.status, 1);
   assert.equal(JSON.parse(draft.stdout).context.problems[0].field, 'previous_run_id');
-  assert.equal(runLauncher(launcher, [repo, '--context', 'submit', first.request.id, '-'], { input: JSON.stringify(missing), env }).status, 1);
+  const submit = context => submitCommitContext({ repo, env, id: first.request.id, context });
+  await assert.rejects(submit(missing), { code: 'ENOENT' });
   assert.equal(first.evidence.coverage[0].pattern, 'gateway/model/billing_*.go');
   assert.ok(first.requirements.some(rule => rule.id === 'evidence' && rule.action === 'ADD_EVIDENCE'));
-  const submit = ids => runLauncher(launcher, [repo, '--context', 'submit', first.request.id, '-'], { env, input: JSON.stringify({ ...validContext, evidence_ids: ids }) });
-  assert.equal(submit(['E-missing-1']).status, 1);
-  assert.equal(submit(['E-billing-1', 'E-billing-1']).status, 1);
-  assert.equal(submit(['E-billing-1']).status, 0);
+  const withEvidence = (...evidence_ids) => submit({ ...validContext, evidence_ids });
+  await assert.rejects(withEvidence('E-missing-1'), /missing or ambiguous base section/);
+  await assert.rejects(withEvidence('E-billing-1', 'E-billing-1'), /Invalid commit context/);
+  assert.equal((await withEvidence('E-billing-1')).state, 'ready');
   const ready = prepare();
   assert.equal(ready.request.state, 'ready');
   assert.equal(ready.ok, true);
   assert.deepEqual(ready.actions, []);
-  const human = runLauncher(launcher, [repo, '--preflight'], { env });
-  assert.equal(human.status, 0);
-  assert.match(human.stdout, /^preflight: READY/m);
+  const preflight = runLauncher(launcher, ['--repo', repo, 'preflight'], { env });
+  assert.equal(preflight.status, 0);
+  assert.equal(JSON.parse(preflight.stdout).ok, true);
   writeFileSync(path.join(repo, file), 'package model\n// revision\n');
   git(repo, 'add', file);
   const second = prepare();
@@ -286,7 +272,7 @@ test('Given billing scope, When preparing the change, Then IDs bind to the exact
   assert.deepEqual(second.ancestor.context.evidence_ids, ['E-billing-1']);
 });
 
-test('Given a bad context file, When --preflight --context runs, Then the problems are listed and exit is 1', async t => {
+test('Given a bad context file, When preflight --context runs, Then the problems are listed and exit is 1', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo();
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -296,8 +282,58 @@ test('Given a bad context file, When --preflight --context runs, Then the proble
   const ctxFile = path.join(repo, '..', `bad-${path.basename(repo)}.json`);
   writeFileSync(ctxFile, JSON.stringify({ delivery: 'complete', intent: { status: 'known', checks: [] } }));
   t.after(() => rmSync(ctxFile, { force: true }));
-  const result = runLauncher(launcher, [repo, '--preflight', '--context', ctxFile]);
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight', '--context', ctxFile]);
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /context problem intent\.checks:/);
-  assert.match(result.stdout, /^preflight: FAIL/m);
+  const parsed = JSON.parse(result.stdout);
+  assert.ok(parsed.context.problems.some(problem => problem.field === 'intent.checks'));
+  assert.equal(parsed.context.ok, false);
+  assert.equal(parsed.ok, false);
+});
+
+test('Given a staged input manifest whose rows no longer match the frozen tree, When preflight runs, Then readiness refuses before any model', async t => {
+  const launcher = await copiedLauncher(t);
+  const repo = makeRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const { createHash } = await import('node:crypto');
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const appBytes = 'export const value = 1;\n';
+  writeFileSync(path.join(repo, 'app.js'), appBytes);
+  const good = [{ path: 'app.js', bytes: Buffer.byteLength(appBytes), sha256: sha(appBytes) }];
+  const manifest = entries => JSON.stringify({ schema: 'example@1',
+    algorithm: 'sha256(path NUL sha256 NUL bytes LF), paths code-point sorted',
+    aggregateSha256: sha(entries.map(row => `${row.path}\0${row.sha256}\0${row.bytes}\n`).join('')), entries });
+  writeFileSync(path.join(repo, 'build.inputs.json'), manifest([{ ...good[0], bytes: good[0].bytes + 1 }]));
+  git(repo, 'add', 'app.js', 'build.inputs.json');
+  const bad = runLauncher(launcher, ['--repo', repo, 'preflight']);
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  const parsed = JSON.parse(bad.stdout);
+  assert.equal(parsed.ok, false);
+  assert.ok(parsed.actions.includes('FIX_INPUT_MANIFEST'), JSON.stringify(parsed.actions));
+  assert.ok(parsed.manifests.problems.some(problem => /bytes\/sha256 mismatch/u.test(problem)), JSON.stringify(parsed.manifests));
+  assert.ok(parsed.context.problems.some(problem => problem.field === 'inputs'));
+  writeFileSync(path.join(repo, 'build.inputs.json'), manifest(good));
+  git(repo, 'add', 'build.inputs.json');
+  const clean = JSON.parse(runLauncher(launcher, ['--repo', repo, 'preflight']).stdout);
+  assert.deepEqual(clean.manifests.problems, []);
+  assert.equal(clean.manifests.checked, 1);
+  assert.ok(!clean.actions.includes('FIX_INPUT_MANIFEST'));
+});
+
+test('Given a repository with a submitted context, When a mistyped verb or retired flag is used, Then refuse before any review starts', async t => {
+  const launcher = await copiedLauncher(t);
+  const repo = makeRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  mkdirSync(path.join(repo, 'gateway', 'model'), { recursive: true });
+  writeFileSync(path.join(repo, 'gateway', 'model', 'billing_foo.go'), 'package model\n');
+  git(repo, 'add', 'gateway/model/billing_foo.go');
+  const prepared = runLauncher(launcher, ['prepare'], { cwd: repo });
+  assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
+  for (const args of [['commmit'], ['--commit', '--context', '-', '-m', 'x'], ['--repo', '  ', 'status']]) {
+    const result = runLauncher(launcher, args, { cwd: repo, input: JSON.stringify(validContext) });
+    assert.equal(result.status, 1, args.join(' '));
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.state, 'REFUSED', args.join(' '));
+    assert.equal(parsed.reason, 'INVALID_COMMAND', args.join(' '));
+    assert.doesNotMatch(result.stderr, /review: (PASS|BLOCK|CONTEXT_REQUIRED|run)/u, args.join(' '));
+  }
 });

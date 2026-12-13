@@ -80,6 +80,28 @@ describe('Feature: sync-targets puts the thin runner stub in place without rolli
     }
   });
 
+  it('uses the supplied package release without a launcher and refuses invalid metadata before copying', async () => {
+    const installed = '// omp-reviewer-kit runner v2.10.0\nlegacy\n';
+    const repo = await repoWithRunner(installed);
+    const source = path.join(repo, 'source');
+    try {
+      await mkdir(path.join(source, 'templates/review-kit'), { recursive: true });
+      await mkdir(path.join(source, 'templates/githooks'), { recursive: true });
+      await writeFile(path.join(source, 'templates/review-kit/run-review.mjs'), STUB);
+      await writeFile(path.join(source, 'templates/githooks/pre-commit'), HOOK);
+      const setRelease = (version) => writeFile(path.join(source, 'package.json'), JSON.stringify({ version }));
+      await setRelease('2.9.0');
+      assert.equal((await syncTarget(repo, { source })).files[0].state, 'newer');
+      await setRelease('invalid');
+      await assert.rejects(syncTarget(repo, { source, apply: true }), /Invalid plugin version/);
+      assert.equal(await readFile(path.join(repo, RUNNER), 'utf8'), installed);
+      await setRelease('2.10.0');
+      assert.equal((await syncTarget(repo, { source })).files[0].state, 'stale');
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   it('Given no runner yet, When the registry is synced with --apply, Then the stub is written', async () => {
     const repo = await repoWithRunner(null);
     try {

@@ -40,7 +40,7 @@ test('Given a context submitted for an ancestor tree, When the staged tree chang
   assert.match(result.stderr, /review: CONTEXT_REQUIRED \S+ \(missing\)/);
   assert.match(result.stderr, /already submitted for an ancestor commit/);
   assert.match(result.stderr, /"intent":\{"status":"unknown"/);
-  assert.match(result.stderr, /--context submit \S+ <file-or->/);
+  assert.match(result.stderr, /^Next: .+ commit --context <file-or-> -m <message>$/m);
 });
 
 test('Given the OMP library is missing and its runtime cannot be prepared, When the launcher runs, Then it blocks the review', async () => {
@@ -60,7 +60,7 @@ test('Given the OMP library is missing and its runtime cannot be prepared, When 
     assert.match(result.stderr, /the OMP library \(@oh-my-pi\/pi-coding-agent\) is not installed/);
     assert.match(result.stderr, /runtime could not be prepared/);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
 
@@ -93,8 +93,8 @@ test('Given Bun is outside PATH in the standard Windows location, the launcher r
   }
   env.Path = [gitDir, path.join(process.env.SystemRoot, 'System32')].join(path.delimiter);
   delete env.OMP_REVIEW_KIT_BUN;
-  const args = [path.join(root, 'scripts', 'run-review.mjs'), repo];
-  attachContext(repo, env, { launcher: args[0] });
+  const args = [path.join(root, 'scripts', 'run-review.mjs')];
+  attachContext(repo, env);
   const found = spawnSync(process.execPath, args, { cwd: repo, encoding: 'utf8', env, windowsHide: true });
   assert.equal(found.status, 7, found.stderr);
   assert.match(found.stderr, /review host reached/);
@@ -119,7 +119,7 @@ test('Given an installed library with the wrong identity or version, When the lo
     { name: 'not-the-omp-library', version: '18.12.5' },
   ]) {
     await writeFile(library, JSON.stringify(installed));
-    const child = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs'), repo], {
+    const child = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs')], {
       cwd: repo, encoding: 'utf8', windowsHide: true,
       env,
     });
@@ -131,7 +131,7 @@ test('Given an installed library with the wrong identity or version, When the lo
 test('Given a missing repository, the launcher refuses it before starting the runtime', async () => {
   const root = await launcherRoot();
   try {
-    const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs'), path.join(root, 'missing-repo')], {
+    const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs'), '--repo', path.join(root, 'missing-repo'), 'preflight'], {
       cwd: root,
       encoding: 'utf8',
       env: { ...process.env, OMP_REVIEW_KIT_BUN: process.execPath },
@@ -139,7 +139,7 @@ test('Given a missing repository, the launcher refuses it before starting the ru
     assert.equal(result.status, 1);
     assert.match(result.stderr, /^review: CONTEXT_ERROR /m);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
 
@@ -152,7 +152,7 @@ test('Given the review host is ended by a signal, When the launcher runs, Then t
     await stageLauncherFixture(repo);
     const env = { ...process.env, OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context'), OMP_REVIEW_KIT_BUN: process.execPath };
     attachContext(repo, env);
-    const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs'), repo], {
+    const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs')], {
       cwd: repo,
       encoding: 'utf8',
       env,
@@ -160,7 +160,7 @@ test('Given the review host is ended by a signal, When the launcher runs, Then t
     assert.equal(result.status, 1, 'a host that ends without a status is a failed review');
     assert.match(result.stderr, /review host reached/);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
 
@@ -168,7 +168,7 @@ test('Given the OMP library is hoisted above the kit folder, When the launcher l
   const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const path = (await import('node:path')).default;
-  const { findLibrary } = await import('../scripts/run-review.mjs');
+  const { findLibrary } = await import('../src/infra/native-process.mjs');
   const root = await mkdtemp(path.join(tmpdir(), 'kit-hoisted-'));
   try {
     const kit = path.join(root, 'plugins', 'node_modules', 'omp-reviewer-kit');
@@ -184,7 +184,7 @@ test('Given the OMP library is hoisted above the kit folder, When the launcher l
     const refuse = () => { const error = new Error('not resolvable'); error.code = 'ERR_MODULE_NOT_FOUND'; throw error; };
     assert.equal(findLibrary(kit, { resolveEntry: refuse }), hoisted, 'a hoisted install is found by walking up');
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
 
@@ -206,7 +206,7 @@ test('Given the package exports no package.json, When the launcher resolves a ho
   const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
   const path = (await import('node:path')).default;
   const { tmpdir } = await import('node:os');
-  const { findLibrary } = await import('../scripts/run-review.mjs');
+  const { findLibrary } = await import('../src/infra/native-process.mjs');
   const root = await mkdtemp(path.join(tmpdir(), 'kit-hoisted-entry-'));
   try {
     const pkgDir = path.join(root, 'plugins', 'node_modules', '@oh-my-pi', 'pi-coding-agent');
@@ -228,6 +228,6 @@ test('Given the package exports no package.json, When the launcher resolves a ho
     };
     assert.equal(findLibrary(kit, { resolveEntry: () => `file:///${entry.replace(/\\/g, '/')}` }), path.join(pkgDir, 'package.json'));
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });

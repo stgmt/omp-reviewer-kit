@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,7 @@ import { main as nativeHost } from '../src/native/native-host.mjs';
 import { runNativeReview } from '../src/native/native-review.mjs';
 import { createRunRecorder } from '../src/native/review-telemetry.mjs';
 import { captureStagedScope } from '../src/native/snapshot.mjs';
+import { copyReviewLauncher } from './support/launcher-context-fixture.mjs';
 import { completed } from './support/stage-fixtures.mjs';
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -220,10 +221,18 @@ test('Direct review from a subdirectory keeps the relative effective index throu
   assert.deepEqual(scope.paths, ['sub/selected.mjs']);
   const { id } = await requestCommitContext({ scope, env });
   const preparedContext = await submitCommitContext({ repo, id, env, context: context('Only the alternate index is reviewed') });
-  const staged = await reviewWith()({ ...fx, env: alternate, preparedContext });
+  // Freeze the journal fingerprint for both processes. Only the package manifest
+  // is installed: a cache miss must never be able to start a model.
+  const kit = path.join(fx.root, 'kit');
+  await copyReviewLauncher(kit);
+  await cp(path.join(kitRoot, 'agents'), path.join(kit, 'agents'), { recursive: true });
+  const library = path.join('node_modules', '@oh-my-pi', 'pi-coding-agent');
+  await mkdir(path.join(kit, library), { recursive: true });
+  await copyFile(path.join(kitRoot, library, 'package.json'), path.join(kit, library, 'package.json'));
+  const staged = await reviewWith()({ ...fx, kitRoot: kit, env: alternate, preparedContext });
   assert.equal(staged.verdict.pass, true, staged.verdict.reasons.join('; '));
   for (const metadata of [{}, { GIT_DIR: '../.git', GIT_WORK_TREE: '..' }]) {
-    const result = spawnSync(process.execPath, [path.join(kitRoot, 'scripts', 'run-review.mjs')], {
+    const result = spawnSync(process.execPath, [path.join(kit, 'scripts', 'run-review.mjs')], {
       cwd: sub, encoding: 'utf8', windowsHide: true,
       env: {
         ...env, ...metadata, OMP_REVIEW_KIT_BUN: process.execPath, GIT_INDEX_FILE: index,
@@ -232,6 +241,9 @@ test('Direct review from a subdirectory keeps the relative effective index throu
     });
     const output = `${result.stdout}${result.stderr}`;
     assert.equal(result.status, 0, output);
+    const runId = output.match(/^review: run (\S+) started$/m)?.[1];
+    assert.ok(runId, output);
+    assert.equal(output.match(/^review: result (\S+)$/m)?.[1], runId);
     assert.match(output, /^review: journal hit /m);
     assert.match(output, /^review: PASS$/m);
     const report = output.match(/^review: report (.+)$/m)?.[1];

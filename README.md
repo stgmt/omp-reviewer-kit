@@ -50,14 +50,14 @@ A coverage gap blocks only when it carries `severity: "blocking"` with a concret
 
 ### Commit a staged change
 
-Stage only intended files. From the repository root use the existing launcher (in this kit, `node scripts/run-review.mjs`). The optional `review-kit` package bin accepts `commit`, `resume`, `status` and `dispute` without leading dashes. No global command or hook rewrite is required.
+Stage only intended files. Use `node .omp/review-kit/run-review.mjs [--repo <root>] <command>` from the repository root, `node scripts/run-review.mjs` in this kit, or the optional `review-kit` package bin. All three take the same arguments. Author commands return JSON by default. With no command the launcher runs the hook review, not a commit.
 
 ```sh
-node .omp/review-kit/run-review.mjs --commit --context author.json -m "Reject empty names"
+node .omp/review-kit/run-review.mjs commit --context author.json -m "Reject empty names"
 # If output is lost: recover the latest delivery in this worktree, or give its D-… ID.
-node .omp/review-kit/run-review.mjs --resume
+node .omp/review-kit/run-review.mjs resume
 # After BLOCK: fix, test and stage your correction, then confirm unchanged intent:
-node .omp/review-kit/run-review.mjs --commit --continue <deliveryId>
+node .omp/review-kit/run-review.mjs continue
 ```
 
 Example author input (replace the decision and source with the real agreement):
@@ -66,23 +66,24 @@ Example author input (replace the decision and source with the real agreement):
 {"delivery":"complete","intent":{"status":"known","checks":[{"kind":"requirement","text":"Reject empty names","source":"owner request"}]}}
 ```
 
-The first command submits that input, checks readiness and invokes Git through the normal pre-commit hook. It does not stage files. Run it as a background job; stdout is a compact JSON result, stderr carries progress. `COMMITTED` includes the Git SHA. A review PASS by itself cannot establish that Git updated the expected branch. For merges use the manual protocol below. `--delivery-status <deliveryId>` reports active stages; use `--follow <runId>` to wait for review rather than polling. An estimate requires five comparable runs and is not a deadline.
+`commit --context <file|-> -m <message>` reads JSON from a file or stdin (`-`), checks readiness and invokes Git through the normal pre-commit hook. It does not stage files. Run it in the background. Progress goes to stderr. Only `COMMITTED` with the Git SHA proves the branch was updated; a review PASS does not.
 
-A correction reuses the message and task, not the verdict. Supply `--context` again if intent, focus, evidence or scope changed; an added path requires this explicitly. Do not retry unchanged findings. To contest a finding on the same snapshot use `--dispute <deliveryId> <findingId> --evidence <file-or->` with `observation`, `counterfact`, and `evidence: [{path,line,quote}]` only. Keep the receipt and continue. Inspect `--result <runId> --json` for all decisions, objections, pending work and the full report. Stop on ESCALATE. Private delivery state lives beside private responses, not in the repository or public run telemetry.
+After a fix, use `continue [deliveryId] [--context <file|->] [-m <message>]`. Reuse the task and message only if still accurate. Supply fresh context when intent, focus, evidence or scope changes. Use an explicit delivery ID when switching between deliveries, for example after a separate evidence commit. Do not retry unchanged findings.
 
 ### Prepare a change without running a model
 
-Run these commands from the repository root. In this kit's own checkout use `scripts/run-review.mjs` for the launcher.
+Use these optional checks independently. `requirements` lists applicable rules; `prepare` returns the frozen request and an advisory coverage plan. `evidence init` prepares evidence files; `evidence preview [--paths a.mjs,b.mjs]` checks base coverage.
 
 ```sh
-node .omp/review-kit/run-review.mjs --requirements --json
-node .omp/review-kit/run-review.mjs --evidence preview
-node .omp/review-kit/run-review.mjs --prepare --json
-node .omp/review-kit/run-review.mjs --context submit <request-id> <context-file>
-node .omp/review-kit/run-review.mjs --preflight --json
+node .omp/review-kit/run-review.mjs requirements
+node .omp/review-kit/run-review.mjs evidence preview
+node .omp/review-kit/run-review.mjs prepare
+node .omp/review-kit/run-review.mjs preflight --context author.json
 ```
 
-Read `actions`, `notChecked` and `ok`, not just the exit code. Requirements and preparation can succeed with a missing response; preflight exits nonzero until ready. Passing a draft with `--context <file-or->` does not submit it. Compare any proposed ancestor with the staged paths. Recheck byte limits after splitting. The coverage plan is an advisory sample, never proof that a test exists. After submission, `--preview-coverage --json` can spend model calls on the Scout and required evidence work. The ordinary review can reuse those completed stages if their inputs still match. Only the hook can admit the commit.
+Read `actions`, `notChecked` and `ok`. `preflight [--context <file|->]` checks readiness, not approval. Recheck byte limits after splitting.
+
+**Optional model work:** `preview-coverage --context <file|->` can spend model calls on the Scout and required evidence work. The hook can reuse those completed stages if their inputs still match. Only the hook can admit the commit.
 
 Commit measurements separately **before** the change, even for an internal test. Mixing evidence with the code it measures is refused. The preview names the base records hash, section IDs and scope matches (`*` stays in one segment; a whole `**` crosses directories). Optional `evidence_ids` in context identify base sections, not exemptions. Compare the same scenario, field, type and unit: an internal test needs its outcome and assertions, a deployment needs fake execution and effect, an external observation needs the named live service. An admission that an observation is missing is not a contradictory measurement.
 
@@ -99,34 +100,29 @@ Use the section ID returned by preview, rather than copying an example ID. The z
 
 ### Attach task context
 
-After staging, `node .omp/review-kit/run-review.mjs --context request` returns the request for the
-exact change. In the reviewer-kit source repository, use `node scripts/run-review.mjs` instead of
-the vendored runner. Submit a concise answer with `--context submit <id> <file-or->`, then run `git commit`.
+Use `prepare` to inspect the staged request if needed. Pass your answer directly to `commit --context <file|-> -m <message>`.
 The JSON contains `delivery` (`complete`, `partial`, or `unknown`) and an `intent` object. Use
 `{"status":"known","checks":[{"kind":"requirement","text":"…","source":"…"}]}` for sourced decisions
 (`prohibition` for an explicit must-not), or `{"status":"unknown","reason":"…"}` when the original
 agreement is unavailable. Optional `focus` rows (`path`, `scenario`) and `unknowns` surface open risks.
 The submitting agent reads its available task context; the kit does not collect conversations.
 
-Without a valid attachment the hook reports `CONTEXT_REQUIRED` before starting the review.
-Recover the request with the command printed by the hook; add `--diff` to examine the exact rejected change,
-even for a partial commit. Attach the answer and repeat the same commit. A valid attachment is
-reused on an unchanged retry. It never grants approval or changes the review's file scope.
+If plain `git commit` stops at `CONTEXT_REQUIRED`, review has not started. Use `commit --context <file|-> -m <message>` with your intended message: the pre-commit hook cannot recover it. Check the index first, especially after a partial commit attempt. Context is not approval and does not change the review scope.
 If the staged tree, HEAD, or attachment changed before final admission, the hook reports
 `CONTEXT_CHANGED` instead of allowing the commit. The report treats a task check as unproven
 without a verifier citation to an existing line of text in the staged tree.
 
 ### Read the outcome and challenge a finding
 
-Use the same launcher with `--status --json`, `--follow <runId>` and `--result <runId> --json`. Inspect all blockers and unresolved work, even if the primary class is PROCEDURAL. Wait for a live executor. Resume an incomplete check only when its cause is resolved. For a correction, keep the same `task_id` and set `previous_run_id` explicitly in the new context. Omission is not a verified fix. Stop automatic retries on ESCALATE.
+Check `status [deliveryId]`, wait with `follow <runId> [--timeout <seconds>]`, and inspect `result <runId>` for blockers and unresolved work, even if the primary class is PROCEDURAL. Recover lost output with `resume [deliveryId]`. Wait for a live executor; resolve any interruption before continuing. Use `continue` to link a staged correction. Stop automatic retries on ESCALATE.
 
-For an incorrect finding, use `--dispute <findingId> <file-or-> --json` with the blocked run and exact frozen citations, for example:
+To challenge a finding on the same frozen snapshot, use `dispute <deliveryId> <findingId> --evidence <file|->` with this JSON:
 
 ```json
-{"runId":"<runId>","observation":"The entry invokes the registrar.","counterfact":"Removing registration breaks the boot test.","evidence":[{"path":"src/main.go","line":17,"quote":"register(app)"}]}
+{"observation":"The entry invokes the registrar.","counterfact":"Removing registration breaks the boot test.","evidence":[{"path":"src/main.go","line":17,"quote":"register(app)"}]}
 ```
 
-Include a quoted token of at least three letters or digits. Keep the receipt and run the normal hook. Check that the verifier answered the matching ID and hash with a checked fact, rationale and cited line. A missing, duplicate, stale or unsettled answer blocks. Upholding keeps the finding; overturning one never clears an independent blocker. Private results and objections live outside the repository, separately from run telemetry. `--analytics --json` groups retained records by profile, reuse and follow-up. The toPass medians use complete, explicitly linked series ending in a non-replayed PASS; review time excludes the time between runs.
+Include a quoted token of at least three letters or digits. Keep the receipt and run `continue <deliveryId>`. Check that the verifier answered the matching ID and hash with a checked fact, rationale and cited line. A missing, duplicate, stale or unsettled answer blocks. Upholding keeps the finding; overturning one never clears an independent blocker. Private results and objections live outside the repository, separately from run telemetry. `analytics` groups retained records by profile, reuse and follow-up. The toPass medians use complete, explicitly linked series ending in a non-replayed PASS; review time excludes the time between runs.
 
 ### Review Profiles & Risk Lanes
 
@@ -277,7 +273,7 @@ There is no model-routing preflight, dispatcher, re-emit or whole-review retry. 
 
 ## Claude Code Plugin and Target Sync
 
-The Claude Code plugin is a thin shell over the OMP plugin (the review always runs on OMP): `/plugin marketplace add stgmt/omp-reviewer-kit`, `/plugin install omp-reviewer-kit`, then `/omp-reviewer-kit:install-omp` (checks what is installed, shows the plan, and installs OMP and the OMP plugin only after your confirmation), `/omp-reviewer-kit:setup` for the current repository, and `/omp-reviewer-kit:review` before committing. `/omp-reviewer-kit:doctor` diagnoses the setup. Exit codes of `/review`: 0 PASS, 1 BLOCK or review failure, 2 when OMP or the OMP plugin is missing. Installing the OMP plugin does not install the Claude plugin; removing the Claude plugin does not remove a repository's hook. A CLI install enables the plugin; an update keeps a previously disabled plugin disabled, so after `claude plugin update` run `claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user`. The command exits 1 with `already enabled` when the plugin is already on; that is success.
+The Claude Code plugin is a thin shell over the OMP plugin (the review always runs on OMP): `/plugin marketplace add stgmt/omp-reviewer-kit`, `/plugin install omp-reviewer-kit`, then `/omp-reviewer-kit:install-omp` (checks what is installed, shows the plan, and installs OMP and the OMP plugin only after your confirmation), `/omp-reviewer-kit:setup` for the current repository, and optionally `/omp-reviewer-kit:review` for a standalone hook check. The bridge invokes only the installed plugin’s `scripts/run-review.mjs` without a command. It never executes a checkout runner for that check. `/omp-reviewer-kit:doctor` diagnoses the setup. Exit codes of `/review`: 0 PASS, 1 BLOCK or review failure, 2 when OMP or the OMP plugin is missing. Installing the OMP plugin does not install the Claude plugin; removing the Claude plugin does not remove a repository's hook. A CLI install enables the plugin; an update keeps a previously disabled plugin disabled, so after `claude plugin update` run `claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user`. The command exits 1 with `already enabled` when the plugin is already on; that is success.
 
 A repository has exactly one git hook and one vendored runner (`.omp/review-kit/run-review.mjs`). The vendored runner is a thin stub: the same few lines in every repository, never edited. It finds the installed OMP plugin (`OMP_REVIEW_KIT_PLUGIN_DIR`, else `~/.omp/plugins/node_modules/omp-reviewer-kit`), runs that plugin's `scripts/run-review.mjs` with the same arguments, and forwards the exit code. Without a plugin it fails closed with `reviewer-kit INFRA_ERROR`. The review algorithm therefore lives only in the installed plugin, so a plugin update changes every repository's review without touching a repository file. The hook and the stub are written only by the OMP plugin's installer, and an installed runner whose version marker is newer than the installer's is never replaced. To roll a new runner out to several repositories, run `node scripts/sync-targets.mjs` (dry run) or with `--apply`, then commit each repository through its own hook.
 

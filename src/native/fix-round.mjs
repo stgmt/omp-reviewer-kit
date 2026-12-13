@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto';
 import { diffBlockPaths } from '../domain/diff-identity.mjs';
 import { factReceipt } from '../domain/review-journal.mjs';
 import { POLICY_DIGEST } from '../domain/review-policy.mjs';
-import { runStagedGit } from '../infra/git-index-identity.mjs';
+import { isGitOid, runStagedGit } from '../infra/git-index-identity.mjs';
+import { evidenceLineage } from '../application/evidence-lineage.mjs';
 
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
-const oid = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const MAX_SYMBOLS = 4;
 
 // A bounded set of lexical leads, not a call graph. A lack of literal references is never
@@ -62,37 +62,62 @@ function dependencies({ identity, headOid, baseTreeOid, context, config, receipt
     base: hash([headOid, baseTreeOid]), evidence: hash(evidenceIdentity), objections: hash(receipts), context: hash(intent) };
 }
 
-function checkPrior({ previous, identity, context, headOid }, inputs) {
+// The lineage proof is about two commits. Bind both of them to the frozen inputs
+// before discounting a base/evidence change for literal searches only.
+async function matchesBase({ repo, env }, head, tree, inputs) {
+  if (!isGitOid(head) || !isGitOid(tree)) return false;
+  const local = { ...env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
+  const git = (...args) => runStagedGit(repo, local, args, 128 * 1024);
+  const base = (await git('rev-parse', '--verify', `${head}^{tree}`)).toString().trim();
+  if (!isGitOid(base) || hash([head, base]) !== inputs.base) return false;
+  const manifest = JSON.parse(await git('cat-file', 'blob', `${base}:evidence/manifest.json`));
+  if (inputs.evidence !== hash(`valid:${manifest.sha256}:${JSON.stringify(manifest)}`)) return false;
+  const evidence = id => git('ls-tree', '-z', id, '--', 'evidence');
+  return (await evidence(base)).equals(await evidence(tree));
+}
+
+async function checkPrior(input, inputs) {
+  const { previous, identity, context, headOid } = input;
   if (!previous) return 'first_round';
-  if (!headOid || previous.headOid !== headOid) return 'base_changed';
+  if (!headOid) return 'base_changed';
   if (previous.repoIdentity !== identity.repoIdentity || previous.taskId !== context.task_id) return 'scope_mismatch';
   if (previous.verdict !== 'BLOCK' || previous.verdictClass !== 'FINDINGS' || !previous.blockers?.length
       || previous.notChecked?.length !== 0 || previous.unresolved?.length !== 0) return 'prior_incomplete';
   const prior = previous.fixRound;
-  if (!oid(previous.treeOid) || !prior?.receipt || !Array.isArray(prior.facts) || !Array.isArray(prior.paths)
+  if (!isGitOid(previous.treeOid) || !prior?.receipt || !Array.isArray(prior.facts) || !Array.isArray(prior.paths)
     || prior.receipt !== factReceipt({ treeOid: previous.treeOid, paths: prior.paths, inputs: prior.inputs, facts: prior.facts })) return 'missing_proof';
-  for (const field of Object.keys(inputs)) if (inputs[field] !== prior.inputs?.[field]) return field + '_changed';
-  return null;
+  const moved = previous.headOid !== headOid;
+  for (const field of Object.keys(inputs)) {
+    if (moved && (field === 'base' || field === 'evidence')) continue;
+    if (inputs[field] !== prior.inputs?.[field]) return field + '_changed';
+  }
+  if (!moved) return 0;
+  const bridge = await evidenceLineage({ repo: input.repo, env: input.env, fromHead: previous.headOid, toHead: headOid });
+  if (!bridge.ok || !await matchesBase(input, previous.headOid, previous.treeOid, prior.inputs)
+    || !await matchesBase(input, headOid, input.treeOid, inputs)) return 'base_changed';
+  return bridge.commits;
 }
 
 export async function planFixRound(input) {
   const { repo, env, previous, context, treeOid, changedPaths: paths, diff } = input;
   if (!context?.task_id) return undefined;
   const inputs = dependencies(input);
-  const previousTreeOid = previous?.taskId === context.task_id && previous.repoIdentity === input.identity.repoIdentity && oid(previous.treeOid) ? previous.treeOid : null;
+  const previousTreeOid = previous?.taskId === context.task_id && previous.repoIdentity === input.identity.repoIdentity && isGitOid(previous.treeOid) ? previous.treeOid : null;
   const full = reason => ({ mode: 'full', previousTreeOid, changedPaths: paths, newPaths: [], removedPaths: [], facts: [], reusedFacts: [], invalidations: [{ reason }] });
-  const reason = checkPrior(input, inputs);
-  const plan = reason ? full(reason) : { mode: 'differential', previousTreeOid: previous.treeOid,
-    newPaths: paths.filter(file => !previous.fixRound.paths.includes(file)),
-    removedPaths: previous.fixRound.paths.filter(file => !paths.includes(file)), invalidations: [], facts: [], reusedFacts: [] };
   try {
+    const priorCheck = await checkPrior(input, inputs);
+    const reason = typeof priorCheck === 'string' ? priorCheck : null;
+    const plan = reason ? full(reason) : { mode: 'differential', previousTreeOid: previous.treeOid,
+      ...(priorCheck ? { evidenceCommits: priorCheck } : {}),
+      newPaths: paths.filter(file => !previous.fixRound.paths.includes(file)),
+      removedPaths: previous.fixRound.paths.filter(file => !paths.includes(file)), invalidations: [], facts: [], reusedFacts: [] };
     const queries = leads(diff, paths);
     if (queries.length > MAX_SYMBOLS) {
       queries.length = MAX_SYMBOLS;
       plan.invalidations.push({ reason: 'query_limit' });
     }
     if (!queries.length) plan.invalidations.push({ reason: 'no_literal_queries' });
-    if (!oid(treeOid)) return full('missing_tree');
+    if (!isGitOid(treeOid)) return full('missing_tree');
     const current = queries.length || !reason ? await inventory(repo, env, treeOid) : null;
     if (!reason) {
       const old = await inventory(repo, env, previous.treeOid);

@@ -1,7 +1,7 @@
 // Delivery state includes private author input. Never store it with run telemetry.
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { externalStorage, repoIdentity } from './repo-identity.mjs';
 import { runsRootDir } from './review-run-store.mjs';
@@ -32,10 +32,30 @@ export function deliveryStore(repo, env) {
         return null;
       }
     },
+    async pending(ref) {
+      const files = await readdir(dir).catch(error => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+      const result = [];
+      for (const file of files) {
+        if (!/^D-[0-9a-f]{32}\.json$/u.test(file)) continue;
+        const record = JSON.parse(await readFile(path.join(dir, file), 'utf8'));
+        if (record.schema === 'author-delivery@1') continue; // history only, never adopt an old transaction
+        if (record.schema !== 'author-delivery@2' || record.repoIdentity !== identity || name(record.id) !== file) throw new Error('Invalid delivery record');
+        if (record.ref === ref && ['RUNNING', 'NEEDS_FIX', 'INTERRUPTED'].includes(record.state)) result.push(record);
+      }
+      return result;
+    },
     async latest() {
-      const { id } = JSON.parse(await readFile(path.join(dir, 'latest.json'), 'utf8'));
-      name(id);
-      return id;
+      try {
+        const { id } = JSON.parse(await readFile(path.join(dir, 'latest.json'), 'utf8'));
+        name(id);
+        return id;
+      } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      }
     },
     async remember(record) {
       if (!/^[0-9a-f]{64}$/u.test(record.requestId)) throw new Error('Invalid snapshot identity');
@@ -44,10 +64,11 @@ export function deliveryStore(repo, env) {
     },
     async read(id) {
       const record = JSON.parse(await readFile(path.join(dir, name(id)), 'utf8'));
-      if (record?.schema !== 'author-delivery@1' || record.repoIdentity !== identity || record.id !== id) throw new Error('Invalid delivery record');
+      if (record?.schema === 'author-delivery@1') throw new Error('Delivery belongs to a previous reviewer-kit version and cannot be resumed');
+      if (record?.schema !== 'author-delivery@2' || record.repoIdentity !== identity || record.id !== id) throw new Error('Invalid delivery record');
       return record;
     },
-    save: record => writeJsonAtomic(dir, name(record.id), { ...record, schema: 'author-delivery@1', repoIdentity: identity }),
+    save: record => writeJsonAtomic(dir, name(record.id), { ...record, schema: 'author-delivery@2', repoIdentity: identity }),
   };
 }
 

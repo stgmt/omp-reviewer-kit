@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-13
+### Added
+- One stable author entry at the installed plugin's `scripts/run-review.mjs` with verbs instead of the flag grammar: `commit`, `continue`, `resume`, `status`, `follow`, `result`, `dispute`, `prepare`, `preflight`, `requirements`, `evidence init|preview`, `preview-coverage`, `analytics`. Author commands return JSON by default; no command runs the hook review. `scripts/review-runs.mjs` remains the internal diagnostics tool with its `--status/--all/--run/--analytics --json` flags.
+- `continue` without an ID resumes the unique compatible open delivery. A compatible delivery is the same branch and path set whose HEAD is unchanged or linked by a verified chain of evidence-only commits (see below); ambiguity is refused with the candidate IDs instead of guessing. An unchanged snapshot refuses a second `commit` while its delivery is open. A manual `previous_run_id` in author context is refused — `continue` links the previous run itself.
+- Typed evidence assertions: each evidence blocker carries a stable identity derived from the tested semantics (test, scenario, field, expected, unit, type, subject), not from the record's prose or line numbers. The response includes an assertion ledger with proofs and history, a compact summary of still-open blockers, and counts separating still-present, new and not-rechecked findings. Surviving obligations must be answered with a fresh measurement in the next round; a sibling field or a changed record cannot close them.
+- Verified literal search facts are carried through a linked fix round only across a proven evidence-only commit chain; a changed search invalidates the fact, including a negative one. No stage can read the whole tree, and no verdict is reused across trees.
+- Cheap pre-model checks: changed `*.inputs.json` manifests declaring the `sha256(path NUL sha256 NUL bytes LF)` algorithm are verified against the frozen tree before any model call (13 mismatches in 0.3 s on the incident snapshot; zero on the corrected one).
+
+### Changed
+- **Breaking migration:** the flag forms (`--commit`, `--continue`, `--resume`, `--status`, `--result`, `--dispute`, `--prepare`, `--requirements`, `--preflight`, `--context submit/show/...`, `--evidence ...`, `--analytics`, `--follow`, `--json` on the author entry, a positional repository) are removed, not translated. Update callers to the verbs above; the hook and the vendored stub are unchanged, so repositories need no hook rewrite. Internal diagnostics keep their flags via `scripts/review-runs.mjs`.
+- `scripts/run-review.mjs` is a fixed seven-line entry point that delegates to `scripts/review-application.mjs`; process and runtime provisioning live in `src/infra/native-process.mjs`. The runner version is read from `package.json` only — no marker on the fixed entry.
+- Delivery records use schema `author-delivery@2`; records of the previous schema are history and are never adopted. The 0.42.0 `using-reviewer-kit` skill is recognized by DSH delivery only by its original digest.
+
+### Fixed
+- A false PASS where a check of a sibling field (`writes2`) satisfied an earlier obligation about `writes`: surviving assertions are now coverage obligations in the evidence cache key and are enforced before the verdict.
+- Open evidence assertions survive host-error rounds instead of being dropped with the missing evidence payload.
+- Git object IDs are validated by one shared rule across the evidence lineage, fix-round facts and input manifests.
+
 ## [0.42.0] - 2026-12-13
 ### Added
 - Commit staged changes with `--commit --context <file-or-> -m <message>`. Recover the delivery with `--resume`, continue tested fixes with `--commit --continue <deliveryId>`, and dispute a finding by delivery ID. The existing launcher and manual protocol remain supported. Only a verified Git update returns COMMITTED.

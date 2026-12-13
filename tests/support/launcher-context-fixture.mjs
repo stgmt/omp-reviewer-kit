@@ -9,16 +9,11 @@ export const actualLauncher = path.join(kitRoot, 'scripts', 'run-review.mjs');
 
 export async function copyReviewLauncher(root) {
   await mkdir(path.join(root, 'scripts'), { recursive: true });
-  await copyFile(actualLauncher, path.join(root, 'scripts', 'run-review.mjs'));
-  await copyFile(path.join(kitRoot, 'scripts', 'evidence-preview.mjs'), path.join(root, 'scripts', 'evidence-preview.mjs'));
+  for (const script of ['run-review.mjs', 'review-application.mjs', 'evidence-preview.mjs', 'review-runs.mjs']) {
+    await copyFile(path.join(kitRoot, 'scripts', script), path.join(root, 'scripts', script));
+  }
   await copyFile(path.join(kitRoot, 'package.json'), path.join(root, 'package.json'));
   await cp(path.join(kitRoot, 'src'), path.join(root, 'src'), { recursive: true });
-}
-
-export function contextCli(repo, env, args, { launcher = actualLauncher, input } = {}) {
-  return spawnSync(process.execPath, [launcher, repo, '--context', ...args], {
-    cwd: repo, env, input, encoding: 'utf8', windowsHide: true,
-  });
 }
 
 export const unknownTaskIntent = {
@@ -26,17 +21,27 @@ export const unknownTaskIntent = {
   intent: { status: 'unknown', reason: 'No task conversation in the launcher fixture' },
 };
 
-export function attachContext(repo, env, { id, launcher, context = unknownTaskIntent } = {}) {
-  if (!id) {
-    const request = contextCli(repo, env, ['request'], { launcher });
-    assert.equal(request.status, 0, request.stderr);
-    id = JSON.parse(request.stdout).id;
-    assert.match(id, /^[0-9a-f]{64}$/);
-  }
-  const submission = contextCli(repo, env, ['submit', id, '-'], { launcher, input: JSON.stringify(context) });
-  assert.equal(submission.status, 0, submission.stderr);
-  assert.match(submission.stdout, /^review: CONTEXT_READY /m);
-  return id;
+// Keep synchronous callers isolated from process.env, including their alternate Git index.
+export function attachContext(repo, env, { id, context = unknownTaskIntent } = {}) {
+  const script = `
+    import { captureStagedScope } from ${JSON.stringify(new URL('../../src/native/snapshot.mjs', import.meta.url).href)};
+    import { requestCommitContext, submitCommitContext } from ${JSON.stringify(new URL('../../src/application/commit-context.mjs', import.meta.url).href)};
+    import { readFileSync } from 'node:fs';
+    const { id, context } = JSON.parse(readFileSync(0, 'utf8'));
+    const repo = process.cwd();
+    const requestId = id ?? (await requestCommitContext({ scope: await captureStagedScope({ repo }) })).id;
+    const result = await submitCommitContext({ repo, id: requestId, context });
+    process.stdout.write(JSON.stringify({ state: result.state, id: result.id }));
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: repo, env, input: JSON.stringify({ id, context }), encoding: 'utf8', windowsHide: true,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  const result = JSON.parse(child.stdout);
+  assert.equal(result.state, 'ready');
+  assert.match(result.id, /^[0-9a-f]{64}$/);
+  if (id) assert.equal(result.id, id);
+  return result.id;
 }
 
 export async function stageLauncherFixture(repo) {

@@ -7,18 +7,12 @@ import { fileURLToPath } from 'node:url';
 
 import { isMainModule } from '../src/infra/main-module.mjs';
 import { isHookNewer } from '../src/domain/hook-template.mjs';
-import { isRunnerNewer } from '../src/domain/runner-version.mjs';
+import { compareRunnerVersions, pluginVersion, runnerVersionString } from '../src/domain/runner-version.mjs';
 import { PluginInstallerService } from '../src/application/installer-service.mjs';
 import { isSkippedTarget } from '../src/domain/target-policy.mjs';
 import { FileTargetRegistry } from '../src/infra/target-registry.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// The vendored runner is the thin stub; its release marker (for the no-downgrade rule) lives in the plugin's algorithm.
-// Each file is judged newer by its own marker: the runner by the algorithm's, the hook by its template's.
-const FILES = [
-  { from: 'templates/review-kit/run-review.mjs', to: '.omp/review-kit/run-review.mjs', releaseFrom: 'scripts/run-review.mjs', isNewer: isRunnerNewer },
-  { from: 'templates/githooks/pre-commit', to: '.githooks/pre-commit', isNewer: isHookNewer },
-];
 
 export { isSkippedTarget };
 export const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
@@ -29,15 +23,22 @@ export async function syncTarget(repo, { apply = false, source = root } = {}) {
   if (isSkippedTarget(repo)) return { repo, status: 'skipped', files: [] };
   if (!(await exists(path.join(repo, '.git')))) return { repo, status: 'not-a-repo', files: [] };
   const files = [];
-  for (const { from, to, releaseFrom, isNewer } of FILES) {
+  const version = pluginVersion(JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8')));
+  const targets = [
+    {
+      from: 'templates/review-kit/run-review.mjs', to: '.omp/review-kit/run-review.mjs',
+      isNewer: (content) => compareRunnerVersions(runnerVersionString(content), version) === 1,
+    },
+    { from: 'templates/githooks/pre-commit', to: '.githooks/pre-commit', isNewer: isHookNewer },
+  ];
+  for (const { from, to, isNewer } of targets) {
     const wantBytes = await readFile(path.join(source, from));
     const want = sha256(wantBytes);
     const target = path.join(repo, to);
     const haveBytes = (await exists(target)) ? await readFile(target) : null;
     const have = haveBytes ? sha256(haveBytes) : null;
     // A vendored runner or hook newer than the source's release is never rolled back.
-    const releaseBytes = releaseFrom ? await readFile(path.join(source, releaseFrom)) : wantBytes;
-    const newer = haveBytes !== null && isNewer(haveBytes.toString('utf8'), releaseBytes.toString('utf8'));
+    const newer = haveBytes !== null && isNewer(haveBytes.toString('utf8'), wantBytes.toString('utf8'));
     let state = have === want ? 'ok' : newer ? 'newer' : have === null ? 'missing' : 'stale';
     if (apply && state !== 'ok' && state !== 'newer') {
       await mkdir(path.dirname(target), { recursive: true });

@@ -13,7 +13,15 @@ import { test } from 'node:test';
 import { PluginInstallerService } from '../src/index.mjs';
 import { main as runNativeHost } from '../src/native/native-host.mjs';
 import { sha256 } from '../src/native/evidence/manifest.mjs';
-import { attachContext, contextCli, copyReviewLauncher } from './support/launcher-context-fixture.mjs';
+import { attachContext, copyReviewLauncher } from './support/launcher-context-fixture.mjs';
+
+import { showCommitContexts } from '../src/application/commit-context.mjs';
+import { readFrozenChange } from '../src/native/snapshot.mjs';
+
+async function requestDiff(repo, env, id) {
+  const [request] = await showCommitContexts({ repo, env, id });
+  return (await readFrozenChange(request.scope, env)).diff.toString('utf8');
+}
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const isLive = process.env.OMP_REVIEW_KIT_LIVE_E2E === '1';
@@ -54,7 +62,7 @@ async function hookRepo(env = {}, { evidence = true } = {}) {
   assert.equal(git(repo, ['commit', '-q', '--no-verify', '-m', 'seed']).status, 0);
   const setup = await new PluginInstallerService().setup(repo);
   assert.equal(setup.success, true, JSON.stringify(setup));
-  return { base, repo, reports, envWith, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, repo, reports, envWith, cleanup: () => rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }) };
 }
 
 test('Given the hook is installed and nothing is staged, When git runs the hook, Then the review is skipped and the hook exits 0', async () => {
@@ -84,7 +92,7 @@ test('Given the directory is not a Git repository, When the native host runs, Th
     assert.equal(code, 1, stderr.join(''));
     assert.match(stderr.join(''), /^review: BLOCK \[PROCEDURAL\] \(host error: /m);
   } finally {
-    await rm(base, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
 
@@ -118,10 +126,10 @@ test('Given no context for a real partial commit, Git requests its exact tree an
     const id = first.stderr.match(/^review: CONTEXT_REQUIRED ([0-9a-f]{64})/m)?.[1];
     assert.ok(id, first.stderr);
     assert.doesNotMatch(first.stderr, /bun is required|^review: run /m);
-    const request = contextCli(fx.repo, fx.envWith, ['show', id, '--diff']);
-    assert.equal(request.status, 0, request.stderr);
-    assert.match(request.stdout, /^\+# selected change\r?$/m);
-    assert.doesNotMatch(request.stdout, /unrelated/);
+    assert.match(first.stderr, /^Next: node \S+ commit --context <file-or-> -m <message>$/m);
+    const diff = await requestDiff(fx.repo, fx.envWith, id);
+    assert.match(diff, /^\+# selected change\r?$/m);
+    assert.doesNotMatch(diff, /unrelated/);
     attachContext(fx.repo, fx.envWith, { id });
     const retry = git(fx.repo, args, fx.envWith);
     assert.notEqual(retry.status, 0);
@@ -155,14 +163,15 @@ test('A source checkout prints a working recovery command even when its installe
     const args = ['commit', '-q', '-m', 'review from source'];
     const first = git(fx.repo, args, env);
     assert.equal(first.status, 1, first.stderr);
-    const command = first.stderr.match(/^From the repo root, read the exact request: node (\S+) --context show ([0-9a-f]{64})\r?$/m);
+    const command = first.stderr.match(/^Next: node (\S+) commit --context <file-or-> -m <message>$/m);
     assert.ok(command, first.stderr);
-    const [, runner, id] = command;
-    const launcher = path.join(fx.repo, runner);
-    const shown = contextCli(fx.repo, env, ['show', id, '--diff'], { launcher });
-    assert.equal(shown.status, 0, shown.stderr);
-    assert.match(shown.stdout, /^\+# Recover the staged change\r?$/m);
-    attachContext(fx.repo, env, { id, launcher });
+    const id = first.stderr.match(/^review: CONTEXT_REQUIRED ([0-9a-f]{64})/m)?.[1];
+    assert.ok(id, first.stderr);
+    const prepared = spawnSync(process.execPath, [command[1], 'prepare'], { cwd: fx.repo, env, encoding: 'utf8' });
+    assert.equal(prepared.status, 0, prepared.stderr);
+    assert.equal(JSON.parse(prepared.stdout).request.id, id);
+    assert.match(await requestDiff(fx.repo, env, id), /^\+# Recover the staged change\r?$/m);
+    attachContext(fx.repo, env, { id });
     const retry = git(fx.repo, args, env);
     assert.equal(retry.status, 1, retry.stderr);
     assert.match(retry.stderr, /^review: BLOCK \(bun is required/m);
@@ -185,7 +194,7 @@ test('Given a base revision without a manifest or waiver, When a code change is 
     assert.match(output, /Changed paths: feature\.mjs/);
     assert.match(output, /review-evidence@1/);
     assert.match(output, /sha256/);
-    assert.match(output, /--evidence init/);
+    assert.match(output, /evidence init/);
     assert.doesNotMatch(output, /bun is required|CONTEXT_REQUIRED/);
     assert.equal(git(fx.repo, ['rev-parse', 'HEAD']).stdout.trim(), head, 'a refused gate never creates a commit');
   } finally {
@@ -231,12 +240,12 @@ test('Given evidence staged together with a code change, When a commit runs, The
   }
 });
 
-test('Given no evidence, When the caller runs --evidence init and commits only the evidence, Then the bootstrap commit and the original commit pass the evidence gate', async () => {
+test('Given no evidence, When the caller runs evidence init and commits only the evidence, Then the bootstrap commit and the original commit pass the evidence gate', async () => {
   const fx = await hookRepo({ OMP_REVIEW_KIT_BUN: path.join(tmpdir(), 'omp-e2e-no-such-bun', 'bun') }, { evidence: false });
   try {
     await writeFile(path.join(fx.repo, 'feature.mjs'), 'export const value = 1;\n');
     assert.equal(git(fx.repo, ['add', 'feature.mjs']).status, 0);
-    const init = spawnSync(process.execPath, [path.join(kitRoot, 'scripts', 'run-review.mjs'), '--evidence', 'init'], {
+    const init = spawnSync(process.execPath, [path.join(kitRoot, 'scripts', 'run-review.mjs'), 'evidence', 'init'], {
       cwd: fx.repo, encoding: 'utf8', env: fx.envWith, windowsHide: true,
     });
     assert.equal(init.status, 0, init.stderr);

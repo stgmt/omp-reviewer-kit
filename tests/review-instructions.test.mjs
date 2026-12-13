@@ -37,10 +37,22 @@ test('Given a versioned rule catalog, When the launcher and assignments select o
   }
 });
 
+test('Given the author instructions, When recovering after a hook refusal, Then each host offers one current command grammar', async () => {
+  const docs = [reviewInstructions(), reviewInstructions({ skill: false }),
+    await readFile(path.join(kitRoot, 'skills/using-reviewer-kit/SKILL.md'), 'utf8'),
+    (await readFile(path.join(kitRoot, 'README.md'), 'utf8')).split('### Commit a staged change')[1].split('Every review is journaled')[0]];
+  for (const text of docs) {
+    for (const command of ['commit --context <file|-> -m <message>', 'continue [deliveryId] [--context <file|->] [-m <message>]',
+      '--repo <root>', 'CONTEXT_REQUIRED', 'JSON by default', 'status [deliveryId]', 'resume [deliveryId]',
+      'follow <runId> [--timeout <seconds>]', 'result <runId>', 'dispute <deliveryId> <findingId> --evidence <file|->']) assert.ok(text.includes(command), command);
+    assert.doesNotMatch(text, /--(?:commit|continue|prepare|result|dispute|resume|status|requirements|json)\b|--context (?:show|request|submit)/);
+  }
+});
+
 test('Given the injected contract, When an agent reads it before committing, Then the evidence-first sequence is named', () => {
   const text = reviewInstructions();
-  assert.match(text, /--prepare --json/);
-  assert.match(text, /--requirements --json/);
+  assert.match(text, /`prepare`/);
+  assert.match(text, /`requirements`/);
   assert.doesNotMatch(text, /one exception|tier validates/);
   assert.match(text, /EVIDENCE_STAGED/);
   assert.match(text, /only `evidence\/\*` first \(before a merge commit\)/);
@@ -53,7 +65,7 @@ test('Given the injected contract, When an agent reads it before committing, The
 
 test('Given the skill procedure, When it explains a BLOCK, Then every evidence block shape has its fix', async () => {
   const skill = await readFile(path.join(kitRoot, 'skills', 'using-reviewer-kit', 'SKILL.md'), 'utf8');
-  assert.match(skill, /--prepare --json/);
+  assert.match(skill, /`prepare`/);
   assert.doesNotMatch(skill, /single exception|staged evidence certifies its own/);
   assert.match(skill, /EVIDENCE_REQUIRED/);
   assert.match(skill, /evidence not proven/);

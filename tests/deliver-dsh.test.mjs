@@ -34,6 +34,12 @@ test('DSH accepts receiptless copies of both changing instructions from v0.41.0 
   }
 });
 
+test('DSH accepts the receiptless 0.42.0 author skill only by its original name and digest', () => {
+  const hash = '69912ad48b1f83f253044bfe816825b9430895aecb183861e773010b1b2a01e4';
+  for (const name of skillNames) assert.equal(recognizedLegacySkill(name, hash), name === 'using-reviewer-kit');
+  assert.equal(recognizedLegacySkill('using-reviewer-kit', hash.slice(0, -1) + '5'), false);
+});
+
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'deliver dsh '));
   t.after(() => rmSync(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 }));

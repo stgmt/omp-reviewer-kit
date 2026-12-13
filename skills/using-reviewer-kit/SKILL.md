@@ -1,44 +1,31 @@
 ---
 name: using-reviewer-kit
-description: How the omp-reviewer-kit commit review runs and how to read it. Use before running `git commit` in a repository whose pre-commit hook runs the review, and whenever a commit call is killed, times out, or returns no output.
+description: Use before committing with omp-reviewer-kit, after CONTEXT_REQUIRED or BLOCK, to dispute a finding, or when commit output is lost.
 ---
 
 # Using omp-reviewer-kit
 
 ## Commit, fix, recover or dispute
 
-Run `node .omp/review-kit/run-review.mjs` at the repository root (`node scripts/run-review.mjs` in the kit itself) with one of these argument lists. Stage only the intended paths yourself. Start commits as background jobs and wait for completion. Never use `--no-verify`.
+Stage only intended paths. Run `node .omp/review-kit/run-review.mjs [--repo <root>] <command>` from the repository root, `node scripts/run-review.mjs` in this kit, or `review-kit` with the same arguments. Author commands return JSON by default. Omitting the command runs the hook review alone. Never use `--no-verify`.
 
-1. **Commit:** `--commit --context <file-or-> -m "message"` submits your context, checks readiness, then runs Git with the normal hook. Use `-` for JSON on stdin. Example (replace with the actual agreement):
+1. **Commit:** `commit --context <file|-> -m <message>` checks readiness and runs Git with the normal hook. Use `-` for JSON on stdin. Replace this example with the actual agreement:
 
    ```json
    {"delivery":"complete","intent":{"status":"known","checks":[{"kind":"requirement","text":"Reject empty names","source":"owner request"}]}}
    ```
 
-2. **BLOCK:** inspect every finding; for full evidence use `--result <runId> --json`. After testing and staging fixes, `--commit --continue <deliveryId>` confirms the same intent and links the prior run. Supply `--context <file-or->` again if intent, focus, evidence or scope changed. Stop on ESCALATE. Do not retry unchanged findings.
-3. **Interrupted:** `--resume <deliveryId>` reads the durable state; omit the ID to locate the latest attempt in this worktree if output was lost. Verify its identity. WAIT means leave the owner running. Only COMMITTED with a SHA proves Git succeeded; a review PASS alone does not.
-4. **Dispute:** `--dispute <deliveryId> <findingId> --evidence <file-or->` takes observation, counterfact and evidence as below, but **omit runId**. Save the receipt, then continue the same delivery. Verify the answer by ID and hash, not just receipt creation.
+2. **BLOCK:** read `result <runId>`. Test and stage your fix, then use `continue [deliveryId] [--context <file|->] [-m <message>]` to link the previous run. Supply context again if intent, focus, evidence or scope changed. Keep the original delivery ID when making a separate evidence commit. Stop on ESCALATE.
+3. **Interrupted:** `resume [deliveryId]` reads durable state. Check the worktree and delivery before continuing. WAIT means leave the owner running. Only COMMITTED with a SHA proves Git succeeded.
+4. **Dispute:** `dispute <deliveryId> <findingId> --evidence <file|->` takes the object below. Keep the receipt and continue the same delivery.
 
-## Manual protocol and diagnostics
+## Preparation and diagnostics
 
-`git commit` runs the review inside the pre-commit hook, on the staged diff. There is no separate
-review step in the normal flow: the hook either lets the commit through (`review: PASS`) or refuses
-it (`review: BLOCK [<class>] (<reasons>)`). Do not pre-run a review as a substitute for the commit — the commit
-is the trigger, and its output is the verdict.
+If plain `git commit` stops at `CONTEXT_REQUIRED`, review did not start. Check the index, then use `commit --context <file|-> -m <message>`; the pre-commit hook does not know your message.
 
-After staging, run `node .omp/review-kit/run-review.mjs --prepare --json` (or `--context request` for the request alone).
-In the reviewer-kit source repository, use `node scripts/run-review.mjs` instead of the vendored runner.
-Attach concise JSON using `--context submit <id> <file-or->`. Name the source of each known requirement
-or prohibition; when no agreement is accessible, set `intent.status` to `unknown` and explain why.
-Use `--requirements --json` for applicable rules. Optional `evidence_ids` are distinct IDs from the base index, not claims of proof. Recheck any ancestor suggestion against the changed paths and submit explicitly. Context is not approval. The hook still runs normal review.
+Use `requirements` for rules and `prepare` for the frozen request. Name the source of each requirement or prohibition; when no agreement is accessible, set `intent.status` to `unknown` and explain why. Optional `evidence_ids` identify sections of the base records, not proof. Verify suggested context against the staged change.
 
-`review: CONTEXT_REQUIRED` means the review did not start. Run the printed `--context show <id>`
-command to recover the request; add `--diff` for the frozen diff (important for partial commits).
-Attach the response and repeat the same commit. Do not retry an unanswered request in a loop.
-
-Set a stable task_id in your first context. On a correction, keep that task_id and explicitly supply previous_run_id from this repository's earlier review. Never copy a past context blindly. Read the changed paths and update intent, focus and evidence IDs. An omitted previous finding is not proof of a fix.
-
-Read coveragePlan in --prepare --json: test the relevant caller, deleted behavior, unusual inputs and second execution. Leads marked advisory/unproven are neither obligations nor proof of coverage. After submitting context, you may explicitly request --preview-coverage --json. This spends model work (evidence reconciliation if applicable, then the actual Scout). It never approves a commit. On matching inputs, the hook can reuse that work but still runs all remaining checks.
+Read coveragePlan in `prepare`: test the relevant caller, deleted behavior, unusual inputs and second execution. Advisory leads are not proof. Optional `preview-coverage --context <file|->` spends model work on required evidence checks and the Scout. Matching stages can be reused; the hook still decides admission.
 
 The review is model work. Every stage has a wall-clock deadline (20 minutes by default,
 `OMP_REVIEW_KIT_STAGE_TIMEOUT_MS` overrides it) and there is no total cap, so one review can take
@@ -47,7 +34,7 @@ output with it.
 
 ## Run the commit so the review can finish
 
-- Start `git commit` in the tool's background mode (Claude Code: `run_in_background: true`; OMP: an
+- Start the launcher’s `commit` or `continue` in background mode (Claude Code: `run_in_background: true`; OMP: an
   async job), or give the command a timeout above the review's per-stage deadline.
 - Wait for the completion notice, then read the output. A PASS means the commit continues; a BLOCK
   means it was refused.
@@ -56,12 +43,9 @@ output with it.
 
 Silence is not a verdict. Treat a killed, timed-out or output-less commit as "unknown", never as
 PASS and never as "the hook hung" without evidence.
-If an unanswered context request is possible, run `--context show` first; this stop has no review report.
+Check `status [deliveryId]` and `resume [deliveryId]` first. A context refusal has no review report.
 
-1. The review may still be running, or it may have finished before the kill. The durable record
-   answers which: the newest file in `~/.omp/review-kit-runs/` carries `state` (`running`, `passed`,
-   `blocked`, `failed`, `skipped`, `refused`), `verdict`, `reasons`, `reportPath`, and the stages.
-   On the same launcher use `--status --json` and `--follow <runId> [--timeout <seconds>]`. In OMP, `/reviewer-kit:status` prints the same liveness line.
+1. Match the run ID to its record in `~/.omp/review-kit-runs/` for state, verdict, reasons, reportPath and stages. Use `follow <runId> [--timeout <seconds>]` to wait. In OMP, `/reviewer-kit:status` reports liveness.
 2. Open the report named by `reportPath` when the state is terminal. Reports live outside the
    repository in `~/Documents/omp-reviewer-kit/<repository>/`.
 3. Wait for a live run. Resume only after the previous executor has exited without a finished verdict. Finished stages are
@@ -104,15 +88,15 @@ Self-check before committing (this is where review rounds are lost):
 
 ## Reading a BLOCK
 
-Use the same launcher with `--result <runId> --json`. Inspect blockers, unresolved checks, notChecked, actions and reportPath, not just the primary class. WAIT means follow the existing executor. RESUME applies only to incomplete work. FIX_CODE, ADD_TEST and ADD_EVIDENCE name distinct remedies; SPLIT_CHANGE means reduce the staged scope, SUBMIT_CONTEXT means answer the frozen request. ESCALATE means stop automatic repetition and bring the evidence to the owner. After two substantive rounds without progress, do not start a third automatic fix cycle. Never change context just to sample another verdict.
+Use the same launcher with `result <runId>`. Inspect blockers, unresolved checks, notChecked, actions and reportPath, not just the primary class. WAIT means follow the existing executor. RESUME applies only to incomplete work. FIX_CODE, ADD_TEST and ADD_EVIDENCE name distinct remedies; SPLIT_CHANGE means reduce the staged scope, SUBMIT_CONTEXT means answer the frozen request. ESCALATE means stop automatic repetition and bring the evidence to the owner. After two substantive rounds without progress, do not start a third automatic fix cycle. Never change context just to sample another verdict.
 
-To contest an identified blocker on **the same HEAD and staged tree**, run `--dispute <findingId> <file-or-> --json` with this shape (replace every example value):
+To contest an identified blocker on **the same HEAD and staged tree**, use this dispute payload (replace every example value):
 
 ```json
-{"runId":"<blocked run>","observation":"The startup entry invokes the registrar.","counterfact":"Disconnecting it fails the public startup check.","evidence":[{"path":"src/main.go","line":17,"quote":"register(app)"}]}
+{"observation":"The startup entry invokes the registrar.","counterfact":"Disconnecting it fails the public startup check.","evidence":[{"path":"src/main.go","line":17,"quote":"register(app)"}]}
 ```
 
-Keep the receipt. A citation must match the frozen file. Include a quoted token of three or more letters or digits. An unchanged argument reuses the original receipt even after a verdict replay; a receipt is not an approval. Run the normal commit and check the response for an answer with that id and hash, a verified fact, reasoning, and a checked source quote. Missing, stale, duplicate, unsettled or upheld answers block. Even overturned or fixed answers cannot suppress independent blockers. Use `--analytics --json` for historical counts and timings; a previous stage's runtime is not time spent during replay.
+Keep the receipt. A citation must match the frozen file. Include a quoted token of three or more letters or digits. An unchanged argument reuses the original receipt even after a verdict replay; a receipt is not an approval. Use `continue <deliveryId>` and check the response for an answer with that id and hash, a verified fact, reasoning, and a checked source quote. Missing, stale, duplicate, unsettled or upheld answers block. Even overturned or fixed answers cannot suppress independent blockers. Use `analytics` for historical counts and timings; a previous stage's runtime is not time spent during replay.
 
 The BLOCK line carries a verdict class between `BLOCK` and the reasons — read it before the report:
 
@@ -130,27 +114,24 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
   survives means the claims stayed unproven, so treat it as unresolved, not as a defect of the
   change.
 - `... stage did not finish within <duration> and was stopped` — the review stalled; the change was
-  not judged. Commit again; never report a stall as a finding.
+  not judged. Check `status [deliveryId]` before resuming; never report a stall as a finding.
 - `review: EVIDENCE_REQUIRED (...)` or `review: EVIDENCE_STAGED (...)` — the review has not
   started and no model ran. Evidence is read only from the base revision (HEAD), never from the
   change being committed, so a manifest or records file staged together with code certifies
   nothing. Follow the printed steps: run the tests or probe, append the measured rows to the
   records file named in `evidence/manifest.json`, set the manifest `sha256` to the SHA-256 of
   the exact records bytes, commit ONLY `evidence/manifest.json` and the records file as a
-  separate base commit, then repeat the original commit. For a merge commit, land that evidence
+  separate base commit, then stage the code and use `continue <deliveryId>` for the original delivery. For a merge commit, land that evidence
   commit on the current branch BEFORE the merge commit, then redo the merge/commit. An
   owner-approved waiver inside a base manifest (`source: "owner-waived"` with owner, reason,
   scope and expiry) is the alternative to measured records.
   This sequence also applies to local tests and deployment scripts.
   Before committing, preview the gate without running a review:
-  `node .omp/review-kit/run-review.mjs --evidence preview [--paths a.mjs,b.mjs]` — it prints, per
+  `node .omp/review-kit/run-review.mjs evidence preview [--paths a.mjs,b.mjs]` — it prints, per
   path, whether the base scope covers it and by which pattern (`*` inside one path segment such
   as `dir/billing_*.go` is supported; unsupported patterns are named, never silently ignored),
   whether the records `sha256` matches the manifest, and the record sections with their stable
-  ids (`E-<slug>-<n>`) the verifier will see. `--preflight [--json] [--context <file>]` runs the
-  same evidence preview plus the diff budget (with the suggested split) and optional author-context
-  validation (`--context validate <file-or->`, `--context init` prints a valid template) in one
-  machine-readable pass. A valid draft still needs explicit submission; `--preflight` exits nonzero until ready. `--prepare` can successfully create a request while `ok` is false. Read `actions` and `notChecked`. Readiness is not PASS.
+  ids (`E-<slug>-<n>`) the verifier will see. `preflight [--context <file|->]` checks evidence, the diff budget and optional context. Read `actions`, `notChecked` and `ok`. Readiness is not PASS.
 - `evidence not proven: <ids>`, `evidence contradicted: <ids>` or `evidence reconciliation
   not proven: <reason>` — a full review ran and the base records do not prove (or contradict) a
   staged test's expected behaviour; there may be zero code findings. The host prints up to
@@ -175,8 +156,8 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
   be suppressed after earlier failures in the same run; a new commit starts a new host process).
   A `review: journal replay ...` line means the verdict came from the journal without running
   models. Do not use `OMP_REVIEW_KIT_JOURNAL=off` to fish for a different verdict. Infrastructure verdicts are not
-  journaled, so a plain recommit resumes from the first failed stage. Never kill host processes
-  to unstick a commit: if the verdict is already printed, read the newest run record in
+  journaled, so use `resume [deliveryId]` and follow the recovery instructions. Never kill host processes
+  to unstick a commit: if the verdict is already printed, read the matching run record in
   `~/.omp/review-kit-runs/` and report its exact diagnostic.
 
 Never pass `--no-verify`, including for a procedural BLOCK with zero findings. Resolve the cause or escalate.

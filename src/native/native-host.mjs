@@ -193,7 +193,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     // next to the verdict instead of only at the end of the report.
     const evidenceBlock = !verdict.pass && (verdict.blockKind === 'evidence' || result.response?.actions.includes('ADD_EVIDENCE'));
     if (result.response) {
-      log('review: result --result ' + run.runId + ' --json');
+      log('review: result ' + run.runId);
       for (const entry of [...result.response.blockers, ...result.response.unresolved]) {
         log('review: ' + entry.id + ' ' + entry.rule + ' ' + JSON.stringify(entry.paths) + ': ' + JSON.stringify(entry.observed) + ' → ' + JSON.stringify(entry.closingCheck));
       }
@@ -238,7 +238,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       await observe(async () => {
         const draft = await prepareResponse({ repo, env, runId: run.runId, response, reportPath: null });
         await draft.publishWithRetry();
-        log('review: result --result ' + run.runId + ' --json');
+        log('review: result ' + run.runId);
       });
     }
     log('review: next - the review did not finish; commit again to resume; never guess a verdict');

@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 // newest first (git show v<tag>:skills/<name>/SKILL.md, CRLF -> LF). No Git needed at install time.
 const legacy = {
   'using-reviewer-kit': [
+    '69912ad48b1f83f253044bfe816825b9430895aecb183861e773010b1b2a01e4', // 0.42.0
     '446924a07b20650d0280719d7bff40160298f9ec21de39dea553acb3e59b5f53', // 0.41.0
     'c00b51cef186f70f1fc0ed6e91a62537899b34724ca134fff0afcee766c8a881', // 0.40.1
     'ea2d8adef4f1b65cb3604d430c2863ff3446bbfbf2ea25de186556ffa488a7a3', // 0.39.5

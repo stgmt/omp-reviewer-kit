@@ -14,6 +14,7 @@ import { removeSnapshot, materializeStagedSnapshot, snapshotLineCounts } from '.
 import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolveStageTimeout, reviewerTranscript, reviewerYield } from './task-engine.mjs';
 import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from './stage-tasks.mjs';
 import { filterEvidenceChecks, loadBaseEvidence, materializeEvidence, validateEvidenceCitations } from './evidence/manifest.mjs';
+import { openAssertions, rememberAssertions, requireAssertions } from './evidence/round.mjs';
 import { createMeasurementIndex } from './evidence/measurement-index.mjs';
 import { evidenceCacheDir, evidenceCacheKey, isReconciliation, readEvidenceCache, writeEvidenceCache } from './evidence/cache.mjs';
 import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
@@ -152,6 +153,7 @@ export async function runNativeReview({
     const objections = await readObjections({ scope, env });
     const receipts = objections.map(item => item.hash);
     const previous = await previousResponse({ repo, env, context: preparedContext?.context });
+    const required = openAssertions(previous);
     const config = {
       profile, lanes,
       maintainabilityPolicy: resolveMaintainabilityPolicy(env),
@@ -162,16 +164,22 @@ export async function runNativeReview({
       maintainabilityConfig: analysisConfig ?? resolveMaintainabilityConfig(),
       stageTimeoutMs: stageDeadlineMs,
     };
+    // A linked request depends on its predecessor proof, not just its list of
+    // blockers. This belongs to the whole-tree journal, not the narrower policy
+    // fingerprint used for rechecking literal references on another tree.
+    const requestFingerprint = preparedContext ? `${preparedContext.id}:${preparedContext.contextDigest}` : null;
     const identity = {
       repoIdentity: repoIdentity(repo),
       treeOid: snapshot.treeOid,
       diffHash,
       kitVersion: await readKitVersion(kitRoot),
       agentsDigest: await readAgentsDigest(kitRoot),
-      evidence: JSON.stringify([POLICY_DIGEST, snapshot.headOid, snapshot.baseTreeOid, evidenceIdentity, receipts, previous?.blockers]),
+      evidence: JSON.stringify([POLICY_DIGEST, snapshot.headOid, snapshot.baseTreeOid, evidenceIdentity, receipts, previous?.blockers, required]),
       configFingerprint: configFingerprint({
         ...config,
-        contextFingerprint: preparedContext ? `${preparedContext.id}:${preparedContext.contextDigest}` : null,
+        contextFingerprint: previous ? JSON.stringify([requestFingerprint, previous.headOid, previous.treeOid,
+          previous.verdictClass, previous.notChecked, previous.unresolved, previous.fixRound?.receipt,
+          previous.fixRound?.inputs, previous.fixRound?.paths, previous.fixRound?.facts]) : requestFingerprint,
       }),
     };
     const key = reviewKey(identity);
@@ -332,6 +340,7 @@ export async function runNativeReview({
     // 1A: the evidence was read from the base revision before the journal key; the stage runs
     // before the planned stages so the assignment and the synthesis see its structured result.
     let evidenceResult = null;
+    let citedChecks;
     let evidenceManifest = null;
     let evidenceStage = null;
     let evidenceCache = null;
@@ -348,7 +357,7 @@ export async function runNativeReview({
         repoIdentity: repoIdentity(repo),
         baseSha: baseEvidence.baseSha ?? null,
         recordsSha256: baseEvidence.sha256,
-        inputs: [POLICY_DIGEST, identity.agentsDigest, identity.kitVersion, snapshot.treeOid, baseEvidence.manifest, preparedContext?.context?.evidence_ids, receipts],
+        inputs: [POLICY_DIGEST, identity.agentsDigest, identity.kitVersion, snapshot.treeOid, baseEvidence.manifest, preparedContext?.context?.evidence_ids, receipts, required],
         files: cacheFiles,
       });
       const cacheDir = evidenceCacheDir({ env });
@@ -378,6 +387,7 @@ export async function runNativeReview({
             evidenceDir,
             manifest: baseEvidence.manifest,
             evidenceIds: preparedContext?.context?.evidence_ids,
+            required,
             changedPaths,
           }));
           evidenceStage = outcome.evidence ?? null;
@@ -419,7 +429,8 @@ export async function runNativeReview({
       };
       // The assertion line itself travels with each kept check, so the host line and the report
       // can name what was actually asserted — deterministically, from the snapshot bytes.
-      evidenceResult = { ...evidenceResult, checks: await attachAssertionLines(dir, evidenceResult.checks) };
+      citedChecks = await attachAssertionLines(dir, evidenceResult.checks);
+      evidenceResult = await requireAssertions({ ...evidenceResult, checks: citedChecks }, required, scope, dir);
       if (filtered.suppressed.length > 0) {
         onProgress(`review: evidence ${filtered.suppressed.length} check(s) suppressed (unrelated to this diff or internal measurement; see report notes)`);
       }
@@ -603,6 +614,8 @@ export async function runNativeReview({
       treeOid: snapshot.treeOid, headOid: snapshot.headOid, previous, rechecks: priorChecks, decisions,
       objections, answers: reviewed.answers, notChecked: unreviewedPaths.map(file => 'Scout: ' + file),
     });
+    // A failed stage or an ambiguous duplicate must not erase the next round's question.
+    rememberAssertions(response, required, citedChecks);
     text = appendDecisionReport(text, response);
     const finishedMs = now();
     // Provider-failure diagnostics for the stages that did not complete, read from their own
@@ -891,7 +904,8 @@ function planSteps({ assignmentInput, dir, profile, lanes, maintainability, anal
 // (coverage, evidence, maintainability) still need their own current blocking predicates.
 async function checkedHistory(input, previous, scope, env) {
   if (!previous || !Array.isArray(input)) return [];
-  const known = new Set(previous.blockers.map(item => item.id));
+  // A verifier's prose citation cannot substitute for a current measurement.
+  const known = new Set(previous.blockers.filter(item => item.rule !== 'evidence').map(item => item.id));
   const checks = input.filter(item => known.has(item?.finding_id));
   const refs = new Map(checks.map(item => [item, /^([^:\r\n]+):([1-9]\d*)\b/u.exec(item.evidence)]));
   const paths = new Set([...refs.values()].filter(Boolean).map(match => match[1]));

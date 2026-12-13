@@ -1,0 +1,324 @@
+import { launchNative } from '../src/infra/native-process.mjs';
+import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { coveragePlan } from '../src/domain/coverage-plan.mjs';
+import { inspectInputManifests } from '../src/native/input-manifest.mjs';
+import { MAX_COMMIT_CONTEXT_BYTES, commitContextTemplate, findAncestorContext, requestCommitContext, showCommitContexts, submitCommitContext, validateCommitContext } from '../src/application/commit-context.mjs';
+import { previewBaseEvidence } from '../src/native/evidence/manifest.mjs';
+import { formatDiffSize, formatSplitSuggestion } from '../src/domain/diff-budget.mjs';
+import { evidenceAdmission, requirements, reviewBudget, POLICY_DIGEST } from '../src/domain/review-policy.mjs';
+import { reviewProfileFor } from '../src/domain/file-class.mjs';
+import { captureStagedScope, readFrozenChange, stagedClasses } from '../src/native/snapshot.mjs';
+import { pinGitInvocationPaths, resolveRepositoryRoot, runStagedGit } from '../src/infra/git-index-identity.mjs';
+import { sameRepository } from '../src/infra/repo-identity.mjs';
+
+const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+function contextSummary({ state, id, scope, reason, context, contextDigest }) {
+  return { state, id, scope, reason, ...(context ? { context, contextDigest } : {}) };
+}
+
+function contextRequired({ id, reason, scope }, ancestor = null) {
+  const launcher = launcherFor(scope.repo);
+  process.stderr.write([
+    `review: CONTEXT_REQUIRED ${id} (${reason}); review has not started`,
+    'Collect only the task decisions you can source and the riskiest scenario in this change. Separate requirements and prohibitions; name their source. Say intent is unknown if the agreement is unavailable. Do not include transcripts, secrets, or claims of approval.',
+    'JSON fields: delivery (complete|partial|unknown), intent, optional focus [{path,scenario}], optional unknowns [string].',
+    'For sourced intent: {"status":"known","checks":[{"kind":"requirement","text":"…","source":"…"}]}. Use kind "prohibition" for must-not behavior.',
+    'If intent is unavailable: {"delivery":"unknown","intent":{"status":"unknown","reason":"Explain what source was unavailable"}}. Unknown intent does not skip review.',
+    `Next: ${launcher} commit --context <file-or-> -m <message>`,
+    ...(ancestor ? [
+      `A context was already submitted for an ancestor commit (${String(ancestor.headOid ?? 'pre-first-commit').slice(0, 12)}); compare changed paths with prepare, check task intent and update this draft before explicit submission:`,
+      '```json',
+      JSON.stringify(ancestor.context),
+      '```',
+    ] : []),
+    '',
+  ].join('\n'));
+}
+
+async function authorContextInput(file) {
+  const input = file === '-' ? process.stdin : createReadStream(path.resolve(file));
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of input) {
+    bytes += chunk.length;
+    if (bytes > MAX_COMMIT_CONTEXT_BYTES) throw new Error(`context exceeds ${MAX_COMMIT_CONTEXT_BYTES} bytes`);
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes)));
+  } catch {
+    throw new Error('context input is not valid UTF-8 JSON');
+  }
+}
+
+function launcherFor(repo) {
+  const stub = '.omp/review-kit/run-review.mjs';
+  return sameRepository(repo, kitRoot)
+    ? 'node scripts/run-review.mjs'
+    : existsSync(path.join(repo, stub)) ? `node ${stub}` : 'the same launcher with';
+}
+
+function evidenceRequired({ reason, changedPaths, launcher }) {
+  process.stderr.write([
+    `review: EVIDENCE_REQUIRED (${reason}); review has not started`,
+    `Changed paths: ${changedPaths.length > 0 ? changedPaths.join(', ') : '(none)'}`,
+    'Required in the base revision (HEAD), never staged: evidence/manifest.json with schema "review-evidence@1", provider, records (a basename), sha256 (the SHA-256 of the records file bytes) and scope (glob patterns covering every changed path).',
+    'A staged manifest or records cannot certify the change; the base revision must carry them.',
+    'Owner alternative: an owner-approved waiver inside evidence/manifest.json: {"schema":"review-evidence@1","scope":["**"],"source":"owner-waived","waiver":{"owner":"…","reason":"…","scope":["**"],"expiry":"YYYY-MM-DD"}}.',
+    'Bootstrap:',
+    `  1. ${launcher} evidence init`,
+    '  2. Fill evidence/records.md with measured observations; set provider, records, scope and the sha256 of the exact records bytes in evidence/manifest.json.',
+    '  3. Commit only evidence/manifest.json and its records file into a base commit.',
+    '  4. Repeat the original commit.',
+    `Preview coverage, the records hash and the record sections without committing: ${launcher} evidence preview [--paths a.mjs,b.mjs]`,
+    'Scope patterns: exact paths, `*` inside one path segment (e.g. dir/billing_*.go), a whole `**` segment, or `**` alone. Records sections carry stable ids (E-<slug>-<n>) and may declare `Behavior: internal-test|external-provider|deployment-execution`.',
+    '',
+  ].join('\n'));
+}
+
+function evidenceStaged({ stagedPaths, changedPaths, launcher }) {
+  process.stderr.write([
+    `review: EVIDENCE_STAGED (${stagedPaths.join(', ')}); review has not started`,
+    'Evidence is read only from the base revision (HEAD): a manifest or records file staged with this change cannot certify it, so the review has not started and no model ran.',
+    `Changed paths: ${changedPaths.join(', ')}`,
+    'Do this instead, in order:',
+    '  1. Run the tests or probe that measure the changed behaviour and append the measured rows to the records file named in evidence/manifest.json (no manifest yet? create the template with the bootstrap command below).',
+    '  2. Set the manifest sha256 to the SHA-256 of the exact records bytes.',
+    '  3. Commit ONLY evidence/manifest.json and its records file, as a separate base commit.',
+    '  4. For a merge commit: land that evidence commit on the current branch BEFORE the merge commit, then redo the merge/commit.',
+    '  5. Repeat the original commit.',
+    `Bootstrap template (only when no manifest exists yet): ${launcher} evidence init`,
+    '',
+  ].join('\n'));
+}
+
+async function evidenceInit({ repo, env }) {
+  const scope = await captureStagedScope({ repo, env });
+  const changed = scope.paths.filter(file => file !== 'evidence/manifest.json' && !file.startsWith('evidence/'));
+  const dir = path.join(scope.repo, 'evidence');
+  const manifestPath = path.join(dir, 'manifest.json');
+  if (existsSync(manifestPath)) throw new Error('evidence/manifest.json already exists; edit it instead of re-initializing');
+  mkdirSync(dir, { recursive: true });
+  const manifest = {
+    schema: 'review-evidence@1',
+    provider: '<provider or probe that produced the records>',
+    records: 'records.md',
+    sha256: '<sha256 of the exact records file bytes>',
+    scope: changed.length > 0 ? changed : ['<glob patterns covering every changed path>'],
+  };
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  const recordsPath = path.join(dir, 'records.md');
+  if (!existsSync(recordsPath)) {
+    writeFileSync(recordsPath, '# Measured records\n\nRaw observations (provider responses, probe rows) that evidence checks cite. Replace this line with measured bytes.\n', 'utf8');
+  }
+  process.stdout.write(JSON.stringify({ state: 'EVIDENCE_TEMPLATE', manifest: 'evidence/manifest.json', records: 'evidence/records.md', next: 'Fill measured records, provider, scope and sha256; commit evidence separately.' }) + '\n');
+}
+
+async function evidencePreview({ repo, args, env }) {
+  let paths = null;
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === '--paths') {
+      paths = (args[index + 1] ?? '').split(',').map(value => value.trim()).filter(Boolean);
+      index += 1;
+    } else if (args[index].startsWith('--paths=')) {
+      paths = args[index].slice('--paths='.length).split(',').map(value => value.trim()).filter(Boolean);
+    } else {
+      throw new Error('usage: evidence preview [--paths a.mjs,b.mjs]');
+    }
+  }
+  const changedPaths = paths ?? [...(await captureStagedScope({ repo, env })).paths];
+  // Loaded on demand: the preview is an auxiliary command, and a launcher copied without it
+  // (a partial runtime tree) must still start a review.
+  const { formatEvidencePreview } = await import('./evidence-preview.mjs');
+  const { lines, ok } = formatEvidencePreview({ repo, changedPaths, env });
+  process.stdout.write(JSON.stringify({ ok, lines }) + '\n');
+  process.exitCode = ok ? 0 : 1;
+}
+
+async function inspectChange(scope, env, context = null) {
+  const { diff, paths } = await readFrozenChange(scope, env);
+  const base = previewBaseEvidence({ repo: scope.repo, changedPaths: paths, headOid: scope.headOid, env });
+  const admission = evidenceAdmission(paths, base, context?.evidence_ids);
+  const budget = reviewBudget(paths, diff.length, env);
+  const entries = await stagedClasses(scope, env);
+  const profile = reviewProfileFor(entries);
+  return { base, admission, budget, profile, checklist: coveragePlan({ diff, entries, profile }) };
+}
+
+// Model-free inspection never submits context. Only prepare persists a request.
+// A file is a draft. It cannot satisfy the author's gate until this exact digest is submitted.
+async function readiness(scope, env, current, contextFile) {
+  let checked;
+  try {
+    if (contextFile) checked = validateCommitContext(await authorContextInput(contextFile));
+    else if (current.state === 'ready') checked = validateCommitContext(current.context);
+    if (checked?.context?.previous_run_id) {
+      const { previousResponse } = await import('../src/infra/review-session.mjs');
+      try { await previousResponse({ repo: scope.repo, env, context: checked.context }); }
+      catch (error) { checked.problems.push({ field: 'previous_run_id', reason: error.message }); }
+    }
+  } catch (error) {
+    checked = { problems: [{ field: '$', reason: error.message }] };
+  }
+  const inspection = await inspectChange(scope, env, checked?.context);
+  const { admission, budget } = inspection;
+  const manifests = budget.refused ? null : await inspectInputManifests({ repo: scope.repo, env, treeOid: scope.treeOid, changedPaths: scope.paths });
+  const problems = [...(checked?.problems ?? []), ...admission.problems,
+    ...(manifests?.problems ?? []).map(reason => ({ field: 'inputs', reason }))];
+  const context = { checked: !!checked, ok: checked ? !problems.length : null, problems };
+  const needsContext = !!scope.paths.length && (!context.ok || current.state !== 'ready' || checked?.contextDigest !== current.contextDigest);
+  const actions = [];
+  if (admission.reason) actions.push('ADD_EVIDENCE');
+  if (budget.refused) actions.push('SPLIT_CHANGE');
+  if (manifests?.problems.length) actions.push('FIX_INPUT_MANIFEST');
+  if (needsContext) actions.push('SUBMIT_CONTEXT');
+  const valid = admission.ok && !budget.refused && !problems.length;
+  return { ...inspection, manifests, context, actions, valid, ok: valid && !needsContext };
+}
+
+async function preflightCommand({ repo, mode, args, env }) {
+  const contextFile = args[1];
+  const scope = await captureStagedScope({ repo, env });
+  const current = await requestCommitContext({ scope, env, inspectOnly: mode !== 'prepare' });
+  const request = mode === 'prepare' ? current : null;
+  const { ok, valid, context, actions, manifests, base, admission, budget, profile, checklist } = await readiness(scope, env, current, contextFile);
+  const output = {
+    ok, manifests, profile, coveragePlan: checklist,
+    actions,
+    policyDigest: POLICY_DIGEST, headOid: scope.headOid, treeOid: scope.treeOid,
+    requirements: requirements({ profile, evidenceOnly: admission.evidenceOnly }),
+    evidence: { ...base, sections: base.sections.map(section => section.id),
+      stagedRefused: admission.stagedRefused, evidenceOnly: admission.evidenceOnly, reason: admission.reason },
+    budget: { suggestion: null, ...budget }, context,
+    notChecked: [...(context.checked || !scope.paths.length ? [] : ['context']), 'model review'],
+  };
+  if (request) {
+    output.request = contextSummary(request);
+    if (request.state === 'required') {
+      output.template = commitContextTemplate();
+      output.ancestor = await findAncestorContext({ repo: scope.repo, headOid: scope.headOid, env }).catch(() => null);
+      if (output.ancestor) {
+        const [previous] = await showCommitContexts({ repo: scope.repo, id: output.ancestor.id, env });
+        output.ancestor.addedPaths = scope.paths.filter(file => !previous.scope.paths.includes(file));
+        output.ancestor.removedPaths = previous.scope.paths.filter(file => !scope.paths.includes(file));
+        output.ancestor.treeChanged = previous.scope.treeOid !== scope.treeOid;
+        const diff = await runStagedGit(scope.repo, env, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', previous.scope.treeOid, scope.treeOid]).catch(() => null);
+        output.ancestor.modifiedPaths = diff ? diff.toString('utf8').split('\0').filter(file => scope.paths.includes(file) && previous.scope.paths.includes(file)) : null;
+      }
+    }
+  }
+  process.stdout.write(JSON.stringify(output) + '\n');
+  process.exitCode = (mode === 'preflight' ? ok : valid) ? 0 : 1;
+}
+
+async function evidenceCommand({ repo, args, env }) {
+  const [action] = args;
+  if (action === 'init' && args.length === 1) return evidenceInit({ repo, env });
+  if (action === 'preview') return evidencePreview({ repo, args: args.slice(1), env });
+  throw new Error('usage: evidence init | evidence preview [--paths a.mjs,b.mjs]');
+}
+
+export async function main(argv) {
+  const inspectModes = ['preflight', 'prepare', 'requirements'];
+  const explicitRoot = argv[0] === '--repo';
+  const args = explicitRoot ? argv.slice(2) : argv;
+  const [command] = args;
+  const previewCoverage = command === 'preview-coverage';
+  const author = ['commit', 'continue', 'resume', 'status', 'dispute'].includes(command);
+  const invalid = () => {
+    process.stdout.write(JSON.stringify({ state: 'REFUSED', reason: 'INVALID_COMMAND', next: 'commit --context <file-or-> -m <message> | continue | status | prepare | preflight | requirements | result <runId>' }) + '\n');
+    process.exitCode = 1;
+  };
+  if (explicitRoot && (!argv[1]?.trim() || argv[1].startsWith('-') || !command)) return invalid();
+  if (command !== undefined && !author && ![...inspectModes, 'analytics', 'follow', 'result', 'evidence', 'preview-coverage'].includes(command)) return invalid();
+  if ((inspectModes.includes(command) || previewCoverage) && args.length !== 1 &&
+      !(args.length === 3 && args[1] === '--context' && args[2] && !args[2].startsWith('--'))) return invalid();
+  const repo = path.resolve(explicitRoot ? argv[1] : process.cwd());
+  let env = { ...process.env };
+  delete env.OMP_REVIEW_KIT_RUNTIME_ROOT;
+  // Resolve shared stores before the host switches to the repository root.
+  for (const store of ['CONTEXT', 'OBJECTIONS', 'SESSIONS', 'RUNS', 'REPORTS', 'JOURNAL', 'EVIDENCE_CACHE', 'REUSE_CACHE']) {
+    const key = `OMP_REVIEW_KIT_${store}_DIR`;
+    if (env[key]) env[key] = path.resolve(env[key]);
+  }
+  let prepared;
+  try {
+    if (command === 'analytics' || command === 'follow') {
+      if (command === 'analytics' ? args.length !== 1 : ![2, 4].includes(args.length) || args[1]?.startsWith('-') || (args.length === 4 && (args[2] !== '--timeout' || !/^\d+$/.test(args[3])))) return invalid();
+      const { main: runs } = await import('./review-runs.mjs');
+      const options = command === 'analytics' ? ['--analytics', '--json'] : ['--follow', ...args.slice(1)];
+      process.exitCode = await runs([...options, '--repo', repo], { env });
+      return;
+    }
+    env = await pinGitInvocationPaths(repo, env);
+    if (author) {
+      const { authorDelivery } = await import('../src/application/author-delivery.mjs');
+      const startedAt = Date.now();
+      const root = await resolveRepositoryRoot({ repo, env });
+      const result = await authorDelivery({ repo: root, args, env, readiness, authorContextInput })
+        .catch(error => ({ state: 'REFUSED', reason: error.message }));
+      process.stdout.write(JSON.stringify(result) + '\n');
+      process.exitCode = ['COMMITTED', 'RECEIVED'].includes(result.state) ? 0 : 1;
+      await import('../src/infra/author-metrics.mjs').then(({ recordAuthorEvent }) =>
+        recordAuthorEvent({ repo: root, env, args, result, startedAt })).catch(() => {});
+      return;
+    }
+    if (command === 'result') {
+      if (args.length !== 2) return invalid();
+      const { loadResponse } = await import('../src/infra/review-session.mjs');
+      const root = await resolveRepositoryRoot({ repo, env });
+      process.stdout.write(JSON.stringify(await loadResponse({ repo: root, env, runId: args[1] })) + '\n');
+      return;
+    }
+    if (command === 'evidence') return await evidenceCommand({ repo, args: args.slice(1), env });
+    if (inspectModes.includes(args[0])) return await preflightCommand({ repo, mode: args[0], args: args.slice(1), env });
+    const scope = await captureStagedScope({ repo, env });
+    const changedPaths = [...scope.paths];
+    let current = await requestCommitContext({ scope, env, inspectOnly: true });
+    if (previewCoverage && args[2]) {
+      const request = await requestCommitContext({ scope, env });
+      current = await submitCommitContext({ repo: scope.repo, env, id: request.id, context: await authorContextInput(args[2]) });
+    }
+    const { admission, budget, context, ok } = await readiness(scope, env, current);
+    if (admission.reason) {
+      if (admission.stagedRefused) evidenceStaged({ stagedPaths: admission.stagedPaths, changedPaths, launcher: launcherFor(scope.repo) });
+      else evidenceRequired({ reason: admission.reason, changedPaths, launcher: launcherFor(scope.repo) });
+    }
+    if (budget.refused) {
+      process.stderr.write('review: ' + (budget.error ?? ('diff too large (' + budget.paths + ' paths, ' + formatDiffSize(budget.bytes) + '; budget ' + budget.maxPaths + ' paths, ' + formatDiffSize(budget.maxBytes) + ')')) + '\n');
+      for (const line of formatSplitSuggestion(budget.suggestion)) process.stderr.write('review: ' + line + '\n');
+    }
+    if (context.problems.length) throw new Error(context.problems.map(p => p.reason).join('; '));
+    if (!admission.ok || budget.refused) { process.exitCode = 1; return; }
+    prepared = ok ? current : await requestCommitContext({ scope, env });
+    if (!ok && prepared.state !== 'required') throw new Error('Context changed during admission; inspect preflight.');
+    if (prepared.state === 'skipped') {
+      process.stderr.write('review: SKIPPED (no staged changes)\n');
+      return;
+    }
+    if (!previewCoverage && !env.OMP_REVIEW_KIT_DELIVERY_ID && scope.paths.length) {
+      const { compatibleDeliveries } = await import('../src/application/author-delivery.mjs');
+      const ids = await compatibleDeliveries(scope.repo, env, scope);
+      if (ids.length) {
+        process.stderr.write(ids.length === 1
+          ? `review: OPEN_DELIVERY. Next: ${launcherFor(scope.repo)} continue\n`
+          : `review: AMBIGUOUS_DELIVERY ${ids.join(', ')}. Next: ${launcherFor(scope.repo)} continue <deliveryId>\n`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+    if (prepared.state === 'required') {
+      const ancestor = await findAncestorContext({ repo: scope.repo, headOid: scope.headOid, env }).catch(() => null);
+      contextRequired(prepared, ancestor);
+      process.exitCode = 1;
+      return;
+    }
+  } catch (error) {
+    process.stderr.write(`review: CONTEXT_ERROR (${error instanceof Error ? error.message : String(error)})\n`);
+    process.exitCode = 1;
+    return;
+  }
+  return launchNative({ prepared, env, previewCoverage });
+}

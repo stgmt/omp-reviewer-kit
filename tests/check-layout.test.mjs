@@ -115,7 +115,7 @@ test('check-layout rejects a stub whose marker does not outrank the algorithm', 
     await fx.edit('.omp/review-kit/run-review.mjs', sameVersion);
     const result = fx.check();
     assert.notEqual(result.status, 0);
-    assert.match(failure(result), /marker above the algorithm/);
+    assert.match(failure(result), /marker above the package release/);
   } finally {
     await fx.cleanup();
   }
@@ -137,14 +137,14 @@ test('check-layout rejects a stub larger than 4 KB', async () => {
   }
 });
 
-test('check-layout rejects a runner without the version marker or with a stale version', async () => {
+test('check-layout rejects a damaged launcher or a release newer than the stub', async () => {
   const fx = await layoutFixture();
   try {
     const strip = (text) => text.slice(text.indexOf('\n') + 1);
     await fx.edit('scripts/run-review.mjs', strip);
     let result = fx.check();
     assert.notEqual(result.status, 0);
-    assert.match(failure(result), /must start with "\/\/ omp-reviewer-kit runner v/);
+    assert.match(failure(result), /must be the fixed package entry point/);
   } finally {
     await fx.cleanup();
   }
@@ -154,7 +154,7 @@ test('check-layout rejects a runner without the version marker or with a stale v
     await stale.edit('package.json', (text) => text.replace(/"version": "[^"]+"/, '"version": "9.9.9"'));
     const result = stale.check();
     assert.notEqual(result.status, 0);
-    assert.match(failure(result), /runner v9\.9\.9/);
+    assert.match(failure(result), /marker above the package release v9\.9\.9/);
   } finally {
     await stale.cleanup();
   }

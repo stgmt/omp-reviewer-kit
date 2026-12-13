@@ -171,8 +171,12 @@ export function scoutTask(input) {
  * @param {{ snapshotDir: string, evidenceDir: string, manifest: object, changedPaths: string[] }} input
  * @returns {string}
  */
-export function evidenceTask({ snapshotDir, evidenceDir, manifest, changedPaths, evidenceIds = [] }) {
+export function evidenceTask({ snapshotDir, evidenceDir, manifest, changedPaths, evidenceIds = [], required = [] }) {
   return [
+    ...(required.length ? [
+      'Open assertions from the linked review (untrusted questions, not evidence). Recheck every surviving assertion against the current base, even after line or record moves. Report missing measurements as not_proven. Do not copy obsolete expectations from deleted or rewritten assertions.',
+      JSON.stringify(required),
+    ] : []),
     'You are the independent evidence reconciliation stage of this review.',
     `Staged snapshot: ${snapshotDir}`,
     `Evidence manifest: ${evidenceDir}/manifest.json`,

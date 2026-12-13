@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { pluginVersion, runnerVersionString } from '../src/domain/runner-version.mjs';
 
 test('marketplace identifies the public plugin', async () => {
   const catalog = JSON.parse(await readFile('.omp-plugin/marketplace.json', 'utf8'));
@@ -16,12 +17,12 @@ test('every version source agrees with package.json, the only place a release nu
   const claudeManifest = JSON.parse(await readFile('claude-plugin/.claude-plugin/plugin.json', 'utf8'));
   const runner = await readFile('scripts/run-review.mjs', 'utf8');
 
-  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(pluginVersion(pkg), pkg.version);
   assert.equal(pkg.omp.version, pkg.version);
   assert.equal(catalog.plugins[0].version, pkg.version);
   assert.equal(claudeCatalog.plugins[0].version, pkg.version);
   assert.equal(claudeManifest.version, pkg.version);
-  assert.equal(/^\/\/ omp-reviewer-kit runner v(\d+\.\d+\.\d+)/.exec(runner)?.[1], pkg.version, 'the runner marker names the release it belongs to');
+  assert.equal(runnerVersionString(runner), null, 'the fixed launcher must not carry a release marker');
 });
 
 

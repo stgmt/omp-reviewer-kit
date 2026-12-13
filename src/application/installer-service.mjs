@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { isRunnerNewer } from '../domain/runner-version.mjs';
+import { compareRunnerVersions, pluginVersion, runnerVersionString } from '../domain/runner-version.mjs';
 import { isSkippedTarget } from '../domain/target-policy.mjs';
 import { hookBodyDigest, isHookNewer, isOwnedHook } from '../domain/hook-template.mjs';
 import { HOOK_SHIM, isOwnedShim, isShimNewer, parseShimMarker } from '../domain/hook-shim.mjs';
@@ -823,11 +823,11 @@ export class PluginInstallerService {
 
     const canonicalHookPath = path.join(this.#pluginRoot, 'templates', 'githooks', 'pre-commit');
     const canonicalRunnerPath = path.join(this.#pluginRoot, 'templates', 'review-kit', 'run-review.mjs');
-    const pluginRunnerPath = path.join(this.#pluginRoot, 'scripts', 'run-review.mjs');
+    const packagePath = path.join(this.#pluginRoot, 'package.json');
     const canonicalHookTemplate = await readFile(canonicalHookPath, 'utf8');
     const canonicalRunnerContent = await readFile(canonicalRunnerPath, 'utf8');
-    // The release marker lives in the plugin's algorithm, not in the stub: it decides whether a vendored runner is newer.
-    const pluginRunnerContent = await readFile(pluginRunnerPath, 'utf8');
+    // The entry point is version-independent. Never replace a newer legacy installation.
+    const version = pluginVersion(JSON.parse(await readFile(packagePath, 'utf8')));
 
     const expectedGithooksDir = path.join(repoRoot, '.githooks');
     let hooksPathConfigured = false;
@@ -1013,7 +1013,7 @@ export class PluginInstallerService {
         } else {
           const runnerContent = await readFile(runnerPath, 'utf8');
           runnerNewer = runnerContent !== canonicalRunnerContent
-            && isRunnerNewer(runnerContent, pluginRunnerContent);
+            && compareRunnerVersions(runnerVersionString(runnerContent), version) === 1;
           runnerCurrent = runnerNewer || runnerContent === canonicalRunnerContent;
         }
       } catch (error) {

@@ -98,12 +98,12 @@ test('Given retries, repeated status and a foreign repository, the CLI reports o
     await recordAuthorEvent({ repo: project, env, args: [...command, secret], result, startedAt: started + ms, now: () => started + ms + 100 });
     return Buffer.byteLength(JSON.stringify(result));
   };
-  let bytes = await sample(0, ['--commit'], 'NEEDS_FIX');
-  bytes += await sample(100, ['--resume'], 'NEEDS_FIX');
-  bytes += await sample(200, ['--dispute'], 'RECEIVED');
-  bytes += await sample(1000, ['--commit', '--continue'], 'COMMITTED');
-  bytes += await sample(2000, ['--resume'], 'COMMITTED');
-  await sample(4000, ['--commit'], 'COMMITTED', path.join(dir, 'foreign'));
+  let bytes = await sample(0, ['commit'], 'NEEDS_FIX');
+  bytes += await sample(100, ['resume'], 'NEEDS_FIX');
+  bytes += await sample(200, ['dispute'], 'RECEIVED');
+  bytes += await sample(1000, ['continue'], 'COMMITTED');
+  bytes += await sample(2000, ['resume'], 'COMMITTED');
+  await sample(4000, ['commit'], 'COMMITTED', path.join(dir, 'foreign'));
   const lines = [];
   assert.equal(await main(['--repo', repo, '--analytics', '--json'], { env, out: line => lines.push(line) }), 0);
   const delivery = JSON.parse(lines[0]).delivery;
