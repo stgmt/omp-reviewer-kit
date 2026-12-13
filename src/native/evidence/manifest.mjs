@@ -418,8 +418,11 @@ export function parseRecordSections(recordsText) {
         if (coversMatch) covers = coversMatch[1].split(/[\s,;]+/).map(value => value.trim()).filter(Boolean);
       }
       if (!testPath) {
-        const testMatch = /^\s*(?:[-*]\s*)?test\s*[:=]\s*(\S+)/i.exec(bodyLine);
-        if (testMatch) testPath = testMatch[1];
+        // Only a whole-line declaration binds the section to a test file.
+        // A prose bullet like "- test:unit checkpoint ..." must not capture
+        // its first token as the section's test_path and poison every check.
+        const testMatch = /^\s*(?:[-*]\s*)?test\s*[:=]\s*(\S+)\s*$/i.exec(bodyLine);
+        if (testMatch && /[/.]/.test(testMatch[1])) testPath = testMatch[1];
       }
     }
     return {
@@ -553,17 +556,27 @@ export function measuredRows(section) {
   return [...rows.values()].filter(Boolean);
 }
 
-// A dotted key and a nested path with the same spelling must not compete for a match.
+// A nested path and a literal dotted key at the same level must not compete
+// for a match: when both spellings exist with different values the field is
+// ambiguous. A literal dotted key nested inside an object (the shape an
+// author writes as assertions: {"pushing.value.phase": ...}) is readable.
 function fieldValue(row, field) {
-  const parts = field.split('.');
-  let value = row;
-  for (const key of parts) {
-    if (!key || !value || typeof value !== 'object' || !Object.hasOwn(value, key)) {
-      return Object.hasOwn(row, field) ? row[field] : undefined;
+  const MISSING = Symbol('missing');
+  const descend = (value, parts) => {
+    if (!parts.length) return value;
+    if (!value || typeof value !== 'object') return MISSING;
+    const [head, ...rest] = parts;
+    if (Object.hasOwn(value, head)) {
+      const nested = descend(value[head], rest);
+      if (nested !== MISSING) return nested;
     }
-    value = value[key];
-  }
-  return parts.length > 1 && Object.hasOwn(row, field) ? undefined : value;
+    const joined = parts.join('.');
+    return Object.hasOwn(value, joined) ? value[joined] : MISSING;
+  };
+  const found = descend(row, field.split('.'));
+  if (found === MISSING) return undefined;
+  if (field.includes('.') && Object.hasOwn(row, field) && row[field] !== found) return undefined;
+  return found;
 }
 
 function measurement(row, check, behavior) {
@@ -635,7 +648,10 @@ export function reconcileEvidenceCheck(check, sections = [], records, rowsFor = 
   const section = matches[0];
   const behavior = evidenceBehaviorOf(check, sections);
   const declared = check.behavior_kind ?? check.behavior ?? check.behaviorKind ?? check.kind;
-  const structured = entry => entry.behavior || entry.observations?.length;
+  // A Behavior declaration alone does not make a section structured: only
+  // observation rows do. Declaring Behavior on a prose section must not
+  // silently disable legacy matching for the checks that cite it.
+  const structured = entry => Boolean(entry.observations?.length);
   const legacy = section ? !structured(section) : !check.record_id && !sections.some(structured);
   if (legacy && (!declared || normalizeBehaviorKind(declared) === 'external-provider')
     && !check.scenario && !check.field && !check.value_type && !check.unit) {
@@ -645,10 +661,18 @@ export function reconcileEvidenceCheck(check, sections = [], records, rowsFor = 
   }
   const annotated = { ...check, behavior_kind: behavior };
   if (section) annotated.record_id = section.id;
-  if (!section || !nonempty(check.scenario) || !nonempty(check.field) || !nonempty(check.unit)
-    || (declared && !normalizeBehaviorKind(declared)) || (section.behavior && section.behavior !== behavior)
-    || (section.test_path && section.test_path !== check.test_path)) {
-    return unproven(annotated, 'missing or incompatible base section, scenario, field, unit or behavior');
+  if (!section) return unproven(annotated, `missing base section ${recordId}`);
+  if (!nonempty(check.scenario) || !nonempty(check.field) || !nonempty(check.unit)) {
+    return unproven(annotated, `check for ${recordId} lacks scenario, field or unit; typed reconciliation cannot match it to a row`);
+  }
+  if (declared && !normalizeBehaviorKind(declared)) {
+    return unproven(annotated, `check for ${recordId} declares unknown behavior kind ${declared}`);
+  }
+  if (section.behavior && section.behavior !== behavior) {
+    return unproven(annotated, `section ${section.id} declares Behavior: ${section.behavior}, but the check resolves to ${behavior}`);
+  }
+  if (section.test_path && section.test_path !== check.test_path) {
+    return unproven(annotated, `section ${section.id} is bound to test ${section.test_path}, not ${check.test_path}`);
   }
   const expected = expectedValue(check);
   const rows = rowsFor(section, check);
@@ -657,7 +681,10 @@ export function reconcileEvidenceCheck(check, sections = [], records, rowsFor = 
   if (expected === undefined || !hits.length || hits.some(hit => hit.value !== hits[0].value)
     || (behavior === 'external-provider' && hits.some(hit => hit.row.provider !== hits[0].row.provider))
     || (typeof hits[0].value === 'string' && missingExternalObservationMentioned({ observed: hits[0].value }))) {
-    return unproven(annotated, `no unambiguous ${behavior} measurement for ${check.scenario}: ${check.field} (${check.value_type}, ${check.unit})`);
+    const reason = section.behavior && !section.observations?.length
+      ? `section ${section.id} declares Behavior: ${section.behavior} but carries no observation rows; add JSON or KEY=value rows, or drop the declaration to keep prose matching`
+      : `no unambiguous ${behavior} measurement for ${check.scenario}: ${check.field} (${check.value_type}, ${check.unit})`;
+    return unproven(annotated, reason);
   }
   const observed = String(hits[0].value);
   if (hits[0].value !== expected) {
