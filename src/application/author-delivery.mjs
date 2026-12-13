@@ -18,25 +18,52 @@ import { requestCommitContext, submitCommitContext } from './commit-context.mjs'
 
 // Never forward author arguments to Git. In particular, pathspecs, -a and hook
 // switches change what Git commits relative to the snapshot admitted here.
+const ARGUMENT_USAGE = 'commit --context <file|-> -m <message> | continue [deliveryId] [--context <file|->] [-m <message>] | resume [deliveryId] | status [deliveryId] | dispute <deliveryId> <findingId> --evidence <file|->';
+
+function argumentError(reason) {
+  const error = new Error(reason);
+  error.next = ARGUMENT_USAGE;
+  return error;
+}
+
 export function parseDelivery(args) {
   const [command, ...rest] = args;
   if (['resume', 'status'].includes(command) && rest.length <= 1) return { command, id: rest[0] };
-  if (command === 'dispute' && rest.length === 4 && rest[2] === '--evidence') {
-    return { command, id: rest[0], findingId: rest[1], file: rest[3] };
+  if (command === 'dispute') {
+    const file = rest[2] === '--evidence' ? rest[3] : rest[2]?.startsWith('--evidence=') ? rest[2].slice('--evidence='.length) : undefined;
+    const shapeOk = rest[2] === '--evidence' ? rest.length === 4 : rest.length === 3;
+    if (shapeOk && file?.trim()) return { command, id: rest[0], findingId: rest[1], file };
+    throw argumentError('dispute requires <deliveryId> <findingId> --evidence <file|->');
   }
   if (command === 'commit' || command === 'continue') {
     const id = command === 'continue' && rest[0]?.startsWith('D-') ? rest.shift() : undefined;
-    const options = new Map();
-    for (let i = 0; i < rest.length; i += 2) {
-      const key = rest[i];
-      if (!['--context', '-m'].includes(key) || options.has(key) || !rest[i + 1]?.trim()) throw new Error('Invalid or duplicate commit argument');
-      options.set(key, rest[i + 1]);
+    let file;
+    const paragraphs = [];
+    for (let i = 0; i < rest.length;) {
+      const token = rest[i];
+      const separator = token.startsWith('--') ? token.indexOf('=') : -1;
+      const key = separator > 0 ? token.slice(0, separator) : token;
+      if (!['--context', '-m', '--message'].includes(key)) {
+        throw argumentError(`Unknown option ${token} for ${command} (supported: --context, -m/--message; author output is JSON by default)`);
+      }
+      let value = separator > 0 ? token.slice(separator + 1) : rest[i + 1];
+      if (!value?.trim()) throw argumentError(`Missing value for ${key} in ${command}`);
+      i += separator > 0 ? 1 : 2;
+      if (key === '--context') {
+        if (file) throw argumentError(`Duplicate --context in ${command}; give the author context once`);
+        file = value;
+      } else paragraphs.push(value);
     }
-    const file = options.get('--context');
-    const message = options.get('-m');
-    if (command === 'continue' || (file && message)) return { command, id, file, message };
+    // Git joins repeated -m paragraphs with a blank line; an author agent
+    // reaches for the same habit here, so accept it instead of refusing.
+    const message = paragraphs.length ? paragraphs.join('\n\n') : undefined;
+    if (command === 'commit') {
+      if (!file) throw argumentError('commit requires --context <file|-> with the author intent');
+      if (!message) throw argumentError('commit requires -m <message>');
+    }
+    return { command, id, file, message };
   }
-  throw new Error('Expected commit --context <file-or-> -m <message> or continue [deliveryId]');
+  throw argumentError(`Expected ${ARGUMENT_USAGE}`);
 }
 
 function git(repo, env, ...args) {

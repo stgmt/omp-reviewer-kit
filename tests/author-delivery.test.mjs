@@ -169,9 +169,33 @@ test('Given a foreign hook, when the author requests a commit, then it cannot ma
 
 test('Given a commit command, when supplied flags or pathspecs outside its protocol, then no extra arguments reach Git', async () => {
   const { parseDelivery } = await import('../src/application/author-delivery.mjs');
-  for (const extra of [['-a'], ['--no-verify'], ['--', 'app.js'], ['-m', 'override'], ['--context', 'other']]) {
-    assert.throws(() => parseDelivery(['commit', '--context', '-', '-m', 'ok', ...extra]), /Invalid/u);
+  for (const extra of [['-a'], ['--no-verify'], ['--', 'app.js'], ['--context', 'other']]) {
+    assert.throws(() => parseDelivery(['commit', '--context', '-', '-m', 'ok', ...extra]), /Duplicate --context|Unknown option/u);
   }
+});
+
+test('Given Git-shaped author arguments, when parsing, then paragraphs join and every refusal names its cause and next step', async () => {
+  const { parseDelivery } = await import('../src/application/author-delivery.mjs');
+  assert.deepEqual(parseDelivery(['commit', '--context', 'ctx.json', '-m', 'fix: subject', '-m', 'body paragraph']),
+    { command: 'commit', id: undefined, file: 'ctx.json', message: 'fix: subject\n\nbody paragraph' });
+  assert.deepEqual(parseDelivery(['commit', '--context=ctx.json', '--message', 'msg']),
+    { command: 'commit', id: undefined, file: 'ctx.json', message: 'msg' });
+  assert.equal(parseDelivery(['continue', '-m', 'subject', '--message=body']).message, 'subject\n\nbody');
+  assert.equal(parseDelivery(['dispute', 'D-1', 'F-1', '--evidence=ev.json']).file, 'ev.json');
+  const refused = args => { try { parseDelivery(args); } catch (error) { return error; } throw new Error('accepted'); };
+  assert.match(refused(['commit', '--context', 'ctx.json']).message, /requires -m/u);
+  assert.match(refused(['commit', '-m', 'msg']).message, /requires --context/u);
+  assert.match(refused(['commit', '--context', 'ctx.json', '-m']).message, /Missing value for -m/u);
+  assert.match(refused(['commit', '--context', 'ctx.json', '-m', 'msg', '--json']).message, /Unknown option --json/u);
+  assert.match(refused(['commit', '--context', 'a', '--context', 'b', '-m', 'msg']).message, /Duplicate --context/u);
+  for (const args of [['commit'], ['dispute', 'D-1']]) assert.match(refused(args).next, /commit --context/u);
+});
+
+test('Given two -m paragraphs, when committing through the launcher, then the stored message keeps subject and body', async t => {
+  const { run, cwd, env } = installed(t);
+  const block = JSON.parse(run('commit', '--context', '-', '-m', 'fix: subject', '-m', 'body paragraph').stdout);
+  assert.equal(block.state, 'NEEDS_FIX', JSON.stringify(block));
+  assert.equal((await deliveryStore(cwd, env).read(block.deliveryId)).message, 'fix: subject\n\nbody paragraph');
 });
 
 test('Given a delivery on an unborn branch, when HEAD is redirected without changing its OID, then both admission and final authorization reject it', async t => {
