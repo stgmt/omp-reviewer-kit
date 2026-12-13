@@ -14,7 +14,7 @@
     "node": ">=18.0.0",
     "opencode": ">=1.19.0"
   },
-  "bin": { "review-kit": "./scripts/review-kit.mjs" },
+  "bin": { "review-kit": "./scripts/run-review.mjs" },
   "exports": {
     ".": "./src/index.mjs",
     "./runner": "./scripts/run-review.mjs",

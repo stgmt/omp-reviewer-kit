@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 
-import { runHost } from '../scripts/run-review.mjs';
+import { runHost } from '../src/infra/native-process.mjs';
 
 function makeProc(platform = 'linux') {
   const proc = new EventEmitter();

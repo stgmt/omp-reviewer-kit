@@ -9,6 +9,7 @@ import { captureStagedScope } from '../src/native/snapshot.mjs';
 import { main as host } from '../src/native/native-host.mjs';
 import { requestCommitContext, submitCommitContext } from '../src/application/commit-context.mjs';
 import { runNativeReview } from '../src/native/native-review.mjs';
+import { deliveryStore, newDeliveryId } from '../src/infra/author-delivery-store.mjs';
 import { prepareResponse } from '../src/infra/review-session.mjs';
 import { readJournal, writeJournal } from '../src/infra/review-journal-store.mjs';
 import { progressEvents } from '../src/native/task-engine.mjs';
@@ -51,7 +52,7 @@ async function fixture(t) {
   return { repo, env, review, calls, cli, scope, stageRunner, git };
 }
 
-test('Given relative review roots outside a nested repository, When the native process changes cwd, Then it sees the same receipt and journal roots', async t => {
+test('Given relative review roots in a repository subdirectory, When the native process changes cwd, Then it sees the same receipt and journal roots', async t => {
   const { repo, env } = await fixture(t);
   const { copyReviewLauncher, attachContext } = await import('./support/launcher-context-fixture.mjs');
   const cwd = path.dirname(repo);
@@ -63,13 +64,15 @@ test('Given relative review roots outside a nested repository, When the native p
   const version = JSON.parse(await readFile(path.join(cwd, 'package.json'), 'utf8')).dependencies[name];
   await writeFile(path.join(library, 'package.json'), JSON.stringify({ name, version }));
   const launcher = path.join(cwd, 'scripts/run-review.mjs');
-  attachContext(repo, env, { launcher });
+  attachContext(repo, env);
+  const sub = path.join(repo, 'sub');
+  await mkdir(sub);
   const keys = ['OBJECTIONS','RUNS','SESSIONS','JOURNAL','REPORTS'].map(name => 'OMP_REVIEW_KIT_' + name + '_DIR');
   const expected = keys.map(key => env[key]);
-  for (const key of keys) env[key] = path.relative(cwd, env[key]);
+  for (const key of keys) env[key] = path.relative(sub, env[key]);
   env.OMP_REVIEW_KIT_BUN = process.execPath;
   await writeFile(path.join(cwd, 'src/native/native-host.mjs'), 'import path from "node:path";console.log(JSON.stringify(' + JSON.stringify(keys) + '.map(key=>path.resolve(process.env[key]))));');
-  const child = spawnSync(process.execPath, [launcher, repo], { cwd, env, encoding: 'utf8' });
+  const child = spawnSync(process.execPath, [launcher], { cwd: sub, env, encoding: 'utf8' });
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(JSON.parse(child.stdout), expected);
 });
@@ -94,9 +97,14 @@ test('Given a disputed BLOCK, When the verifier ignores it and synthesis passes,
   assert.equal(blocker.observed, 'handler never registered');
   const runId = 'original';
   (await prepareResponse({ repo, env, runId, response: first.response, reportPath: 'original.md' })).publish();
-  assert.equal(cli(['--result', runId, '--json']).blockers[0].id, blocker.id);
+  assert.equal(cli(['result', runId]).blockers[0].id, blocker.id);
   const evidence = [{ path: 'app.js', line: 1, quote: 'register(app)' }];
-  const receipt = cli(['--dispute', blocker.id, '-', '--json'], { runId, observation: 'The current entry invokes register', counterfact: 'Omitting registration would break the boot contract', evidence });
+  const deliveryId = newDeliveryId();
+  await deliveryStore(repo, env).save({ id: deliveryId, state: 'NEEDS_FIX', runId });
+  const dispute = cli(['dispute', deliveryId, blocker.id, '--evidence', '-'], { observation: 'The current entry invokes register', counterfact: 'Omitting registration would break the boot contract', evidence });
+  assert.equal(dispute.state, 'RECEIVED');
+  assert.equal(dispute.deliveryId, deliveryId);
+  const { receipt } = dispute;
   const start = calls.length;
   stageRunner.answer = {};
   const ignored = await review();
@@ -135,7 +143,7 @@ test('Given a real staged scope and prepared author context, When the native hos
   const { id } = await requestCommitContext({ scope, env });
   const context = { task_id: 'startup', delivery: 'complete', intent: { status: 'unknown', reason: 'task source unavailable' } };
   const state = await submitCommitContext({ repo, env, id, context });
-  const prepared = cli(['--preflight', '--json']);
+  const prepared = cli(['preflight']);
   assert.equal(prepared.context.checked, true);
   assert.equal(prepared.coveragePlan.evidence, 'unproven');
   assert.deepEqual(prepared.actions, []);
@@ -148,7 +156,7 @@ test('Given a real staged scope and prepared author context, When the native hos
     });
     assert.equal(exit, 1);
     assert.match(log, /review: actions FIX_CODE, DISPUTE/);
-    const result = cli(['--result', log.match(/--result (\S+) --json/)[1], '--json']);
+    const result = cli(['result', log.match(/^review: result (\S+)$/m)[1]]);
     assert.equal(result.taskId, 'startup');
     assert.equal(result.blockers[0].observed, 'no registration');
     assert.equal(result.treeOid, scope.treeOid);
@@ -162,10 +170,10 @@ test('Given a real staged scope and prepared author context, When the native hos
   assert.equal(calls.length, count);
   assert.equal(replay.blockers[0].id, blocked.blockers[0].id);
   assert.notEqual(replay.runId, blocked.runId);
-  const latest = cli(['--status', '--json']);
+  const latest = JSON.parse(execFileSync(process.execPath, [path.join(kitRoot, 'scripts/review-runs.mjs'), '--status', '--json', '--repo', repo], { cwd: repo, env, encoding: 'utf8' }));
   assert.equal(latest[0].runId, replay.runId);
   assert.equal(latest[0].nextAction, 'FIX_CODE');
-  assert.equal(cli(['--analytics', '--json']).byReuse.replay.blocked, 1);
+  assert.equal(cli(['analytics']).byReuse.replay.blocked, 1);
 });
 
 test('Given a prior finding, When a verifier cites an absent line, Then a claimed fix is unverified and a new confirmed regression stays actionable', async t => {
@@ -197,8 +205,8 @@ test('Given an executor failure before synthesis, When the author requests the r
     runReview: async () => { throw new Error('incomplete execution'); },
   });
   assert.equal(exit, 1);
-  assert.match(log, /--result /);
-  const result = cli(['--result', log.match(/--result (\S+) --json/)[1], '--json']);
+  assert.match(log, /^review: result \S+$/m);
+  const result = cli(['result', log.match(/^review: result (\S+)$/m)[1]]);
   assert.equal(result.verdict, 'BLOCK');
   assert.equal(result.verdictClass, 'PROCEDURAL');
   assert.deepEqual(result.actions, ['RESUME']);

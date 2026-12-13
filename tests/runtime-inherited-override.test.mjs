@@ -23,7 +23,7 @@ test('Given an installed OMP library and a stale inherited runtime, When the lau
   const env = { ...process.env, HOME: root, USERPROFILE: root, OMP_REVIEW_KIT_CONTEXT_DIR: path.join(root, 'context'), OMP_REVIEW_KIT_RUNTIME_ROOT: path.join(root, 'stale-runtime') };
   await stageLauncherFixture(project);
   attachContext(project, env);
-  const child = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs'), project], {
+  const child = spawnSync(process.execPath, [path.join(root, 'scripts', 'run-review.mjs')], {
     cwd: project,
     encoding: 'utf8',
     windowsHide: true,

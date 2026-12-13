@@ -198,8 +198,8 @@ test('Given a fresh host install, When dependencies are provisioned concurrently
   };
   delete launcherEnv.NODE_PATH;
   delete launcherEnv.OMP_REVIEW_KIT_RUNTIME_ROOT;
-  attachContext(project, launcherEnv, { launcher: path.join(kit, 'scripts', 'run-review.mjs') });
-  const reviewed = await run(process.execPath, [path.join(kit, 'scripts', 'run-review.mjs'), project], { cwd: project, env: launcherEnv });
+  attachContext(project, launcherEnv);
+  const reviewed = await run(process.execPath, [path.join(kit, 'scripts', 'run-review.mjs')], { cwd: project, env: launcherEnv });
   assert.notEqual(reviewed.status, 0);
   assert.match(reviewed.stderr, /preparing the pinned OMP runtime/);
   assert.match(reviewed.stderr, /maintainability (?:analyzed|no-candidates).*coverage full/);

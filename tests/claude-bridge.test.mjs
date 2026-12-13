@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -478,7 +478,7 @@ test('Given a runner newer than the installed release but older than the stub, W
   }
 });
 
-test('review executes the repository runner (the file the hook runs) and passes the exit code through', async () => {
+test('review uses only the installed launcher in hook mode even with a repository runner and passes the exit code through', async () => {
   const { home, cleanup } = await tempHome();
   const repo = await tempRepo();
   try {
@@ -488,8 +488,7 @@ test('review executes the repository runner (the file the hook runs) and passes 
       const code = await review({ cwd: repo.dir, env: pluginEnv(home), exec, err: sink.err });
       assert.equal(code, expected);
       const nodeCall = exec.calls.find((c) => c.command === process.execPath);
-      // git reports the long form of 8.3 short temp paths on Windows runners
-      assert.equal(realpathSync.native(nodeCall.args[0]), realpathSync.native(path.join(repo.dir, '.omp', 'review-kit', 'run-review.mjs')));
+      assert.deepEqual(nodeCall.args, [path.join(PLUGIN_DIR, 'scripts', 'run-review.mjs')]);
       assert.equal(nodeCall.options.inherit, true);
       assert.equal(nodeCall.options.cwd, repo.dir);
     }
@@ -630,7 +629,7 @@ test('SessionStart asks the plugin to refresh registered repositories within the
   }
 });
 
-test('review falls back to the OMP plugin runner when the repository has none, keeping the exit mapping', async () => {
+test('review uses the same installed launcher without a repository runner, keeping the exit mapping', async () => {
   const { home, cleanup } = await tempHome();
   const repo = await foreignHookRepo();
   try {
@@ -640,8 +639,8 @@ test('review falls back to the OMP plugin runner when the repository has none, k
       const code = await review({ cwd: repo.dir, env: pluginEnv(home), exec, err: sink.err });
       assert.equal(code, expected);
       const nodeCall = exec.calls.find((c) => c.command === process.execPath);
-      assert.equal(nodeCall.args[0], path.join(PLUGIN_DIR, 'scripts', 'run-review.mjs'));
-      assert.match(sink.lines.join('\n'), /no vendored runner/);
+      assert.deepEqual(nodeCall.args, [path.join(PLUGIN_DIR, 'scripts', 'run-review.mjs')]);
+      assert.doesNotMatch(sink.lines.join('\n'), /no vendored runner/);
     }
   } finally {
     await repo.cleanup();

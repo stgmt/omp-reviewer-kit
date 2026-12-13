@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { HOOK_FORMAT, isOwnedHook, parseHookFormat } from '../src/domain/hook-template.mjs';
 import { assertHostManifestsCurrent, checkHostManifests } from './sync-host-manifests.mjs';
-import { isRunnerNewer } from '../src/domain/runner-version.mjs';
+import { compareRunnerVersions, pluginVersion, runnerVersionString } from '../src/domain/runner-version.mjs';
 import { CLAUDE_PLUGIN_FILES, CLAUDE_PLUGIN_MAX_BYTES, REQUIRED_FILES, assertRequiredFiles } from '../src/infra/layout-required.mjs';
 
 
@@ -15,16 +16,16 @@ const localRunner = await readFile('.omp/review-kit/run-review.mjs', 'utf8');
 if (localRunner !== stubRunner) {
   throw new Error('.omp/review-kit/run-review.mjs must be identical to templates/review-kit/run-review.mjs (the thin stub).');
 }
-if (!/^\/\/ omp-reviewer-kit runner v\d+\.\d+\.\d+\r?\n/.test(stubRunner) || Buffer.byteLength(stubRunner) > 4096) {
+if (!runnerVersionString(stubRunner) || Buffer.byteLength(stubRunner) > 4096) {
   throw new Error('templates/review-kit/run-review.mjs must be the thin stub: its marker line, at most 4 KB.');
 }
 
-// The algorithm carries the release marker; installers refuse to downgrade a vendored runner by it.
+// The transport is fixed; release metadata belongs to the package.
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
 const algorithm = await readFile('scripts/run-review.mjs', 'utf8');
-const runnerMarker = /^\/\/ omp-reviewer-kit runner v(\d+\.\d+\.\d+)\r?\n/.exec(algorithm);
-if (!runnerMarker || runnerMarker[1] !== pkg.version) {
-  throw new Error(`scripts/run-review.mjs must start with "// omp-reviewer-kit runner v${pkg.version}".`);
+const digest = createHash('sha256').update(algorithm.replaceAll('\r\n', '\n')).digest('hex');
+if (pkg.bin?.['review-kit'] !== './scripts/run-review.mjs' || digest !== '1b88955e165ececaf74adebee6d992d76a96b31a6090d9d7d0e12e528f1a7d71') {
+  throw new Error('scripts/run-review.mjs must be the fixed package entry point.');
 }
 
 // The native review imports OMP's library: it is pinned to one exact version, never a range, so doctor can compare it.
@@ -32,9 +33,9 @@ if (!/^\d+\.\d+\.\d+$/.test(pkg.dependencies?.['@oh-my-pi/pi-coding-agent'] ?? '
   throw new Error('package.json must pin @oh-my-pi/pi-coding-agent to one exact version (no range).');
 }
 
-// The stub's marker must outrank the algorithm's: an installer that predates the stub then keeps the stub instead of writing the algorithm over it.
-if (!isRunnerNewer(stubRunner, algorithm)) {
-  throw new Error(`templates/review-kit/run-review.mjs must carry a runner marker above the algorithm's v${pkg.version}.`);
+// The stub's marker must outrank the package release: an installer that predates the stub then keeps the stub instead of writing the algorithm over it.
+if (compareRunnerVersions(runnerVersionString(stubRunner), pluginVersion(pkg)) !== 1) {
+  throw new Error(`templates/review-kit/run-review.mjs must carry a runner marker above the package release v${pkg.version}.`);
 }
 
 // The hook template carries the hook format and the digest of its own body (see
@@ -75,4 +76,4 @@ if (shellBytes > CLAUDE_PLUGIN_MAX_BYTES) {
 
 assertHostManifestsCurrent(await checkHostManifests({ root: process.cwd(), version: pkg.version }), pkg.version);
 
-console.log(`layout ok: ${REQUIRED_FILES.length} files verified; vendored runner is the stub and the algorithm carries its version marker`);
+console.log(`layout ok: ${REQUIRED_FILES.length} files verified; vendored runner is the stub and the package entry is fixed`);

@@ -176,7 +176,7 @@ test('Given one checkout spelled another way, When the command filters by it, Th
 test('Given a shared run store, When the launcher follows an id, Then it never prints another repository’s stages or PASS', async () => {
   await withDir(async dir => {
     const launcher = path.join(import.meta.dirname, '..', 'scripts', 'run-review.mjs');
-    const follow = runId => spawnSync(process.execPath, [launcher, '--follow', runId], {
+    const follow = runId => spawnSync(process.execPath, [launcher, 'follow', runId], {
       encoding: 'utf8', env: { ...process.env, OMP_REVIEW_KIT_RUNS_DIR: dir },
     });
     await writeRunRecord(record({ runId: 'mine', repoRoot: process.cwd() }), { dir });

@@ -328,22 +328,15 @@ export async function review({ cwd, env = process.env, exec = run, root = SHELL_
     return EXIT.infra;
   }
   const installer = await loadInstaller(assessment.plugin);
-  let repoRoot;
   try {
     const result = await installer.setup(cwd);
-    repoRoot = result.repoRoot;
     if (!result.success) err(`setup: ${result.message}`);
   } catch (error) {
     err(error instanceof Error ? error.message : String(error));
     return EXIT.fail;
   }
-  // The same file the git hook executes, so /review and the commit agree on the runner version.
-  const repoRunner = path.join(repoRoot, '.omp', 'review-kit', 'run-review.mjs');
-  let runner = repoRunner;
-  if (!existsSync(repoRunner)) {
-    runner = path.join(assessment.plugin.dir, 'scripts', 'run-review.mjs');
-    err('The repository has no vendored runner (hook not installed); using the OMP plugin runner directly.');
-  }
+  // No command selects hook review. Never execute a runner from the checkout here.
+  const runner = path.join(assessment.plugin.dir, 'scripts', 'run-review.mjs');
   const result = exec(process.execPath, [runner], { cwd, env, inherit: true });
   return result.status === 0 ? EXIT.ok : EXIT.fail;
 }

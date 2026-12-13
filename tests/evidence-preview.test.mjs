@@ -80,7 +80,7 @@ test('Given the launcher --evidence preview route, When a path is outside the sc
     await copyReviewLauncher(kitCopy);
     const runsDir = path.join(kitCopy, 'runs');
     const result = spawnSync('node', [
-      path.join(kitCopy, 'scripts', 'run-review.mjs'), repo, '--evidence', 'preview', '--paths', 'gateway/model/other.go',
+      path.join(kitCopy, 'scripts', 'run-review.mjs'), '--repo', repo, 'evidence', 'preview', '--paths', 'gateway/model/other.go',
     ], { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_KIT_RUNS_DIR: runsDir } });
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stdout, /gateway\/model\/other\.go: NOT COVERED/);
@@ -98,7 +98,7 @@ test('Given the launcher --evidence preview route, When a path is covered, Then 
   try {
     await copyReviewLauncher(kitCopy);
     const result = spawnSync('node', [
-      path.join(kitCopy, 'scripts', 'run-review.mjs'), repo, '--evidence', 'preview', '--paths', 'gateway/model/billing_foo.go',
+      path.join(kitCopy, 'scripts', 'run-review.mjs'), '--repo', repo, 'evidence', 'preview', '--paths', 'gateway/model/billing_foo.go',
     ], { encoding: 'utf8', env: { ...process.env } });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /gateway\/model\/billing_foo\.go: covered by gateway\/model\/billing_\*\.go/);

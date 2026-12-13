@@ -26,8 +26,8 @@ export async function recordAuthorEvent({ repo, env, args, result, startedAt, no
     const finishedAt = now();
     if (!Number.isSafeInteger(startedAt) || startedAt < 0 || startedAt > finishedAt) return;
     const dir = externalStorage(repo, root(env));
-    // Parse option positions, not message content (a message can literally be "--continue").
-    const command = args[0] === '--commit' && args.some((arg, i) => i % 2 === 1 && arg === '--continue') ? '--continue' : args[0];
+    // Persist the analytics vocabulary, not arbitrary arguments.
+    const command = args[0] === 'status' ? '--delivery-status' : '--' + args[0];
     if (!COMMANDS.has(command)) return;
     const repoHash = digest(repoIdentity(repo));
     const event = {

@@ -32,6 +32,13 @@ export function isRunnerNewer(installedContent, canonicalContent) {
 
 const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 
+// Refuse invalid release metadata before deciding whether to overwrite a legacy runner.
+export function pluginVersion(pkg) {
+  const version = pkg?.version;
+  if (typeof version !== 'string' || !VERSION_RE.test(version)) throw new Error('Invalid plugin version');
+  return version;
+}
+
 /**
  * The 'x.y.z' string of the marker on the first line of a runner.
  *

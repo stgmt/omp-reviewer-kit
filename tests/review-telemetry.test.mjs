@@ -111,7 +111,7 @@ test('Given a linked BLOCK, When the host throws, Then the next round still rece
     const link = { task_id: 'billing', previous_run_id: 'before' };
     const failed = await execute(await prepare(link), async () => { throw new Error('provider unavailable'); });
     assert.equal(failed.code, 1);
-    const runId = failed.log.match(/--result (\S+) --json/)[1];
+    const runId = failed.log.match(/review: result (\S+)/)[1];
     const interrupted = await loadResponse({ repo, env, runId });
     assert.equal(interrupted.previousRunId, 'before');
     assert.equal(interrupted.round, 3);
