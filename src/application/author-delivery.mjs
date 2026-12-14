@@ -107,10 +107,13 @@ export function shortResult(record, response, { all = false } = {}) {
   const selected = all || started ? response : { ...response, blockers: response.blockers.filter(item => DELTA_STATUSES.has(item.status)) };
   const findings = compactBlockers(selected);
   const totalGroups = all ? findings.length : compactBlockers(response).length;
-  const action = response.stopAutomatic ? 'ESCALATE' : response.actions?.[0] ?? 'ESCALATE';
-  const next = response.stopAutomatic
-    ? `change the staged tree or dispute ${response.blockers[0]?.id ?? '<findingId>'}, then continue ${record.id}`
-    : `continue ${record.id}`;
+  const fixNeedsFull = response.fixRoundScope?.mode === 'fix' && response.fixRoundScope.requiresFullReview === true;
+  const action = fixNeedsFull ? 'FULL_REVIEW' : response.stopAutomatic ? 'ESCALATE' : response.actions?.[0] ?? 'ESCALATE';
+  const next = fixNeedsFull
+    ? `continue ${record.id}`
+    : response.stopAutomatic
+      ? `change the staged tree or dispute ${response.blockers[0]?.id ?? '<findingId>'}, then continue ${record.id}`
+      : `continue ${record.id}`;
   return { ...base, round: response.round, verdict: response.verdict, action,
     delta,
     fixed: delta.fixed, notRechecked: delta.notRechecked, new: delta.new, stillPresent: delta.stillPresent,
@@ -118,6 +121,7 @@ export function shortResult(record, response, { all = false } = {}) {
     newOnUnchangedTests: response.blockers.filter(item => item.status === 'new' && item.origin?.kind === 'unchanged_test').length,
     remaining: response.blockers.length, unresolved: (response.unresolved ?? []).length,
     groups: findings.length, unchangedGroups: Math.max(0, totalGroups - findings.length),
+    ...(response.fixRoundScope ? { fixRound: response.fixRoundScope } : {}),
     findings, next, plan: `plan ${record.id}`,
     // `result` always returns the whole answer; `--all` belongs to status/resume.
     details: `result ${record.runId}` };
@@ -235,14 +239,20 @@ async function attempt(input, request, prior) {
     if (prior.treeOid === scope.treeOid) {
       const receipts = await readObjections({ scope, env });
       if (!receipts.some(row => row.runId === prior.runId)) {
-        // ESCALATE stops replays of the same bytes. It must not freeze the
-        // delivery forever: a changed staged tree (below) or a fresh dispute
-        // receipt is a substantive new attempt and earns a new review round,
-        // whose own response recomputes whether progress is still absent.
-        if (source.stopAutomatic || source.verdictClass !== 'PROCEDURAL' || source.blockers.length) return shortResult(prior, source);
-        // Recovery is the same attempt, not a substantive correction. Linking the
-        // failed run here would change the journal key and pay for every stage.
-        resumeInputs = true;
+        if (source.fixRoundScope?.requiresFullReview) {
+          // A clean fix round can never PASS: the same staged tree earns the full
+          // review now, linked to the fix round so the history stays continuous.
+        } else if (source.stopAutomatic || source.verdictClass !== 'PROCEDURAL' || source.blockers.length) {
+          // ESCALATE stops replays of the same bytes. It must not freeze the
+          // delivery forever: a changed staged tree (below) or a fresh dispute
+          // receipt is a substantive new attempt and earns a new review round,
+          // whose own response recomputes whether progress is still absent.
+          return shortResult(prior, source);
+        } else {
+          // Recovery is the same attempt, not a substantive correction. Linking the
+          // failed run here would change the journal key and pay for every stage.
+          resumeInputs = true;
+        }
       }
     }
     if (!request.file && scope.paths.some(p => !prior.paths.includes(p))) throw new Error('SCOPE_EXPANDED: supply --context for the new scope');

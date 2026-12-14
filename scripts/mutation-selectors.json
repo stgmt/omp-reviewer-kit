@@ -5373,7 +5373,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2a50ee9c0f60bfda2e60d91710f4228578f171691be50174890311191af31777",
-      "testHash": "68c77cebee8cd68ef51e2bde290aad14a423633b6dfa6b2cdd9ea51c5b0a549b"
+      "testHash": "46a50241c1579a6df70a577d032a2a0c64c666b558df6c7574d47d82f03b0e12"
     },
     "preview-issues-a-verdict": {
       "testFile": "tests/native-round.test.mjs",
@@ -5382,7 +5382,7 @@
       ],
       "ancestors": [],
       "mutantHash": "7303a34bf1421c9afbdffd6f23258c6a322488d01080cbec67a52a836b012607",
-      "testHash": "68c77cebee8cd68ef51e2bde290aad14a423633b6dfa6b2cdd9ea51c5b0a549b"
+      "testHash": "46a50241c1579a6df70a577d032a2a0c64c666b558df6c7574d47d82f03b0e12"
     },
     "context-validate-exit-inverted": {
       "testFile": "tests/launcher-preflight.test.mjs",

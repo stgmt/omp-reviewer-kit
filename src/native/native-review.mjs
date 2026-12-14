@@ -2,7 +2,8 @@
 // Every step is deterministic except the single native task, which OMP runs.
 
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 
 import { coveragePlan } from '../domain/coverage-plan.mjs';
 import { previousResponse } from '../infra/review-session.mjs';
@@ -21,7 +22,9 @@ import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
 import { readFallbackEvidence, readStageTranscript } from './fallback-evidence.mjs';
 import { evidenceAdmission, POLICY_DIGEST, reviewBudget } from '../domain/review-policy.mjs';
 import { assessUnit, readUnitBudget, suggestSplitByLoad } from '../domain/diff-budget.mjs';
-import { classifyFilePath } from '../domain/file-class.mjs';
+import { classifyFilePath, reviewProfileFor, riskLanesFor } from '../domain/file-class.mjs';
+import { fixRoundEligibility, fixRoundVerdict } from '../domain/fix-round-scope.mjs';
+import { sanitizePromptToken } from '../domain/prompt-token.mjs';
 import { centralizationGroupIds } from '../domain/maintainability-centralization.mjs';
 import { isTestPath } from '../domain/suspicion-map.mjs';
 import { reportArtifactError } from './analysis/artifact.mjs';
@@ -123,7 +126,38 @@ export async function runNativeReview({
     };
   }
   try {
-    const { dir, diffHash, profile, lanes, changedPaths, patchBytes, fileClasses, pathBytes = [], mirrors = [] } = snapshot;
+    const { dir } = snapshot;
+    let { diffHash, profile, lanes, changedPaths, patchBytes, fileClasses, pathBytes = [], mirrors = [] } = snapshot;
+    // A linked correction may run as a fix round over the difference from the last reviewed tree.
+    // It is a filter, not an approval: a clean fix round still blocks and requires the full round,
+    // and any open evidence obligation or unresolved procedure keeps the normal full round.
+    const previous = await previousResponse({ repo, env, context: preparedContext?.context });
+    const baseEvidence = await loadEvidence({ repo, changedPaths, headOid: snapshot.headOid, env });
+    let fixScope = null;
+    if (previous?.verdict === 'BLOCK' && previous.treeOid && previous.treeOid !== snapshot.treeOid) {
+      const delta = await fixDelta({ repo, env, fromTree: previous.treeOid, toTree: snapshot.treeOid }).catch(() => null);
+      const check = fixRoundEligibility({
+        previous, deltaPaths: delta?.paths ?? [], deltaBytes: delta?.diff.length ?? 0,
+        stagedPaths: snapshot.changedPaths, baseEvidenceStatus: baseEvidence?.status ?? null, env, previewCoverage,
+      });
+      if (check.eligible) {
+        const entries = snapshot.fileClasses.filter(entry => delta.paths.includes(entry.path));
+        fixScope = { paths: delta.paths, bytes: delta.diff.length };
+        changedPaths = delta.paths;
+        patchBytes = delta.diff.length;
+        diffHash = createHash('sha256').update(delta.diff).digest('hex');
+        fileClasses = entries;
+        profile = reviewProfileFor(entries);
+        lanes = riskLanesFor(profile, env);
+        pathBytes = snapshot.pathBytes.filter(row => delta.paths.includes(row.path));
+        mirrors = [];
+        const review = path.join(dir, '.review');
+        await writeFile(path.join(review, 'diff.patch'), delta.diff);
+        await writeFile(path.join(review, 'changed-files.txt'), `${delta.paths.map(file => sanitizePromptToken(file)).join('\n')}\n`, 'utf8');
+        await writeFile(path.join(review, 'file-classes.json'), `${JSON.stringify({ profile, files: entries }, null, 2)}\n`, 'utf8');
+        onProgress(`review: fix round over ${delta.paths.length} changed file(s) since the last reviewed tree; PASS requires a full round`);
+      }
+    }
     // The budget is decided before any model runs: a stage that cannot finish is a cost, not a verdict.
     const budget = reviewBudget(changedPaths, patchBytes, env);
     if (budget.refused) return { staged: true, refused: budget };
@@ -164,7 +198,6 @@ export async function runNativeReview({
     // Evidence is part of the review identity: a verdict produced against one base-revision
     // evidence set must never answer a review whose evidence changed. The records are re-read
     // below from the same base revision; the hash here only decides the journal key.
-    const baseEvidence = await loadEvidence({ repo, changedPaths, headOid: snapshot.headOid, env });
     const admission = evidenceAdmission(changedPaths, baseEvidence, preparedContext?.context?.evidence_ids);
     const { evidenceOnly, stagedRefused } = admission;
     if (admission.problems.length) throw new Error(admission.problems.map(p => p.reason).join('; '));
@@ -174,7 +207,6 @@ export async function runNativeReview({
     const scope = { repo, headOid: snapshot.headOid, treeOid: snapshot.treeOid };
     const objections = await readObjections({ scope, env });
     const receipts = objections.map(item => item.hash);
-    const previous = await previousResponse({ repo, env, context: preparedContext?.context });
     const required = openAssertions(previous);
     const config = {
       profile, lanes,
@@ -286,7 +318,7 @@ export async function runNativeReview({
     const fixRound = await planFixRound({ ...scope, env, previous, context: preparedContext?.context,
       baseTreeOid: snapshot.baseTreeOid, identity, config: configFingerprint(config), evidenceIdentity, receipts, changedPaths, diff });
     const assignmentInput = {
-      coveragePlan: checklist, objections, prior: previous?.blockers, fixRound,
+      coveragePlan: checklist, objections, prior: previous?.blockers, fixRound, fixRoundScope: fixScope,
       context,
       mirrors,
       contract,
@@ -366,7 +398,9 @@ export async function runNativeReview({
     let evidenceManifest = null;
     let evidenceStage = null;
     let evidenceCache = null;
-    const evidenceApplicable = baseEvidence?.status === 'valid' && !evidenceOnly && perStageRunner !== null;
+    // A fix round never re-evaluates the evidence stage: it can only block, and a clean fix round
+    // sends the caller to the full round, which evaluates evidence for the whole staged tree.
+    const evidenceApplicable = !fixScope && baseEvidence?.status === 'valid' && !evidenceOnly && perStageRunner !== null;
     if (evidenceApplicable) {
       evidenceManifest = baseEvidence.manifest ?? null;
       const evidenceDir = await materializeEvidence(dir, baseEvidence);
@@ -615,6 +649,13 @@ export async function runNativeReview({
       });
       verdictMs += now() - secondStarted;
     }
+    let fixCleanPass = false;
+    if (fixScope) {
+      const before = verdict;
+      verdict = fixRoundVerdict(verdict);
+      fixCleanPass = before.pass === true;
+      if (verdict.blockKind === 'full-review-required') onProgress('review: fix round clean; a full review of the staged tree is required for PASS');
+    }
     const verifierStage = stageEvidenceById.get(VERIFIER_STAGE);
     let text = await appendContextReport(
       reviewerView?.text ?? '',
@@ -637,9 +678,13 @@ export async function runNativeReview({
       treeOid: snapshot.treeOid, headOid: snapshot.headOid, previous, rechecks: priorChecks, decisions,
       objections, answers: reviewed.answers, notChecked: unreviewedPaths.map(file => 'Scout: ' + file),
     });
+    response.fixRoundScope = fixScope
+      ? { mode: 'fix', paths: fixScope.paths, bytes: fixScope.bytes, requiresFullReview: verdict.blockKind === 'full-review-required' }
+      : null;
     // A failed stage or an ambiguous duplicate must not erase the next round's question.
     rememberAssertions(response, required, citedChecks);
     text = appendDecisionReport(text, response);
+    if (fixCleanPass) text = text.replace(/REVIEW_RESULT=PASS\s*$/u, 'REVIEW_RESULT=BLOCK');
     const finishedMs = now();
     // Provider-failure diagnostics for the stages that did not complete, read from their own
     // session transcripts (the synthesis transcript alone cannot say whether a stage's model
@@ -739,6 +784,9 @@ export async function runNativeReview({
       patchBytes,
       budget,
       unit,
+      fixRoundScope: fixScope
+        ? { mode: 'fix', paths: fixScope.paths, bytes: fixScope.bytes, requiresFullReview: verdict.blockKind === 'full-review-required' }
+        : null,
       fileClasses,
       provenance: reviewer ? provenanceOf(reviewer) : { role: null, model: null },
       fallback,
@@ -1118,6 +1166,24 @@ async function attachAssertionLines(snapshotDir, checks) {
  *   snapshot: object, onProgress: Function }} input
  * @returns {Promise<object>} the evidence, with late obligations moved out of `checks`
  */
+/**
+ * The difference between the last reviewed tree and the staged tree now, read from Git objects
+ * only. Both sides are full trees, so the result contains only what changed since that round.
+ *
+ * @param {{ repo: string, env: object, fromTree: string, toTree: string }} input
+ * @returns {Promise<{ paths: string[], diff: Buffer }>}
+ */
+async function fixDelta({ repo, env, fromTree, toTree }) {
+  // Attributes are pinned to the staged tree, and textconv is off: the review reads Git objects,
+  // never a working-tree driver.
+  const frozen = { ...env, GIT_ATTR_SOURCE: toTree };
+  const names = await runStagedGit(repo, frozen, ['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', fromTree, toTree]);
+  const paths = names.toString('utf8').split('\0').filter(Boolean);
+  if (!paths.length) return { paths, diff: Buffer.alloc(0) };
+  const diff = await runStagedGit(repo, frozen, ['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames', fromTree, toTree]);
+  return { paths, diff };
+}
+
 export async function markLateObligations({ env, evidenceResult, previous, scope, snapshot, onProgress }) {
   const checks = Array.isArray(evidenceResult?.checks) ? evidenceResult.checks : [];
   if (!previous || !checks.length) return evidenceResult;

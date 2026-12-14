@@ -52,6 +52,7 @@ export const REQUIRED_FILES = [
   'src/infra/native-process.mjs',
   'src/application/evidence-lineage.mjs',
   'src/domain/review-assertions.mjs',
+  'src/domain/fix-round-scope.mjs',
   'src/native/input-manifest.mjs',
   'src/application/evidence-check.mjs',
   'src/native/evidence/round.mjs',

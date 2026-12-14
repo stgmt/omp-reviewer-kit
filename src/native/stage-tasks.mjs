@@ -387,6 +387,9 @@ export function synthesisTask({ input, scout, hunters, maintainability, verifier
     [
       `Profile: ${profile}; lanes: ${JSON.stringify(lanes)}`,
       'You are the final synthesis stage of this review. Every earlier stage already ran; their structured results are supplied below. Do not spawn a subagent and do not re-run a stage.',
+      ...(input.fixRoundScope?.mode === 'fix'
+        ? ['This is a FIX ROUND over the difference since the last reviewed tree. It can never PASS: even if you find no new defect, end with REVIEW_RESULT=BLOCK and say that the fix round is clean and a full review of the staged tree is required for PASS.']
+        : []),
       '',
       'Context scout facts (its free-text change goal and claims are not supplied: prose may restate a past blocker recorded in the diff, and it is never evidence):',
       '```json',

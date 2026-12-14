@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { seedEvidenceWaiver, completed } from './support/stage-fixtures.mjs';
@@ -51,6 +51,140 @@ async function fixture(t) {
   const review = options => runNativeReview({ repo, parentDir, kitRoot, stageRunner, env, ...options });
   return { repo, env, review, calls, cli, scope, stageRunner, git };
 }
+
+test('Given a blocked tree and a small correction, When the linked round runs, Then it reviews only the delta, blocks as a fix round, and the same tree then earns the full review', async t => {
+  const { repo, env, review, stageRunner, calls, git } = await fixture(t);
+  const task_id = 'startup';
+  const author = { task_id, delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  await writeFile(path.join(repo, 'second.js'), 'export const second = 2;\n');
+  git('add', 'second.js');
+  const firstScope = await captureStagedScope({ repo, env });
+  stageRunner.answer = { confirmed_findings: [{ title: 'bad wiring', file_path: 'app.js', trigger_scenario: 'boot server', observed_behavior: 'unregistered' }] };
+  const first = await review({ preparedContext: { scope: firstScope, context: author, id: 'one', contextDigest: 'a' } });
+  assert.equal(first.verdict.pass, false);
+  const findingId = first.response.blockers[0].id;
+  (await prepareResponse({ repo, env, runId: 'round-1', response: first.response, reportPath: 'r1.md' })).publish();
+
+  // The author fixes app.js and adds a file whose name carries a bidi override; second.js is
+  // untouched since round 1.
+  const spoof = 'note\u202E.js';
+  await writeFile(path.join(repo, 'app.js'), 'export const start = () => register(app, app);\n');
+  await writeFile(path.join(repo, spoof), 'export const note = 1;\n');
+  git('add', 'app.js', spoof);
+  const fixedScope = await captureStagedScope({ repo, env });
+  stageRunner.answer = { prior_checks: [{ finding_id: findingId, status: 'fixed', evidence: 'app.js:1 registers now' }] };
+  const beforeFix = calls.length;
+  const originalRun = stageRunner.run;
+  let listedDuringFix = null;
+  stageRunner.run = async (agent, name, task) => {
+    if (name === 'ContextScout') {
+      const snapshotDir = /The staged snapshot directory is (.+)/.exec(task)?.[1]?.trim();
+      if (snapshotDir) listedDuringFix = await readFile(path.join(snapshotDir, '.review', 'changed-files.txt'), 'utf8').catch(() => null);
+    }
+    return originalRun(agent, name, task);
+  };
+  const fix = await review({ preparedContext: { scope: fixedScope, context: { ...author, previous_run_id: 'round-1' }, id: 'two', contextDigest: 'b' } });
+  stageRunner.run = originalRun;
+  assert.equal(fix.response.fixRoundScope?.mode, 'fix', JSON.stringify(fix.response.fixRoundScope));
+  assert.deepEqual(fix.response.fixRoundScope.paths, ['app.js', spoof].sort(), 'the fix round sees only the correction, not the whole staged change');
+  assert.equal(fix.verdict.pass, false, 'a fix round can never pass');
+  assert.equal(fix.verdict.blockKind, 'full-review-required');
+  assert.equal(fix.response.fixRoundScope.requiresFullReview, true);
+  assert.match(fix.text, /REVIEW_RESULT=BLOCK\s*$/u, 'the stored report ends with the block marker, not the synthesis PASS');
+  assert.doesNotMatch(fix.text, /REVIEW_RESULT=PASS/u);
+  const scout = calls.slice(beforeFix).find(call => call.name === 'ContextScout');
+  assert.ok(scout, 'the fix round ran its stages on the delta');
+  assert.doesNotMatch(scout.task, /\u202E/u, 'the delta prompt never carries a raw bidi override');
+  assert.ok(listedDuringFix, 'the fix round wrote changed-files.txt');
+  assert.doesNotMatch(listedDuringFix, /\u202E/u, 'a spoofing path name is escaped in changed-files.txt');
+  assert.match(listedDuringFix, /\\u202e/u);
+  (await prepareResponse({ repo, env, runId: 'round-2', response: fix.response, reportPath: 'r2.md' })).publish();
+
+  // The same staged tree then earns the full review, which may pass.
+  const full = await review({ preparedContext: { scope: fixedScope, context: { ...author, previous_run_id: 'round-2' }, id: 'three', contextDigest: 'c' } });
+  assert.equal(full.response.fixRoundScope ?? null, null);
+  assert.equal(full.verdict.pass, true, full.verdict.reasons.join('; '));
+});
+
+test('Given a staged textconv attribute, When a fix round builds its diff, Then textconv output never enters the delta', async t => {
+  const { repo, env, scope, review, stageRunner, calls, git } = await fixture(t);
+  const task_id = 'startup';
+  const author = { task_id, delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  stageRunner.answer = { confirmed_findings: [{ title: 'bad wiring', file_path: 'app.js', trigger_scenario: 'boot server', observed_behavior: 'unregistered' }] };
+  const first = await review({ preparedContext: { scope, context: author, id: 'one', contextDigest: 'a' } });
+  assert.equal(first.verdict.pass, false);
+  const findingId = first.response.blockers[0].id;
+  (await prepareResponse({ repo, env, runId: 'round-1', response: first.response, reportPath: 'r1.md' })).publish();
+  await writeFile(path.join(repo, '.gitattributes'), 'app.js diff=spoof\n');
+  await writeFile(path.join(repo, 'app.js'), 'export const start = () => register(app, app);\n');
+  git('add', '.gitattributes', 'app.js');
+  const fixedScope = await captureStagedScope({ repo, env });
+  stageRunner.answer = { prior_checks: [{ finding_id: findingId, status: 'fixed', evidence: 'app.js:1 registers now' }] };
+  const originalRun = stageRunner.run;
+  let patchDuringFix = null;
+  stageRunner.run = async (agent, name, task) => {
+    if (name === 'ContextScout') {
+      const snapshotDir = /The staged snapshot directory is (.+)/.exec(task)?.[1]?.trim();
+      if (snapshotDir) patchDuringFix = await readFile(path.join(snapshotDir, '.review', 'diff.patch'), 'utf8').catch(() => null);
+    }
+    return originalRun(agent, name, task);
+  };
+  const textconvEnv = { ...env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'diff.spoof.textconv', GIT_CONFIG_VALUE_0: 'echo SPOOFED' };
+  const fix = await review({ preparedContext: { scope: fixedScope, context: { ...author, previous_run_id: 'round-1' }, id: 'two', contextDigest: 'b' }, env: textconvEnv });
+  stageRunner.run = originalRun;
+  assert.equal(fix.response.fixRoundScope?.mode, 'fix', JSON.stringify(fix.response.fixRoundScope));
+  assert.ok(patchDuringFix, 'the fix round wrote diff.patch');
+  assert.doesNotMatch(patchDuringFix, /SPOOFED/u, 'the delta diff comes from Git objects, not a working-tree textconv driver');
+  assert.match(patchDuringFix, /register\(app, app\)/u);
+});
+
+test('Given a previous reviewed tree Git no longer has, When the linked correction runs, Then it falls back to the full round instead of failing', async t => {
+  const { repo, env, scope, review, stageRunner, git } = await fixture(t);
+  const task_id = 'startup';
+  const author = { task_id, delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  stageRunner.answer = { confirmed_findings: [{ title: 'bad wiring', file_path: 'app.js', trigger_scenario: 'boot server', observed_behavior: 'unregistered' }] };
+  const first = await review({ preparedContext: { scope, context: author, id: 'one', contextDigest: 'a' } });
+  assert.equal(first.verdict.pass, false);
+  const pruned = { ...first.response, runId: 'round-1', treeOid: 'c'.repeat(40), headOid: 'd'.repeat(40) };
+  (await prepareResponse({ repo, env, runId: 'round-1', response: pruned, reportPath: 'r1.md' })).publish();
+  await writeFile(path.join(repo, 'app.js'), 'export const start = () => register(app, app);\n');
+  git('add', 'app.js');
+  const fixedScope = await captureStagedScope({ repo, env });
+  stageRunner.answer = {};
+  const second = await review({ preparedContext: { scope: fixedScope, context: { ...author, previous_run_id: 'round-1' }, id: 'two', contextDigest: 'b' } });
+  assert.equal(second.response.fixRoundScope ?? null, null, 'an unreadable previous tree cannot be a fix round');
+  assert.equal(second.verdict.pass, true, second.verdict.reasons.join('; '));
+});
+
+test('Given valid base evidence, When a fix round has no test change, Then the evidence stage is not re-evaluated and the round still hands over to the full review', async t => {
+  const { repo, env, scope, review, stageRunner, calls, git } = await fixture(t);
+  const task_id = 'startup';
+  const author = { task_id, delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  stageRunner.answer = { confirmed_findings: [{ title: 'bad wiring', file_path: 'app.js', trigger_scenario: 'boot server', observed_behavior: 'unregistered' }] };
+  const first = await review({ preparedContext: { scope, context: author, id: 'one', contextDigest: 'a' } });
+  assert.equal(first.verdict.pass, false);
+  const findingId = first.response.blockers[0].id;
+  (await prepareResponse({ repo, env, runId: 'round-1', response: first.response, reportPath: 'r1.md' })).publish();
+  await writeFile(path.join(repo, 'app.js'), 'export const start = () => register(app, app);\n');
+  git('add', 'app.js');
+  const fixedScope = await captureStagedScope({ repo, env });
+  stageRunner.answer = { prior_checks: [{ finding_id: findingId, status: 'fixed', evidence: 'app.js:1 registers now' }] };
+  const validBase = async () => ({
+    status: 'valid', sha256: 'a'.repeat(64), baseSha: fixedScope.headOid,
+    manifest: { schema: 'review-evidence@1', provider: 'test', records: 'records.md', sha256: 'a'.repeat(64), scope: ['app.js'] },
+    sections: [], records: '# records\n',
+  });
+  const beforeFix = calls.length;
+  const fix = await review({
+    preparedContext: { scope: fixedScope, context: { ...author, previous_run_id: 'round-1' }, id: 'two', contextDigest: 'b' },
+    loadEvidence: validBase,
+  });
+  assert.equal(fix.response.fixRoundScope?.mode, 'fix', JSON.stringify(fix.response.fixRoundScope));
+  assert.equal(fix.response.fixRoundScope.requiresFullReview, true, 'the fix round hands over to the full review');
+  assert.equal(fix.verdict.blockKind, 'full-review-required');
+  assert.deepEqual(fix.response.blockers, [], 'no evidence block was produced by re-evaluating evidence');
+  assert.equal(calls.slice(beforeFix).some(call => call.name === 'Evidence'), false, 'the evidence stage did not run');
+});
 
 test('Given an enforced review unit, When the change is over it the review refuses before any model, and a within-unit change still runs', async t => {
   const { repo, env, review, calls } = await fixture(t);
