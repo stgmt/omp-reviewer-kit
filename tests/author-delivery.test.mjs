@@ -30,6 +30,33 @@ function fixture(t) {
   return { cwd, git, run, env };
 }
 
+test('Given a repository with no delivery yet, when asking status or plan, then it is an empty state with a next command and exit 0', t => {
+  const { run, git } = fixture(t);
+  for (const args of [['status'], ['plan'], ['resume']]) {
+    const result = run(...args);
+    assert.equal(result.status, 0, `${args.join(' ')} ${result.stdout}${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.state, 'NONE', args.join(' '));
+    assert.match(parsed.next, /^commit --context <file-or-> -m <message>$/u);
+    assert.equal(parsed.reason, 'no delivery recorded for this repository yet');
+  }
+  const dispute = run('dispute', 'D-' + 'a'.repeat(32), 'F-x', '--evidence', '-');
+  assert.equal(dispute.status, 1);
+  assert.equal(JSON.parse(dispute.stdout).reason, 'NO_DELIVERY');
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+  // An explicit ID that names no record is a structured refusal, never a raw ENOENT.
+  const missing = run('status', 'D-' + 'c'.repeat(32));
+  assert.equal(missing.status, 1);
+  const parsedMissing = JSON.parse(missing.stdout);
+  assert.equal(parsedMissing.state, 'REFUSED');
+  assert.equal(parsedMissing.reason, 'NO_SUCH_DELIVERY');
+  assert.equal(parsedMissing.deliveryId, 'D-' + 'c'.repeat(32));
+  const missingContinue = run('continue', 'D-' + 'd'.repeat(32));
+  assert.equal(missingContinue.status, 1);
+  assert.equal(JSON.parse(missingContinue.stdout).reason, 'NO_SUCH_DELIVERY');
+  assert.doesNotMatch(missingContinue.stdout, /ENOENT/u);
+});
+
 test('Given a missing effective hook, when committing through the author command, then no Git commit or index expansion is possible', t => {
   const { git, run } = fixture(t);
   const before = git('write-tree');

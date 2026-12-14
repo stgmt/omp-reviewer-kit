@@ -123,6 +123,8 @@ Check `status [deliveryId]`, wait with `follow <runId> [--timeout <seconds>]`, a
 
 An obligation the review raises **after** the same delivery already reviewed identical test bytes is advisory: it appears under `late` in the answer, in `plan` and in the report notes, but it never blocks and never reopens work already accepted. Changed test bytes keep it blocking.
 
+On a repository with no delivery yet, `status`, `plan` and `resume` answer `state: "NONE"` with `next: "commit …"` and exit 0 — an empty state, not a refusal. A session that still sends a retired flag gets `INVALID_COMMAND` plus a one-line mapping (`next: "use: continue <deliveryId>"`, `migratedFrom`); the old form is refused and never executed.
+
 To challenge a finding on the same frozen snapshot, use `dispute <deliveryId> <findingId> --evidence <file|->` with this JSON:
 
 ```json

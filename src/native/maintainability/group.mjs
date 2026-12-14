@@ -23,10 +23,6 @@ function collectCandidates({ signatures, classOf, changed, config, supportComple
       excluded.push({ path: signature.path, ground: 'mirror-copy' });
       continue;
     }
-    if (classOf(signature.path) === 'test') {
-      excluded.push({ path: signature.path, ground: 'test-class' });
-      continue;
-    }
     if (isGeneratedPath(signature.path)) {
       excluded.push({ path: signature.path, ground: 'generated' });
       continue;
@@ -35,6 +31,9 @@ function collectCandidates({ signatures, classOf, changed, config, supportComple
       excluded.push({ path: signature.path, ground: 'oversized-signature' });
       continue;
     }
+    // A test signature never counts as support, whether or not any group survives; it still
+    // enters grouping so a mixed group can carry its contract-test evidence.
+    if (classOf(signature.path) === 'test') excluded.push({ path: signature.path, ground: 'test-class' });
     kept.push(signature);
   }
 
@@ -60,12 +59,19 @@ function collectCandidates({ signatures, classOf, changed, config, supportComple
         }
       }
     });
-    const maximal = maximalEntries(index, list, config);
+    const maximal = maximalEntries(index, list, config, classOf);
     for (const entry of maximal) {
       const occurrences = [...entry.occurrences]
         .map(position => list[position])
         .sort(compareOccurrence);
-      const sites = occurrences.filter(occurrence => changed.has(occurrence.path));
+      // A test file is a property of the suite, never support for a duplication claim. It stays in
+      // the occurrence list of a mixed group as the contract-test evidence the centralization
+      // exemption reads, but only the non-test sites count toward the threshold and the support.
+      const moduleOccurrences = occurrences.filter(occurrence => classOf(occurrence.path) !== 'test');
+      if (moduleOccurrences.length < config.minSupport) continue;
+      // A test occurrence is evidence for centralization, not a staging site: it carries no site
+      // fingerprint and no baseline row, so counting it as touched would make the delta unknown.
+      const sites = moduleOccurrences.filter(occurrence => changed.has(occurrence.path));
       const touched = sites.length;
       if (!includeUntouched) {
         if (touched === 0) continue;
@@ -73,11 +79,12 @@ function collectCandidates({ signatures, classOf, changed, config, supportComple
       candidates.push({
         language,
         params: entry.params,
-        support: occurrences.length,
+        support: moduleOccurrences.length,
         supportComplete,
         stagedTouchCount: touched,
         sites,
         occurrences: occurrences.map(occurrence => ({
+          testClass: classOf(occurrence.path) === 'test',
           path: occurrence.path,
           lineStart: occurrence.lineStart,
           lineEnd: occurrence.lineEnd,
@@ -228,7 +235,9 @@ export function groupClumps({ signatures, classOf, changedPaths, config, support
  * @returns {{ forwardingOnly: boolean, preVerdict: 'pass-through'|'staged-declarations'|'in-file-repetition'|'cross-file-clump' }}
  */
 export function triageOf(candidate) {
-  const occurrences = candidate.occurrences;
+  // Test occurrences are contract evidence only: they never make a group
+  // forwarding-only or raise its declaration count.
+  const occurrences = candidate.occurrences.filter(occurrence => occurrence.testClass !== true);
   const declarations = occurrences.filter(occurrence => occurrence.role === 'definition' || occurrence.role === 'forwarder');
   const forwardingOnly = occurrences.length > 0 && occurrences.every(occurrence => occurrence.role === 'forwarder');
   if (forwardingOnly) return { forwardingOnly: true, preVerdict: 'pass-through' };
@@ -248,7 +257,9 @@ export function triageOf(candidate) {
  * @returns {'foreign-signature'|'single-definition'|'parameter-pair'|null}
  */
 export function precisionGround(candidate) {
-  const definitions = candidate.occurrences.filter(occurrence => occurrence.role === 'definition' || occurrence.role === 'forwarder').length;
+  const definitions = candidate.occurrences
+    .filter(occurrence => occurrence.testClass !== true)
+    .filter(occurrence => occurrence.role === 'definition' || occurrence.role === 'forwarder').length;
   if (definitions === 0) return 'foreign-signature';
   if (definitions === 1) return 'single-definition';
   if (candidate.params.length < 3) return 'parameter-pair';
@@ -260,9 +271,13 @@ export function precisionGround(candidate) {
  * up in the index by key, generated only from the signatures that already carry the group, so the
  * cost follows the occurrences rather than the whole index.
  */
-function maximalEntries(index, list, config) {
+function maximalEntries(index, list, config, classOf) {
+  // Support counts module sites only: a test occurrence must not make a smaller
+  // parameter set look as strong as, or stronger than, a strict superset.
+  const supportOf = entry => [...entry.occurrences].filter(position => classOf(list[position].path) !== 'test').length;
   const kept = [];
   for (const entry of index.values()) {
+    const support = supportOf(entry);
     if (entry.occurrences.size < config.minSupport) continue;
     let dominated = false;
     for (const position of entry.occurrences) {
@@ -270,7 +285,7 @@ function maximalEntries(index, list, config) {
       const upper = Math.min(config.maxGroupSize, names.length);
       for (const combination of supersetsOf(entry.params, names, upper)) {
         const other = index.get(combination.join('\u0000'));
-        if (other && other !== entry && other.occurrences.size >= entry.occurrences.size) {
+        if (other && other !== entry && supportOf(other) >= support) {
           dominated = true;
           break;
         }

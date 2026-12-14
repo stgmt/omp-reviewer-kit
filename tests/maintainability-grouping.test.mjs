@@ -56,6 +56,76 @@ test('Given sites below the support threshold, When grouped, Then no group is re
   assert.deepEqual(group({ signatures, changedPaths: ['src/a.mjs'] }).groups, []);
 });
 
+test('Given module call sites and only a test definition, When the cost signal runs, Then the test definition does not make the group a declaration', () => {
+  const signatures = [
+    callSite('src/a.mjs', ['a', 'b', 'c'], 1),
+    callSite('src/b.mjs', ['a', 'b', 'c'], 3),
+    callSite('src/c.mjs', ['a', 'b', 'c'], 5),
+    callSite('src/d.mjs', ['a', 'b', 'c'], 7),
+    definition('tests/a.test.mjs', ['a', 'b', 'c'], 9),
+  ];
+  const result = group({
+    signatures,
+    changedPaths: ['src/a.mjs'],
+    classOf: filePath => (filePath.startsWith('tests/') ? 'test' : 'executable'),
+  });
+  assert.deepEqual(result.groups, []);
+  assert.ok(result.belowSignalByReason['foreign-signature'] >= 1, JSON.stringify(result.belowSignalByReason));
+  assert.equal(result.belowSignalByReason['single-definition'] ?? 0, 0, 'a test definition is not a module declaration');
+});
+
+test('Given a subset whose occurrences are inflated by a test site, When maximal groups are chosen, Then only the module superset is delivered', () => {
+  const signatures = [
+    definition('src/a.mjs', ['a', 'b', 'c', 'd'], 1),
+    definition('src/b.mjs', ['a', 'b', 'c', 'd'], 3),
+    definition('src/c.mjs', ['a', 'b', 'c', 'd'], 5),
+    definition('src/d.mjs', ['a', 'b', 'c', 'd'], 7),
+    callSite('tests/a.test.mjs', ['a', 'b', 'c'], 9),
+  ];
+  const result = group({
+    signatures,
+    changedPaths: ['src/a.mjs'],
+    classOf: filePath => (filePath.startsWith('tests/') ? 'test' : 'executable'),
+  });
+  assert.deepEqual(result.groups.map(entry => entry.params), [['a', 'b', 'c', 'd']], JSON.stringify(result.groups.map(entry => entry.params)));
+  assert.equal(result.groups[0].support, 4, 'only module occurrences count as support');
+});
+
+test('Given a delivered group with module sites and a test site, When grouped, Then the test site is contract evidence, not support', () => {
+  const signatures = [
+    definition('src/a.mjs', ['a', 'b', 'c'], 1),
+    definition('src/b.mjs', ['a', 'b', 'c'], 3),
+    definition('src/c.mjs', ['a', 'b', 'c'], 5),
+    definition('src/d.mjs', ['a', 'b', 'c'], 7),
+    definition('tests/a.test.mjs', ['a', 'b', 'c'], 9),
+  ];
+  const result = group({
+    signatures,
+    changedPaths: ['src/a.mjs'],
+    classOf: filePath => (filePath.startsWith('tests/') ? 'test' : 'executable'),
+  });
+  assert.equal(result.groups.length, 1, JSON.stringify(result.groups));
+  assert.equal(result.groups[0].support, 4, 'only the module sites count as support');
+  assert.ok(result.groups[0].occurrences.some(site => site.path === 'tests/a.test.mjs'), 'the test site travels for centralization');
+});
+
+test('Given a changed test file repeating an unchanged module group, When grouped, Then the test touch is not a staged site and the group is not re-delivered', () => {
+  const signatures = [
+    definition('src/a.mjs', ['a', 'b', 'c'], 1),
+    definition('src/b.mjs', ['a', 'b', 'c'], 3),
+    definition('src/c.mjs', ['a', 'b', 'c'], 5),
+    definition('src/d.mjs', ['a', 'b', 'c'], 7),
+    definition('tests/a.test.mjs', ['a', 'b', 'c'], 9),
+  ];
+  const classOf = filePath => (filePath.startsWith('tests/') ? 'test' : 'executable');
+  const testOnly = group({ signatures, changedPaths: ['tests/a.test.mjs'], classOf });
+  assert.deepEqual(testOnly.groups, [], 'a test edit does not make an existing module group new');
+  const both = group({ signatures, changedPaths: ['src/a.mjs', 'tests/a.test.mjs'], classOf });
+  assert.equal(both.groups.length, 1);
+  assert.equal(both.groups[0].stagedTouchCount, 1, 'only the module site is staged');
+  assert.ok(both.groups[0].occurrences.some(site => site.path === 'tests/a.test.mjs'), 'the test site still travels for centralization');
+});
+
 test('Given the same parameters in a test file, When grouped, Then the test file raises no support and the exclusion is recorded', () => {
   const signatures = [
     definition('src/a.mjs', ['a', 'b']),

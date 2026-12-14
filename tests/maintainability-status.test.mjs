@@ -57,6 +57,35 @@ test('Given four sites that pass the same three values, When analysed, Then the 
   }
 });
 
+test('Given a group made only in test files, When analysed, Then it is excluded as test-class and never delivered', async () => {
+  const group = [fourSharing('one', 'a'), fourSharing('two', 'b'), fourSharing('three', 'c'), fourSharing('four', 'd')].join('\n');
+  const root = await tree({
+    'tests/helper.test.mjs': group,
+    'tests/fixture.test.mjs': group,
+    'src/a.mjs': 'export const value = 1;\n',
+  });
+  try {
+    const { analysis } = await analysisOf(root, ['tests/helper.test.mjs', 'tests/fixture.test.mjs', 'src/a.mjs']);
+    assert.deepEqual(analysis.groups, [], 'test-class sites are excluded before grouping');
+    assert.ok(analysis.excluded.some(row => row.ground === 'test-class'), JSON.stringify(analysis.excluded));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Given only a test file changed, When analysed, Then the scan is skipped with no-executable-change', async () => {
+  const root = await tree({
+    'tests/helper.test.mjs': [fourSharing('one', 'a'), fourSharing('two', 'b')].join('\n'),
+  });
+  try {
+    const result = await analysisOf(root, ['tests/helper.test.mjs']);
+    assert.equal(result.skipped, true);
+    assert.equal(result.reason, 'no-executable-change');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('Given synchronized mirror copies in mirrors.json, When analysed, Then copies raise no support and are excluded as mirror-copy', async () => {
   const aBody = [fourSharing('one', 'a'), fourSharing('two', 'b')].join('\n');
   const bBody = [fourSharing('three', 'c'), fourSharing('four', 'd')].join('\n');

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-14
+### Fixed
+- `status`, `plan` and `resume` on a repository with no delivery are an empty state (`state: "NONE"` with `next: "commit …"` and exit 0) instead of `REFUSED / NO_DELIVERY` with exit 1. An explicit unknown delivery ID answers `NO_SUCH_DELIVERY` (dispute: `NO_DELIVERY`) instead of a raw ENOENT.
+- A retired flag invocation now names the verb command that replaces it (`next: "use: continue D-…"`, with `migratedFrom`) instead of only `INVALID_COMMAND`; the old form is still refused, never executed. Covers `--commit`, `--context submit/show/request/validate/init`, `--resume`, `--delivery-status`, `--result`, `--dispute`, `--prepare`, `--requirements`, `--preflight`, `--evidence`, `--analytics`, `--follow`, `--preview-coverage`.
+- The maintainability stage no longer treats test files as duplication support: `tests/**` sites are excluded before grouping (`ground: test-class`), while a mixed group keeps its test site as contract evidence for the centralization exemption. Previously the file classifier marked every JS test as executable, so test-only groups were delivered and confirmed.
+
 ## [0.44.0] - 2026-12-14
 ### Added
 - `evidence check --delivery <id>|--run <runId> [--records <path>]`: a model-free dry run of the evidence gate. It reads the working-tree manifest and records, hashes the records exactly as the gate hashes the base blob, runs the same matcher over the record index, and prints per obligation `proven | conflict | not_proven | uncheckable` plus a ready JSONL row template (internal-test, external-provider and deployment-execution shapes, typed per `value_type`). Seconds instead of the 5–10 minutes a model round costs, so an author can verify rows before spending one. An answer that predates the measurement identity says so instead of reporting a false green.
