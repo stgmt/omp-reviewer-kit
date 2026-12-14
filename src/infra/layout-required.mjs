@@ -53,6 +53,7 @@ export const REQUIRED_FILES = [
   'src/application/evidence-lineage.mjs',
   'src/domain/review-assertions.mjs',
   'src/native/input-manifest.mjs',
+  'src/application/evidence-check.mjs',
   'src/native/evidence/round.mjs',
   'src/application/author-delivery.mjs',
   'src/infra/author-delivery-store.mjs',

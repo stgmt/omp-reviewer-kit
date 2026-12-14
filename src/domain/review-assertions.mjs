@@ -8,6 +8,31 @@ const key = parts => 'F-' + createHash('sha256').update(JSON.stringify([schema, 
 
 export const assertionSite = line => nonempty(line) ? key(['site', line.trim()]) : undefined;
 
+// Whether a source line calls an assertion. A blank line, an import, a comment
+// or helper code is not an obligation; counting every non-blank line would turn
+// the review-unit metric into a measure of file length.
+const ASSERTION_CALL = /(?:^|[^\w.$])(?:assert(?:\.[A-Za-z_$][\w$]*)?|expect|should|verify)\s*[(.]|\bt\.(?:is|deepEqual|equal|true|false|throws|rejects|not)\s*\(/u;
+
+/**
+ * @param {string} line
+ * @returns {boolean}
+ */
+export function isAssertionLine(line) {
+  const trimmed = String(line ?? '').trim();
+  if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*') || trimmed.startsWith('#')) return false;
+  return ASSERTION_CALL.test(trimmed);
+}
+
+/**
+ * Assertion call sites in one source text, the third review-unit metric.
+ *
+ * @param {string} text
+ * @returns {number}
+ */
+export function countAssertionLines(text) {
+  return String(text ?? '').split(/\r?\n/).filter(isAssertionLine).length;
+}
+
 function scalar(type, value) {
   if (type === 'string') return typeof value === 'string' ? value : undefined;
   if (typeof value === 'string') {

@@ -319,6 +319,40 @@ test('Given a staged input manifest whose rows no longer match the frozen tree, 
   assert.ok(!clean.actions.includes('FIX_INPUT_MANIFEST'));
 });
 
+test('Given a change over the review unit, When prepare runs, Then the split packs by measured bytes and never invents a size', async t => {
+  const launcher = await copiedLauncher(t);
+  const repo = makeRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  writeFileSync(path.join(repo, 'a.txt'), 'a'.repeat(900));
+  writeFileSync(path.join(repo, 'b.txt'), 'b'.repeat(900));
+  git(repo, 'add', 'a.txt', 'b.txt');
+  const prepared = JSON.parse(runLauncher(launcher, ['--repo', repo, 'prepare'], { env: { OMP_REVIEW_KIT_MAX_UNIT: '10/1/40' } }).stdout);
+  assert.equal(prepared.unit.over, true, JSON.stringify(prepared.unit));
+  assert.ok(prepared.unit.reasons.includes('unit-too-many-kilobytes'), JSON.stringify(prepared.unit.reasons));
+  assert.ok(prepared.unit.metrics.kilobytes > 2, 'the staged patch carries both files');
+  const chunks = prepared.unit.suggestion.chunks;
+  assert.equal(chunks.length, 2, JSON.stringify(chunks));
+  for (const chunk of chunks) assert.ok(chunk.bytes <= 1_000 && chunk.bytes > 0, JSON.stringify(chunk));
+  assert.ok(prepared.unitSuggestion.some(line => /chunk 1: 1 path\(s\), 900 B/u.test(line)), JSON.stringify(prepared.unitSuggestion));
+});
+
+test('Given staged test assertions and a malformed unit, When prepare runs, Then the metric is counted and the bad value is named', async t => {
+  const launcher = await copiedLauncher(t);
+  const repo = makeRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  writeFileSync(path.join(repo, 'start.test.mjs'), [
+    "import assert from 'node:assert/strict';", '// assert.equal(commented, 1);', 'const helper = () => 1;',
+    'assert.equal(row.writes, 0);', 'assert.equal(row.retries, 1);', 't.is(row.flag, true);',
+  ].join('\n'));
+  git(repo, 'add', 'start.test.mjs');
+  const counted = JSON.parse(runLauncher(launcher, ['--repo', repo, 'prepare'], { env: { OMP_REVIEW_KIT_MAX_UNIT: '10/200/2' } }).stdout);
+  assert.equal(counted.unit.metrics.assertions, 3, JSON.stringify(counted.unit));
+  assert.ok(counted.unit.reasons.includes('unit-too-many-assertions'), JSON.stringify(counted.unit.reasons));
+  const broken = JSON.parse(runLauncher(launcher, ['--repo', repo, 'prepare'], { env: { OMP_REVIEW_KIT_MAX_UNIT: 'oops' } }).stdout);
+  assert.match(broken.unit.invalid, /review unit invalid: oops/u);
+  assert.equal(broken.unit.over, false, 'a malformed value is named, never treated as a real ceiling');
+});
+
 test('Given a repository with a submitted context, When a mistyped verb or retired flag is used, Then refuse before any review starts', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo();

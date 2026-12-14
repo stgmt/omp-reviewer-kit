@@ -328,6 +328,9 @@ export function evidenceReasons(evidence, required = false) {
   if (status === 'not_proven') return [`evidence reconciliation not proven: ${String(evidence.reason ?? 'no reason recorded')}`];
   if (checks.length > 0 && counted.length === 0) return [];
   if (Array.isArray(evidence.suppressed) && evidence.suppressed.length > 0) return [];
+  // Every remaining gap was raised late, on test bytes this delivery already
+  // reviewed. Those are advisory notes; refusing to answer would block on nothing.
+  if (Array.isArray(evidence.late) && evidence.late.length > 0) return [];
   return ['evidence reconciliation returned no checks'];
 }
 
@@ -489,6 +492,13 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
       const id = String(check.id ?? '').trim() || '?';
       const sentence = String(check.reason ?? '').split(/(?<=[.!?])\s+/)[0].replace(/\s+/g, ' ').trim().slice(0, 200);
       noteOnce(`evidence ${id} not proven: ${sentence || 'no base measurement covers this check'}`);
+    }
+    // An obligation the model raised after the author already worked on identical
+    // test bytes is listed, never silently dropped and never blocking by itself.
+    for (const raw of Array.isArray(evidenceReconciliation?.late) ? evidenceReconciliation.late : []) {
+      const id = String(raw?.id ?? '').trim() || '?';
+      const sentence = String(raw?.reason ?? '').split(/(?<=[.!?])\s+/)[0].replace(/\s+/g, ' ').trim().slice(0, 160);
+      noteOnce(`evidence ${id} late (advisory, test bytes unchanged): ${sentence || 'raised after this test was already reviewed'}`);
     }
   }
   const recheckNeeded = recheckState === null

@@ -42,6 +42,9 @@ test('a conflict reason also names checks that could not be proven', () => {
     status: 'conflict',
     checks: [conflict.checks[0], { id: 'E9', verdict: 'not_proven' }],
   }, true), ['evidence contradicted: E1; not proven: E9']);
+  // Late obligations are advisory by proof, never by absence: a late-only answer
+  // that still returned a block would refuse a change on nothing but advisory rows.
+  assert.deepEqual(evidenceReasons({ status: 'ok', checks: [], late: [{ id: 'E-late' }] }, true), []);
 });
 
 test('staged evidence and invalid citations block the review', () => {

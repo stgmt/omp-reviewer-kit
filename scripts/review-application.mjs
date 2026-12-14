@@ -6,12 +6,14 @@ import { coveragePlan } from '../src/domain/coverage-plan.mjs';
 import { inspectInputManifests } from '../src/native/input-manifest.mjs';
 import { MAX_COMMIT_CONTEXT_BYTES, commitContextTemplate, findAncestorContext, requestCommitContext, showCommitContexts, submitCommitContext, validateCommitContext } from '../src/application/commit-context.mjs';
 import { previewBaseEvidence } from '../src/native/evidence/manifest.mjs';
-import { formatDiffSize, formatSplitSuggestion } from '../src/domain/diff-budget.mjs';
+import { assessUnit, formatDiffSize, formatSplitSuggestion, formatUnitSuggestion, readUnitBudget, suggestSplitByLoad } from '../src/domain/diff-budget.mjs';
 import { evidenceAdmission, requirements, reviewBudget, POLICY_DIGEST } from '../src/domain/review-policy.mjs';
 import { reviewProfileFor } from '../src/domain/file-class.mjs';
 import { captureStagedScope, readFrozenChange, stagedClasses } from '../src/native/snapshot.mjs';
 import { pinGitInvocationPaths, resolveRepositoryRoot, runStagedGit } from '../src/infra/git-index-identity.mjs';
 import { sameRepository } from '../src/infra/repo-identity.mjs';
+import { countAssertionLines } from '../src/domain/review-assertions.mjs';
+import { isTestPath } from '../src/domain/suspicion-map.mjs';
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 function contextSummary({ state, id, scope, reason, context, contextDigest }) {
@@ -175,7 +177,55 @@ async function readiness(scope, env, current, contextFile) {
   if (manifests?.problems.length) actions.push('FIX_INPUT_MANIFEST');
   if (needsContext) actions.push('SUBMIT_CONTEXT');
   const valid = admission.ok && !budget.refused && !problems.length;
-  return { ...inspection, manifests, context, actions, valid, ok: valid && !needsContext };
+  // The review unit is advisory here: it names the comfortable size and a split,
+  // and never adds an action of its own.
+  const unitConfig = readUnitBudget({ env });
+  const sizes = await stagedPathSizes(scope, env);
+  const assertionSites = await stagedAssertionSites(scope, env);
+  let unit = assessUnit({ paths: scope.paths.length, bytes: budget.bytes ?? 0, assertions: assertionSites }, unitConfig);
+  if (!unitConfig.ok) unit = { ...unit, invalid: unitConfig.error };
+  if (unit.over) {
+    unit = { ...unit, suggestion: suggestSplitByLoad(scope.paths, sizes, {
+      maxPaths: unit.limits?.paths ?? null,
+      maxBytes: unit.limits?.kilobytes ? unit.limits.kilobytes * 1_000 : null,
+    }) };
+  }
+  return { ...inspection, manifests, context, actions, unit, valid, ok: valid && !needsContext };
+}
+
+// Per-path sizes of the staged tree, so a split can pack by bytes as well as by
+// count before any snapshot is materialized. A tree that cannot be listed yields
+// an empty map: the split then packs by count, never by an invented size.
+async function stagedPathSizes(scope, env) {
+  try {
+    const listing = await runStagedGit(scope.repo, env, ['ls-tree', '-r', '-z', '-l', scope.treeOid]);
+    const sizes = new Map();
+    for (const row of listing.toString('utf8').split('\0')) {
+      const tab = row.indexOf('\t');
+      if (tab < 0) continue;
+      const size = Number(row.slice(0, tab).split(/ +/u)[3]);
+      if (Number.isFinite(size)) sizes.set(row.slice(tab + 1), size);
+    }
+    return sizes;
+  } catch {
+    return new Map();
+  }
+}
+
+// Assertion call sites among the staged test files, read from the staged tree so
+// prepare reports the same metric the review will. A file that cannot be read
+// adds nothing; the metric is advisory and never blocks here.
+async function stagedAssertionSites(scope, env) {
+  let count = 0;
+  for (const file of scope.paths.filter(candidate => isTestPath(candidate))) {
+    try {
+      const text = await runStagedGit(scope.repo, env, ['show', `${scope.treeOid}:${file}`]);
+      count += countAssertionLines(text.toString('utf8'));
+    } catch {
+      // A deleted or unreadable test contributes no assertion site.
+    }
+  }
+  return count;
 }
 
 async function preflightCommand({ repo, mode, args, env }) {
@@ -183,9 +233,10 @@ async function preflightCommand({ repo, mode, args, env }) {
   const scope = await captureStagedScope({ repo, env });
   const current = await requestCommitContext({ scope, env, inspectOnly: mode !== 'prepare' });
   const request = mode === 'prepare' ? current : null;
-  const { ok, valid, context, actions, manifests, base, admission, budget, profile, checklist } = await readiness(scope, env, current, contextFile);
+  const { ok, valid, context, actions, manifests, base, admission, budget, unit, profile, checklist } = await readiness(scope, env, current, contextFile);
   const output = {
-    ok, manifests, profile, coveragePlan: checklist,
+    ok, manifests, unit, unitSuggestion: unit?.over ? formatUnitSuggestion(unit, unit.suggestion) : [],
+    profile, coveragePlan: checklist,
     actions,
     policyDigest: POLICY_DIGEST, headOid: scope.headOid, treeOid: scope.treeOid,
     requirements: requirements({ profile, evidenceOnly: admission.evidenceOnly }),
@@ -217,7 +268,59 @@ async function evidenceCommand({ repo, args, env }) {
   const [action] = args;
   if (action === 'init' && args.length === 1) return evidenceInit({ repo, env });
   if (action === 'preview') return evidencePreview({ repo, args: args.slice(1), env });
-  throw new Error('usage: evidence init | evidence preview [--paths a.mjs,b.mjs]');
+  if (action === 'check') return evidenceCheckCommand({ repo, args: args.slice(1), env });
+  throw new Error('usage: evidence init | evidence preview [--paths a.mjs,b.mjs] | evidence check --delivery <id>|--run <runId> [--records <path>]');
+}
+
+// The model-free dry run of the evidence gate: the obligations come from the last
+// review answer, the records from the working tree the author is about to commit.
+async function evidenceCheckCommand({ repo, args, env }) {
+  const options = new Map();
+  for (let i = 0; i < args.length; i += 2) {
+    const key = args[i];
+    if (!['--delivery', '--run', '--records'].includes(key) || options.has(key) || !args[i + 1]?.trim()) {
+      throw new Error('usage: evidence check --delivery <id>|--run <runId> [--records <path>]');
+    }
+    options.set(key, args[i + 1]);
+  }
+  if (!options.has('--delivery') && !options.has('--run')) throw new Error('usage: evidence check --delivery <id>|--run <runId> [--records <path>]');
+  const root = await resolveRepositoryRoot({ repo, env });
+  const { loadResponse } = await import('../src/infra/review-session.mjs');
+  let runId = options.get('--run');
+  let deliveryId = options.get('--delivery');
+  if (deliveryId) {
+    const { deliveryStore } = await import('../src/infra/author-delivery-store.mjs');
+    const record = await deliveryStore(root, env).read(deliveryId);
+    if (!record.runId) throw new Error(`delivery ${deliveryId} has no review run to check against`);
+    runId = record.runId;
+  }
+  const response = await loadResponse({ repo: root, env, runId });
+  const all = [...(response.blockers ?? []), ...(response.late ?? [])];
+  const blockers = all.filter(item => item?.rule === 'evidence' && item.late !== true);
+  const { checkEvidence } = await import('../src/application/evidence-check.mjs');
+  const recordsPath = options.get('--records') ?? null;
+  const result = await checkEvidence({ repo: root, env, blockers, recordsPath });
+  // A late obligation is advisory in the gate, so an unmeasured late row must not
+  // turn the dry run red: it is reported beside the answer, never inside `ok`.
+  const late = all.filter(item => item?.rule === 'evidence' && item.late === true);
+  const lateCheck = late.length ? await checkEvidence({ repo: root, env, blockers: late, recordsPath }) : null;
+  // An uncheckable set has two different causes and they must not share one
+  // sentence: a stale records hash names its own hashes in `reason`, while an
+  // answer written before the identity field has nothing to name.
+  const identityMissing = result.uncheckable === blockers.length
+    && (result.obligations ?? []).every(item => item.reason === 'obligation carries no measurement identity');
+  const note = !blockers.length && !late.length
+    ? `${all.length} blocker(s) in this answer are not evidence obligations; nothing to verify locally (see result ${runId})`
+    : !blockers.length && late.length
+      ? `${late.length} late obligation(s) are advisory; this dry run reports them but the gate does not block on them`
+      : identityMissing
+        ? 'this answer carries no measurement identity for its evidence obligations (it predates the identity field); continue the delivery to get a fresh answer that a local check can verify'
+        : null;
+  const payload = { deliveryId: deliveryId ?? null, runId, ...result,
+    ...(lateCheck ? { late: lateCheck.obligations, lateMissing: lateCheck.missing } : {}),
+    ...(note ? { note } : {}) };
+  process.stdout.write(JSON.stringify(payload) + '\n');
+  process.exitCode = result.ok ? 0 : 1;
 }
 
 export async function main(argv) {
@@ -226,9 +329,9 @@ export async function main(argv) {
   const args = explicitRoot ? argv.slice(2) : argv;
   const [command] = args;
   const previewCoverage = command === 'preview-coverage';
-  const author = ['commit', 'continue', 'resume', 'status', 'dispute'].includes(command);
+  const author = ['commit', 'continue', 'resume', 'status', 'plan', 'dispute'].includes(command);
   const invalid = () => {
-    process.stdout.write(JSON.stringify({ state: 'REFUSED', reason: 'INVALID_COMMAND', next: 'commit --context <file-or-> -m <message> | continue | status | prepare | preflight | requirements | result <runId>' }) + '\n');
+    process.stdout.write(JSON.stringify({ state: 'REFUSED', reason: 'INVALID_COMMAND', next: 'commit --context <file-or-> -m <message> | continue | plan | status | prepare | preflight | requirements | evidence check | result <runId>' }) + '\n');
     process.exitCode = 1;
   };
   if (explicitRoot && (!argv[1]?.trim() || argv[1].startsWith('-') || !command)) return invalid();
@@ -300,7 +403,7 @@ export async function main(argv) {
     }
     if (!previewCoverage && !env.OMP_REVIEW_KIT_DELIVERY_ID && scope.paths.length) {
       const { compatibleDeliveries } = await import('../src/application/author-delivery.mjs');
-      const ids = await compatibleDeliveries(scope.repo, env, scope);
+      const ids = await compatibleDeliveries(env, scope);
       if (ids.length) {
         process.stderr.write(ids.length === 1
           ? `review: OPEN_DELIVERY. Next: ${launcherFor(scope.repo)} continue\n`

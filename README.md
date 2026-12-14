@@ -70,15 +70,20 @@ Example author input (replace the decision and source with the real agreement):
 
 After a fix, use `continue [deliveryId] [--context <file|->] [-m <message>]`. Reuse the task and message only if still accurate. Supply fresh context when intent, focus, evidence or scope changes. Use an explicit delivery ID when switching between deliveries, for example after a separate evidence commit. Do not retry unchanged findings.
 
+A correction answer is a delta: `status`, `resume` and `continue` report `delta.new`, `delta.stillPresent`, `delta.fixed` and friends, and `findings` lists only what changed since the previous round. `unchangedGroups` counts the rest; `status <deliveryId> --all` returns the full list. ESCALATE replays only unchanged bytes — change the staged tree or dispute a finding, then continue.
+
 ### Prepare a change without running a model
 
-Use these optional checks independently. `requirements` lists applicable rules; `prepare` returns the frozen request and an advisory coverage plan. `evidence init` prepares evidence files; `evidence preview [--paths a.mjs,b.mjs]` checks base coverage.
+Use these optional checks independently. `requirements` lists applicable rules; `prepare` returns the frozen request, an advisory coverage plan and the review unit. `evidence init` prepares evidence files; `evidence preview [--paths a.mjs,b.mjs]` checks base coverage; `evidence check --delivery <id>` verifies working-tree record rows against the last answer without a model.
+
+The review unit (`OMP_REVIEW_KIT_MAX_UNIT`, default `10/200/40` paths/KB/assertion sites) names the measured size of a review that finishes well and prints a load-aware split grouped by intent and packed by paths and bytes. It is advisory; `OMP_REVIEW_KIT_ENFORCE_UNIT=1` makes it refuse with `review-unit-too-large`, like the diff budget.
 
 ```sh
 node .omp/review-kit/run-review.mjs requirements
 node .omp/review-kit/run-review.mjs evidence preview
 node .omp/review-kit/run-review.mjs prepare
 node .omp/review-kit/run-review.mjs preflight --context author.json
+node .omp/review-kit/run-review.mjs evidence check --delivery <deliveryId>
 ```
 
 Read `actions`, `notChecked` and `ok`. `preflight [--context <file|->]` checks readiness, not approval. Recheck byte limits after splitting.
@@ -114,7 +119,9 @@ without a verifier citation to an existing line of text in the staged tree.
 
 ### Read the outcome and challenge a finding
 
-Check `status [deliveryId]`, wait with `follow <runId> [--timeout <seconds>]`, and inspect `result <runId>` for blockers and unresolved work, even if the primary class is PROCEDURAL. Recover lost output with `resume [deliveryId]`. Wait for a live executor; resolve any interruption before continuing. Use `continue` to link a staged correction. Stop automatic retries on ESCALATE.
+Check `status [deliveryId]`, wait with `follow <runId> [--timeout <seconds>]`, and inspect `result <runId>` for blockers and unresolved work, even if the primary class is PROCEDURAL. `plan <deliveryId>` turns the same answer into an ordered checklist: fix code, add tests, add record rows (with the local verify command), then late advisories. Recover lost output with `resume [deliveryId]`. Wait for a live executor; resolve any interruption before continuing. Use `continue` to link a staged correction. Stop automatic retries on ESCALATE.
+
+An obligation the review raises **after** the same delivery already reviewed identical test bytes is advisory: it appears under `late` in the answer, in `plan` and in the report notes, but it never blocks and never reopens work already accepted. Changed test bytes keep it blocking.
 
 To challenge a finding on the same frozen snapshot, use `dispute <deliveryId> <findingId> --evidence <file|->` with this JSON:
 

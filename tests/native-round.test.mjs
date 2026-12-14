@@ -52,6 +52,27 @@ async function fixture(t) {
   return { repo, env, review, calls, cli, scope, stageRunner, git };
 }
 
+test('Given an enforced review unit, When the change is over it the review refuses before any model, and a within-unit change still runs', async t => {
+  const { repo, env, review, calls } = await fixture(t);
+  env.OMP_REVIEW_KIT_MAX_UNIT = '2/200/40';
+  env.OMP_REVIEW_KIT_ENFORCE_UNIT = '1';
+  await writeFile(path.join(repo, 'second.js'), 'export const two = 2;\n');
+  execFileSync('git', ['add', 'second.js'], { cwd: repo });
+  await writeFile(path.join(repo, 'third.js'), 'export const three = 3;\n');
+  execFileSync('git', ['add', 'third.js'], { cwd: repo });
+  const refused = await review();
+  assert.equal(refused.refused?.reason, 'review-unit-too-large', JSON.stringify(refused.refused));
+  assert.equal(refused.refused.maxPaths, 2);
+  assert.equal(refused.refused.maxBytes, 200_000);
+  assert.equal(refused.refused.unit.metrics.paths, 3, 'app.js plus the two added files');
+  assert.equal(calls.length, 0, 'no stage ran');
+  env.OMP_REVIEW_KIT_ENFORCE_UNIT = 'off';
+  env.OMP_REVIEW_KIT_MAX_UNIT = '3/200/40';
+  const advisory = await review();
+  assert.equal(advisory.refused, undefined);
+  assert.equal(advisory.unit.over, false, 'three paths are within the raised unit');
+});
+
 test('Given relative review roots in a repository subdirectory, When the native process changes cwd, Then it sees the same receipt and journal roots', async t => {
   const { repo, env } = await fixture(t);
   const { copyReviewLauncher, attachContext } = await import('./support/launcher-context-fixture.mjs');
