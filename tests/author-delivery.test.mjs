@@ -30,6 +30,32 @@ function fixture(t) {
   return { cwd, git, run, env };
 }
 
+test('Given a clean fix round, when the same tree continues, then status calls for the full review and continue runs it instead of replaying', async t => {
+  const { run, cwd, env, git } = installed(t);
+  const block = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  assert.equal(block.state, 'NEEDS_FIX');
+  const { deliveryStore: storeOf } = await import('../src/infra/author-delivery-store.mjs');
+  const store = storeOf(cwd, env);
+  const record = await store.read(block.deliveryId);
+  const fixRun = '2026-12-14T00-00-00-000Z-fix001';
+  const { prepareResponse } = await import('../src/infra/review-session.mjs');
+  (await prepareResponse({ repo: cwd, env, runId: fixRun, reportPath: null, response: {
+    taskId: record.context.task_id, treeOid: record.treeOid, headOid: record.headOid, round: 2,
+    verdict: 'BLOCK', verdictClass: 'PROCEDURAL', blockers: [], unresolved: [], actions: ['RESUME'], history: [],
+    pendingRechecks: [], assertions: { schema: 'review-assertions@1', entries: [], pending: [] }, late: [],
+    fixRoundScope: { mode: 'fix', paths: ['app.js'], bytes: 120, requiresFullReview: true },
+  } })).publish();
+  await store.save({ ...record, state: 'NEEDS_FIX', runId: fixRun });
+  const status = JSON.parse(run('status', block.deliveryId).stdout);
+  assert.equal(status.action, 'FULL_REVIEW');
+  assert.equal(status.next, `continue ${block.deliveryId}`);
+  assert.deepEqual(status.fixRound, { mode: 'fix', paths: ['app.js'], bytes: 120, requiresFullReview: true });
+  const then = JSON.parse(run('continue', block.deliveryId).stdout);
+  assert.equal(then.state, 'COMMITTED', JSON.stringify(then));
+  assert.notEqual(then.runId, fixRun, 'a clean fix round hands over to a new full round');
+  assert.equal(git('rev-list', '--all', '--count'), '1');
+});
+
 test('Given a repository with no delivery yet, when asking status or plan, then it is an empty state with a next command and exit 0', t => {
   const { run, git } = fixture(t);
   for (const args of [['status'], ['plan'], ['resume']]) {

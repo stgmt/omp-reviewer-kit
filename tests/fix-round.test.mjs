@@ -159,6 +159,9 @@ test('Given two linked frozen snapshots, native review shares a literal fact but
   t.after(() => rm(parentDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
   const env = { ...process.env };
   for (const name of ['JOURNAL','SESSIONS','RUNS','OBJECTIONS','REUSE_CACHE']) env[`OMP_REVIEW_KIT_${name}_DIR`] = path.join(parentDir, name);
+  // This case proves the full linked round: literal-fact sharing and a late finding outside the
+  // correction. The delta-scoped fix round has its own cases in tests/native-round.test.mjs.
+  env.OMP_REVIEW_KIT_FIX_ROUND = 'off';
   const calls = [];
   async function run(files, prior) {
     const scope = { repo, treeOid: tree(files), headOid, baseTreeOid, paths: Object.keys(files), excludedPaths: [] };

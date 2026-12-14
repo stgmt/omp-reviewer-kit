@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-15
+### Added
+- **Fix rounds.** When a delivery is blocked and the staged tree differs from the last reviewed tree, `continue` (linked correction) may run a fix round over the difference only: the delta diff, changed paths, profile and lanes are read from `git diff <last reviewed tree> <staged tree>`. Eligibility is deliberately narrow — delta of at most 8 paths and 300 KB, all delta paths inside the staged change, no `evidence/` path, no test change while evidence is active, no open evidence blockers and no unresolved procedural causes in the previous answer; anything else runs the normal full round, and `OMP_REVIEW_KIT_FIX_ROUND=off` disables fix rounds entirely.
+- A fix round can only BLOCK. A clean fix round answers `BLOCK` with `verdictClass: "PROCEDURAL"`, `fixRoundScope: { mode: "fix", paths, bytes, requiresFullReview: true }` and `action: "FULL_REVIEW"`; the next `continue` on the same staged tree links to that answer and runs the full review, which is the only place a PASS can come from. The synthesis prompt is told that a fix round can never PASS, and a host override guarantees it even if the synthesis nevertheless writes `REVIEW_RESULT=PASS` (the stored report marker is rewritten to BLOCK). A fix round never re-evaluates the evidence stage: open evidence obligations send the delivery to the full round.
+- Author results expose `fixRound` when a round reviewed a delta, and `status`/`plan` show `action: "FULL_REVIEW"` with `next: "continue <deliveryId>"` for a clean fix round.
+
+### Changed
+- `continue` after a clean fix round no longer replays the fix answer: the delivery continues into the full review of the same tree, with the fix answer as its linked predecessor.
+
 ## [0.45.0] - 2026-12-14
 ### Fixed
 - `status`, `plan` and `resume` on a repository with no delivery are an empty state (`state: "NONE"` with `next: "commit …"` and exit 0) instead of `REFUSED / NO_DELIVERY` with exit 1. An explicit unknown delivery ID answers `NO_SUCH_DELIVERY` (dispute: `NO_DELIVERY`) instead of a raw ENOENT.
