@@ -55,7 +55,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "3b8b9f13183f712947d9958a05016511c9185fc239e9f7c3af718470e0abef6b",
-      "testHash": "e1de8a3d80717398f982d32e53b93618b6a8db4b377c77be93a37c91f20c47d4"
+      "testHash": "7cd911dff909d21e2668152b218de635019cb01d70f5f01ac0743e336e7e3725"
     },
     "anti-parasitic-both-to-either": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -66,7 +66,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "b8607c1dd6f7ba93c3e0b7431e95eb44980c25c7b9974dd0fc887acbf309bb74",
-      "testHash": "e1de8a3d80717398f982d32e53b93618b6a8db4b377c77be93a37c91f20c47d4"
+      "testHash": "7cd911dff909d21e2668152b218de635019cb01d70f5f01ac0743e336e7e3725"
     },
     "anti-parasitic-port-protection-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -77,7 +77,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "7cb2ae5cc876247bae2a345f17644a022a04d18c3ed82d839556f279b8e7e2e7",
-      "testHash": "e1de8a3d80717398f982d32e53b93618b6a8db4b377c77be93a37c91f20c47d4"
+      "testHash": "7cd911dff909d21e2668152b218de635019cb01d70f5f01ac0743e336e7e3725"
     },
     "multi-stage-snapshot-boundary-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -88,7 +88,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "db7a8493b32121111624ef1add91a1b21b8c908d6e5da232df1a148e0af79373",
-      "testHash": "e1de8a3d80717398f982d32e53b93618b6a8db4b377c77be93a37c91f20c47d4"
+      "testHash": "7cd911dff909d21e2668152b218de635019cb01d70f5f01ac0743e336e7e3725"
     },
     "multi-stage-yagni-boundary-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -99,7 +99,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "465a5de25c5a83dda3e244302a6b7eab09c0169bb39c82b5688b001fb8d5560c",
-      "testHash": "e1de8a3d80717398f982d32e53b93618b6a8db4b377c77be93a37c91f20c47d4"
+      "testHash": "7cd911dff909d21e2668152b218de635019cb01d70f5f01ac0743e336e7e3725"
     },
     "sync-hook-newer-overwritten": {
       "testFile": "tests/sync-targets.test.mjs",
@@ -166,7 +166,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "ec31109e99d1fdb90e4b481cab9c38734f3857a530dd4a68f4327ef171a166d5",
-      "testHash": "e1de8a3d80717398f982d32e53b93618b6a8db4b377c77be93a37c91f20c47d4"
+      "testHash": "7cd911dff909d21e2668152b218de635019cb01d70f5f01ac0743e336e7e3725"
     },
     "hunter-red-proof-field-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -177,7 +177,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "61f3ac262a7e6643d183a03c1ffd0e7ebebf3d58d8cbaacaf70427b43ac14e8e",
-      "testHash": "e1de8a3d80717398f982d32e53b93618b6a8db4b377c77be93a37c91f20c47d4"
+      "testHash": "7cd911dff909d21e2668152b218de635019cb01d70f5f01ac0743e336e7e3725"
     },
     "verifier-triage-field-removed": {
       "testFile": "tests/plugin-layout.test.mjs",
@@ -188,7 +188,7 @@
         "Feature: Multi-Stage Plugin Layout & Protocol Contracts"
       ],
       "mutantHash": "e6356f58a6e2d47ec64b32c1f6f7664d120a06d1b1d697a3dac8517b2c7b5ea5",
-      "testHash": "e1de8a3d80717398f982d32e53b93618b6a8db4b377c77be93a37c91f20c47d4"
+      "testHash": "7cd911dff909d21e2668152b218de635019cb01d70f5f01ac0743e336e7e3725"
     },
     "modular-suspicion-assert-delta": {
       "testFile": "tests/suspicion-map.test.mjs",
@@ -2841,7 +2841,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ac5d7f589327d34127a38e934dffc79978a22553dc170edb7a6bffb31c9992aa",
-      "testHash": "5a4208b1082e27bf9b290f5e9458b67790652fe5cbb2eeecbe6a4232cdd3ca36"
+      "testHash": "a3ae5d674ec5a11a24de35d599d2a020250492ff978ca11b2b8a7eba8cb4b925"
     },
     "run-record-newest-pruned": {
       "testFile": "tests/mutation-certificate-store.test.mjs",
@@ -4589,7 +4589,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bdc9c5d7b6d3d41d6fe222bbc4e349f3e8ea0c0d4d93f53d46f05f50527b203c",
-      "testHash": "5a4208b1082e27bf9b290f5e9458b67790652fe5cbb2eeecbe6a4232cdd3ca36"
+      "testHash": "a3ae5d674ec5a11a24de35d599d2a020250492ff978ca11b2b8a7eba8cb4b925"
     },
     "native-verdict-still-present-ignored": {
       "testFile": "tests/native-verdict.test.mjs",
@@ -4616,7 +4616,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8695789ea3eb9eeb2f60c6389a9b2d601e9caa012a825df547e4f309c198f60f",
-      "testHash": "8a4935115ea9ec3bf74c72f5d1a9227ea56b93d3d3bcf117b197a582090a41d4"
+      "testHash": "dbc3085cb0d234cc435d960a4e357ea010c56a43b8ff42ae5ef67faa489314bf"
     },
     "compat-imported-constant-unresolved": {
       "testFile": "tests/compat-extract.test.mjs",
@@ -5076,7 +5076,7 @@
       ],
       "ancestors": [],
       "mutantHash": "6c18ef846a06c659c9a7fc3bef5ff2a34e0c7ff190c7114995da646976c3426d",
-      "testHash": "5a4208b1082e27bf9b290f5e9458b67790652fe5cbb2eeecbe6a4232cdd3ca36"
+      "testHash": "a3ae5d674ec5a11a24de35d599d2a020250492ff978ca11b2b8a7eba8cb4b925"
     },
     "agent-tool-error-unknown-rule-removed": {
       "testFile": "tests/agent-contract.test.mjs",
@@ -5157,7 +5157,7 @@
       ],
       "ancestors": [],
       "mutantHash": "6b0b6fc8bdce76b3deff0ed9f87c255df22ec41ebeee59771c65982c9eb1963d",
-      "testHash": "522b560213c4a94a5776bd2c348d5d2d6dae647af35d2f236b13674e291e4f0a"
+      "testHash": "d708ba219eb0f19d1837d68feb5c35524191f1580d324a29c78c0145add4dd21"
     },
     "manifest-unborn-head-not-missing": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5220,7 +5220,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2101492531888693c23d9b95e11c354e014c3c9a36d25c70e72b09313e421725",
-      "testHash": "522b560213c4a94a5776bd2c348d5d2d6dae647af35d2f236b13674e291e4f0a"
+      "testHash": "d708ba219eb0f19d1837d68feb5c35524191f1580d324a29c78c0145add4dd21"
     },
     "native-review-evidence-only-staged-blocked": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5373,7 +5373,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2a50ee9c0f60bfda2e60d91710f4228578f171691be50174890311191af31777",
-      "testHash": "c605e580659f539a305235cdd4fc3d25b9404f46e35fad58e220f0652408615b"
+      "testHash": "68c77cebee8cd68ef51e2bde290aad14a423633b6dfa6b2cdd9ea51c5b0a549b"
     },
     "preview-issues-a-verdict": {
       "testFile": "tests/native-round.test.mjs",
@@ -5382,7 +5382,7 @@
       ],
       "ancestors": [],
       "mutantHash": "7303a34bf1421c9afbdffd6f23258c6a322488d01080cbec67a52a836b012607",
-      "testHash": "c605e580659f539a305235cdd4fc3d25b9404f46e35fad58e220f0652408615b"
+      "testHash": "68c77cebee8cd68ef51e2bde290aad14a423633b6dfa6b2cdd9ea51c5b0a549b"
     },
     "context-validate-exit-inverted": {
       "testFile": "tests/launcher-preflight.test.mjs",
@@ -5391,7 +5391,7 @@
       ],
       "ancestors": [],
       "mutantHash": "db9694266b9b06b094946a14367b0420ca8c98573d0fe05097ec44b9b019ff7e",
-      "testHash": "808ff1346357b483d245ff498e51c8355dffca8d4c07971a44d622b7170bcbab"
+      "testHash": "a350cd29fbff36288edeacd1cfeeb16c92de5264cc05e7824724456f6de6356c"
     },
     "preflight-route-unreachable": {
       "testFile": "tests/launcher-preflight.test.mjs",
@@ -5400,7 +5400,7 @@
       ],
       "ancestors": [],
       "mutantHash": "02d6f847c0ac8d805f828362310683b0468701ebc8b82a4b53b7e856f76e8cb8",
-      "testHash": "808ff1346357b483d245ff498e51c8355dffca8d4c07971a44d622b7170bcbab"
+      "testHash": "a350cd29fbff36288edeacd1cfeeb16c92de5264cc05e7824724456f6de6356c"
     },
     "ancestor-hint-dropped": {
       "testFile": "tests/native-launcher.test.mjs",
@@ -5445,7 +5445,7 @@
       ],
       "ancestors": [],
       "mutantHash": "919ec72484e84ec446eb11db299de1e816a4ed2e90b53b6f549f60cee06cfe51",
-      "testHash": "808ff1346357b483d245ff498e51c8355dffca8d4c07971a44d622b7170bcbab"
+      "testHash": "a350cd29fbff36288edeacd1cfeeb16c92de5264cc05e7824724456f6de6356c"
     }
   }
 }
