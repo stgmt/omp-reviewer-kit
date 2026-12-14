@@ -2895,16 +2895,16 @@
       ],
       "ancestors": [],
       "mutantHash": "fc12d1d35ac54fc9447f002bcf8893fe2c949269410ed86cdf526de06531c731",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "maintainability-test-class-support-counted": {
       "testFile": "tests/maintainability-grouping.test.mjs",
       "tests": [
-        "Given the same parameters in a test file, When grouped, Then the test file raises no support and the exclusion is recorded"
+        "Given a delivered group with module sites and a test site, When grouped, Then the test site is contract evidence, not support"
       ],
       "ancestors": [],
-      "mutantHash": "875cb8fdc9bd286500ffcb4608df89d106b398ce8dbf5865248caeb6f490470c",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "mutantHash": "935f10de915c8b7b58fdcc67fa77374ec5334d40816fea2bd703bcd2a6869f97",
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "maintainability-unsupported-language-makes-partial": {
       "testFile": "tests/maintainability-status.test.mjs",
@@ -2913,7 +2913,7 @@
       ],
       "ancestors": [],
       "mutantHash": "0996b695fe684e9dc6a26c61b1ca357e3382d48387ebc999e2a41b88c4996a64",
-      "testHash": "b26d5fbf4364472aad53debbf7fd0902b537c1a393b9649794028218a838973e"
+      "testHash": "e38f50bd54fcfa856ff7a1f854850c258ff8f2ff99d4c360b4edbbe580e900bf"
     },
     "maintainability-skip-never": {
       "testFile": "tests/maintainability-stage.test.mjs",
@@ -3021,7 +3021,7 @@
       ],
       "ancestors": [],
       "mutantHash": "cb85d6b577a92a185e88d3fc181eb56c1acaa510e028b0bce3357fd930e74246",
-      "testHash": "b26d5fbf4364472aad53debbf7fd0902b537c1a393b9649794028218a838973e"
+      "testHash": "e38f50bd54fcfa856ff7a1f854850c258ff8f2ff99d4c360b4edbbe580e900bf"
     },
     "maintainability-dropped-groups-not-counted": {
       "testFile": "tests/maintainability-status.test.mjs",
@@ -3030,7 +3030,7 @@
       ],
       "ancestors": [],
       "mutantHash": "a82cfd9bfdaa498e2d6ff98be621abe8855c799b304b108b37596651e1453209",
-      "testHash": "b26d5fbf4364472aad53debbf7fd0902b537c1a393b9649794028218a838973e"
+      "testHash": "e38f50bd54fcfa856ff7a1f854850c258ff8f2ff99d4c360b4edbbe580e900bf"
     },
     "maintainability-assignment-default-not-unwrapped": {
       "testFile": "tests/maintainability-extract.test.mjs",
@@ -4814,7 +4814,7 @@
       ],
       "ancestors": [],
       "mutantHash": "60a56794871164040e3b71c4ba831b52f24326200d11298a039dab5e18c027aa",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "maintainability-precision-single-ignored": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -4823,7 +4823,7 @@
       ],
       "ancestors": [],
       "mutantHash": "378d648ebc407a975cba893cbab156ba24a70bf0180a7a73dce2144d3abab1e3",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "maintainability-precision-pair-ignored": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -4832,7 +4832,7 @@
       ],
       "ancestors": [],
       "mutantHash": "402b0edda7619542274124de27aec90919595faffb31dafe8f48d22141cf1c7c",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "maintainability-below-signal-uncounted": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -4841,7 +4841,7 @@
       ],
       "ancestors": [],
       "mutantHash": "3da006c2871d6ed0e696ce9d9c66d8a3ce722242577e013494441bfc0a942f6f",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "maintainability-triage-pass-through-ignored": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -4850,7 +4850,7 @@
       ],
       "ancestors": [],
       "mutantHash": "add77b65ef24192bebb86bd7cda9f5a7463df055a7a4f23055c189dc1adf883f",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "maintainability-triage-staged-declarations-ignored": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -4859,7 +4859,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b83b349c20a0a32f900d560f6f6c97710e886532865de0bd2c5c95a42361807b",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "maintainability-preverdicts-uncounted": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -4868,7 +4868,7 @@
       ],
       "ancestors": [],
       "mutantHash": "be0baeaf81d281a3384b678b39cff2406208d97bdaa72a99529570ba06818faf",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "chain-ownership-digest-unchecked": {
       "testFile": "tests/hook-chain.test.mjs",
@@ -5291,7 +5291,7 @@
         "Given the launcher --evidence preview route, When a path is covered, Then it exits 0 naming the covering pattern"
       ],
       "ancestors": [],
-      "mutantHash": "5485799e607630190e80f966227b6292818f42baacdd99eab0a7f0ce676febac",
+      "mutantHash": "b5ba534b060b5f1427218730afac3cf17c57cf9bc39a5da65954aaabd73b4958",
       "testHash": "02a8769b2e0c61f25bb4890873792f779e0427f260d433f8fe1c93f23c9174d3"
     },
     "evidence-preview-exit-inverted": {
@@ -5399,7 +5399,7 @@
         "Given billing scope, When preparing the change, Then IDs bind to the exact base and no ancestor is submitted implicitly"
       ],
       "ancestors": [],
-      "mutantHash": "02d6f847c0ac8d805f828362310683b0468701ebc8b82a4b53b7e856f76e8cb8",
+      "mutantHash": "18bae7d7f63631ca6ad8013a1a8bcc1dbcd9e6f791fa306ce5fc86f46df41af5",
       "testHash": "a350cd29fbff36288edeacd1cfeeb16c92de5264cc05e7824724456f6de6356c"
     },
     "ancestor-hint-dropped": {
@@ -5418,7 +5418,7 @@
       ],
       "ancestors": [],
       "mutantHash": "976e272c71c226c204161a8eb4ffe9526c18026b4f5e34238f0032ad14f8454b",
-      "testHash": "b26d5fbf4364472aad53debbf7fd0902b537c1a393b9649794028218a838973e"
+      "testHash": "e38f50bd54fcfa856ff7a1f854850c258ff8f2ff99d4c360b4edbbe580e900bf"
     },
     "maintainability-upstream-not-generated": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -5427,7 +5427,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ed0754e5803bb3730be4be8c18a8947bd0f8873edf43c792cd6f403e0cf2577e",
-      "testHash": "2fc0440777a10570381437f4f629495d28aa99a2bbf6b9035582d7046c707555"
+      "testHash": "b1c5b7a996963eb2f9bbeeb5908b255fec3ba11f11b996edf3ec4fbeac7ced5f"
     },
     "evidence-deterministic-upgrade-dropped": {
       "testFile": "tests/evidence-manifest.test.mjs",

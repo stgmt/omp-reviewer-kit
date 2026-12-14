@@ -118,7 +118,10 @@ async function evidenceInit({ repo, env }) {
   process.stdout.write(JSON.stringify({ state: 'EVIDENCE_TEMPLATE', manifest: 'evidence/manifest.json', records: 'evidence/records.md', next: 'Fill measured records, provider, scope and sha256; commit evidence separately.' }) + '\n');
 }
 
-async function evidencePreview({ repo, args, env }) {
+// One invocation object carries the CLI context through the handlers, so the tuple
+// (repo, args, env) is assembled once instead of being rebuilt in every signature.
+async function evidencePreview(input) {
+  const { repo, args, env } = input;
   let paths = null;
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--paths') {
@@ -228,7 +231,9 @@ async function stagedAssertionSites(scope, env) {
   return count;
 }
 
-async function preflightCommand({ repo, mode, args, env }) {
+async function preflightCommand(input) {
+  const { repo, env, args } = input;
+  const mode = input.mode;
   const contextFile = args[1];
   const scope = await captureStagedScope({ repo, env });
   const current = await requestCommitContext({ scope, env, inspectOnly: mode !== 'prepare' });
@@ -264,17 +269,19 @@ async function preflightCommand({ repo, mode, args, env }) {
   process.exitCode = (mode === 'preflight' ? ok : valid) ? 0 : 1;
 }
 
-async function evidenceCommand({ repo, args, env }) {
+async function evidenceCommand(input) {
+  const { repo, args, env } = input;
   const [action] = args;
   if (action === 'init' && args.length === 1) return evidenceInit({ repo, env });
-  if (action === 'preview') return evidencePreview({ repo, args: args.slice(1), env });
-  if (action === 'check') return evidenceCheckCommand({ repo, args: args.slice(1), env });
+  if (action === 'preview') return evidencePreview({ ...input, args: args.slice(1) });
+  if (action === 'check') return evidenceCheckCommand({ ...input, args: args.slice(1) });
   throw new Error('usage: evidence init | evidence preview [--paths a.mjs,b.mjs] | evidence check --delivery <id>|--run <runId> [--records <path>]');
 }
 
 // The model-free dry run of the evidence gate: the obligations come from the last
 // review answer, the records from the working tree the author is about to commit.
-async function evidenceCheckCommand({ repo, args, env }) {
+async function evidenceCheckCommand(input) {
+  const { repo, args, env } = input;
   const options = new Map();
   for (let i = 0; i < args.length; i += 2) {
     const key = args[i];
@@ -323,6 +330,53 @@ async function evidenceCheckCommand({ repo, args, env }) {
   process.exitCode = result.ok ? 0 : 1;
 }
 
+// Translate a retired flag form into the one-line verb command that replaces it.
+// The table only produces advice for the error message; nothing here runs.
+function legacyCommand(args) {
+  const [first, ...rest] = args;
+  const value = (name) => {
+    for (let index = 0; index < rest.length; index += 1) {
+      const token = rest[index];
+      if (token === name) return rest[index + 1];
+      if (token.startsWith(`${name}=`)) return token.slice(name.length + 1);
+    }
+    return undefined;
+  };
+  const id = () => rest.find(token => /^D-[0-9a-f]{32}$/u.test(token));
+  const tail = () => {
+    const pieces = [];
+    const file = value('--context');
+    if (file) pieces.push(`--context ${file}`);
+    const message = value('-m') ?? value('--message');
+    if (message) pieces.push(`-m ${JSON.stringify(message)}`);
+    return pieces.length ? ' ' + pieces.join(' ') : '';
+  };
+  if (first === '--commit') {
+    if (rest.includes('--continue')) return `continue${id() ? ' ' + id() : ''}${tail()}`;
+    const message = value('-m') ?? value('--message');
+    return `commit --context ${value('--context') ?? '<file|->'} -m ${message ? JSON.stringify(message) : '<message>'}`;
+  }
+  if (first === '--context') {
+    const sub = rest[0];
+    if (sub === 'submit') return `commit --context ${rest[2] ?? '<file|->'} -m <message>`;
+    if (sub === 'show' || sub === 'request' || sub === 'init') return 'prepare';
+    if (sub === 'validate') return `preflight --context ${rest[1] ?? '<file|->'}`;
+    return null;
+  }
+  if (first === '--resume') return `resume${id() ? ' ' + id() : ''}`;
+  if (first === '--delivery-status') return `status${id() ? ' ' + id() : ''}`;
+  if (first === '--result') return `result ${rest.find(token => !token.startsWith('-')) ?? '<runId>'}`;
+  if (first === '--dispute') return `dispute ${id() ?? '<deliveryId>'} ${rest.find(token => /^F-[0-9a-f]{24}$/u.test(token)) ?? '<findingId>'} --evidence ${value('--evidence') ?? '<file|->'}`;
+  if (first === '--prepare') return 'prepare';
+  if (first === '--requirements') return 'requirements';
+  if (first === '--preflight') return `preflight${value('--context') ? ` --context ${value('--context')}` : ''}`;
+  if (first === '--evidence') return `evidence ${rest.filter(token => token !== '--json').join(' ')}`.trim();
+  if (first === '--analytics') return 'analytics';
+  if (first === '--follow') return `follow ${rest.find(token => !token.startsWith('-')) ?? '<runId>'}`;
+  if (first === '--preview-coverage') return `preview-coverage${value('--context') ? ` --context ${value('--context')}` : ' --context <file|->'}`;
+  return null;
+}
+
 export async function main(argv) {
   const inspectModes = ['preflight', 'prepare', 'requirements'];
   const explicitRoot = argv[0] === '--repo';
@@ -330,8 +384,16 @@ export async function main(argv) {
   const [command] = args;
   const previewCoverage = command === 'preview-coverage';
   const author = ['commit', 'continue', 'resume', 'status', 'plan', 'dispute'].includes(command);
+  // A session that started before the verb grammar keeps sending the old flags.
+  // Refuse them exactly as before, but say which new command means the same
+  // thing: a hint saves a guess, never executes the old form.
+  const legacy = args[0] !== undefined && args[0].startsWith('-') ? legacyCommand(args) : null;
   const invalid = () => {
-    process.stdout.write(JSON.stringify({ state: 'REFUSED', reason: 'INVALID_COMMAND', next: 'commit --context <file-or-> -m <message> | continue | plan | status | prepare | preflight | requirements | evidence check | result <runId>' }) + '\n');
+    process.stdout.write(JSON.stringify({ state: 'REFUSED', reason: 'INVALID_COMMAND',
+      next: legacy
+        ? `use: ${legacy}`
+        : 'commit --context <file-or-> -m <message> | continue | plan | status | prepare | preflight | requirements | evidence check | result <runId>',
+      ...(legacy ? { migratedFrom: args.join(' ') } : {}) }) + '\n');
     process.exitCode = 1;
   };
   if (explicitRoot && (!argv[1]?.trim() || argv[1].startsWith('-') || !command)) return invalid();
@@ -356,16 +418,17 @@ export async function main(argv) {
       return;
     }
     env = await pinGitInvocationPaths(repo, env);
+    const invocation = { repo, env, args };
     if (author) {
       const { authorDelivery } = await import('../src/application/author-delivery.mjs');
       const startedAt = Date.now();
       const root = await resolveRepositoryRoot({ repo, env });
-      const result = await authorDelivery({ repo: root, args, env, readiness, authorContextInput })
+      const result = await authorDelivery({ ...invocation, repo: root, readiness, authorContextInput })
         .catch(error => ({ state: 'REFUSED', reason: error.message, ...(error.next ? { next: error.next } : {}) }));
       process.stdout.write(JSON.stringify(result) + '\n');
-      process.exitCode = ['COMMITTED', 'RECEIVED'].includes(result.state) ? 0 : 1;
+      process.exitCode = ['COMMITTED', 'RECEIVED', 'NONE'].includes(result.state) ? 0 : 1;
       await import('../src/infra/author-metrics.mjs').then(({ recordAuthorEvent }) =>
-        recordAuthorEvent({ repo: root, env, args, result, startedAt })).catch(() => {});
+        recordAuthorEvent({ ...invocation, repo: root, result, startedAt })).catch(() => {});
       return;
     }
     if (command === 'result') {
@@ -375,8 +438,8 @@ export async function main(argv) {
       process.stdout.write(JSON.stringify(await loadResponse({ repo: root, env, runId: args[1] })) + '\n');
       return;
     }
-    if (command === 'evidence') return await evidenceCommand({ repo, args: args.slice(1), env });
-    if (inspectModes.includes(args[0])) return await preflightCommand({ repo, mode: args[0], args: args.slice(1), env });
+    if (command === 'evidence') return await evidenceCommand({ ...invocation, args: args.slice(1) });
+    if (inspectModes.includes(args[0])) return await preflightCommand({ ...invocation, mode: args[0], args: args.slice(1) });
     const scope = await captureStagedScope({ repo, env });
     const changedPaths = [...scope.paths];
     let current = await requestCommitContext({ scope, env, inspectOnly: true });

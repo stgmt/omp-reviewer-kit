@@ -8,7 +8,7 @@ import { externalStorage, repoIdentity } from './repo-identity.mjs';
 import { writeJsonAtomic } from './atomic-json-file.mjs';
 
 const COMMANDS = new Set(['--commit', '--continue', '--resume', '--delivery-status', '--plan', '--dispute']);
-const STATES = new Set(['COMMITTED', 'RUNNING', 'BUSY', 'INTERRUPTED', 'REFUSED', 'NEEDS_FIX', 'RECEIVED']);
+const STATES = new Set(['COMMITTED', 'RUNNING', 'BUSY', 'INTERRUPTED', 'REFUSED', 'NEEDS_FIX', 'RECEIVED', 'NONE']);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const root = env => path.join(runsRootDir({ env }), 'author-events');
 const ageLimit = 30 * 24 * 60 * 60 * 1000;
@@ -21,7 +21,8 @@ async function inventory(dir, now) {
   return cutoff < 0 ? { kept: names, stale: [] } : { kept: names.slice(0, cutoff), stale: names.slice(cutoff) };
 }
 
-export async function recordAuthorEvent({ repo, env, args, result, startedAt, now = Date.now }) {
+export async function recordAuthorEvent(input) {
+  const { repo, env, args, result, startedAt, now = Date.now } = input;
   try {
     const finishedAt = now();
     if (!Number.isSafeInteger(startedAt) || startedAt < 0 || startedAt > finishedAt) return;

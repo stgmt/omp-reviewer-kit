@@ -71,8 +71,8 @@ export function parseDelivery(args) {
   throw argumentError(`Expected ${ARGUMENT_USAGE}`);
 }
 
-function git(repo, env, ...args) {
-  return execFileSync('git', ['--no-replace-objects', ...args], { cwd: repo, env, encoding: 'utf8', windowsHide: true }).trim();
+function git(directory, environment, ...argv) {
+  return execFileSync('git', ['--no-replace-objects', ...argv], { cwd: directory, env: environment, encoding: 'utf8', windowsHide: true }).trim();
 }
 
 function commit(repo, env, record) {
@@ -338,13 +338,26 @@ export async function authorDelivery(input) {
   const store = deliveryStore(repo, env);
   if (!['commit', 'continue'].includes(request.command)) {
     const resolvedId = request.id ?? await store.latest();
-    if (!resolvedId) return { state: 'REFUSED', reason: 'NO_DELIVERY' };
+    if (!resolvedId) {
+      // A repository with no delivery yet is a normal empty state for status,
+      // resume and plan, not a refusal: the next action is simply to start one.
+      if (request.command !== 'dispute') {
+        return { state: 'NONE', reason: 'no delivery recorded for this repository yet',
+          next: 'commit --context <file-or-> -m <message>' };
+      }
+      return { state: 'REFUSED', reason: 'NO_DELIVERY', next: 'commit --context <file-or-> -m <message>' };
+    }
     let record;
     try {
       record = await store.read(resolvedId);
     } catch (error) {
       if (!request.id && /previous reviewer-kit version/u.test(error.message)) {
         return { state: 'REFUSED', reason: 'PREVIOUS_VERSION_DELIVERY', next: 'commit --context <file-or-> -m <message>' };
+      }
+      // An explicit ID that names no record is answered with a state, not a raw ENOENT.
+      if (error.code === 'ENOENT' && request.id) {
+        return { state: 'REFUSED', reason: request.command === 'dispute' ? 'NO_DELIVERY' : 'NO_SUCH_DELIVERY',
+          deliveryId: request.id, next: request.command === 'dispute' ? 'commit --context <file-or-> -m <message>' : 'status' };
       }
       throw error;
     }
@@ -381,7 +394,18 @@ export async function authorDelivery(input) {
   const lease = await store.claim(request.id);
   if (!lease.release) return { state: 'BUSY', deliveryId: lease.runId, action: lease.action };
   try {
-    const prior = continuing ? await store.read(request.id) : null;
+    let prior = null;
+    if (continuing) {
+      try {
+        prior = await store.read(request.id);
+      } catch (error) {
+        // A named delivery that does not exist is a state the caller can act on, not a raw ENOENT.
+        if (error.code === 'ENOENT') {
+          return { state: 'REFUSED', reason: 'NO_SUCH_DELIVERY', deliveryId: request.id, next: 'status' };
+        }
+        throw error;
+      }
+    }
     if (prior?.state === 'COMMITTED') {
       if (git(repo, env, 'symbolic-ref', 'HEAD') !== prior.ref || git(repo, env, 'rev-parse', 'HEAD') !== prior.commit) throw new Error('HEAD_CHANGED');
       return shortResult(prior);

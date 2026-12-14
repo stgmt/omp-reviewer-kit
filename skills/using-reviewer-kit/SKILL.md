@@ -16,7 +16,7 @@ Stage only intended paths. Run `node .omp/review-kit/run-review.mjs [--repo <roo
    ```
 
 2. **BLOCK:** read `result <runId>` and `plan <deliveryId>` (an ordered checklist: code, tests, record rows with their local verify command, late advisories). The answer is a delta — `delta.new/stillPresent/fixed`, changed findings only; `status <deliveryId> --all` returns everything. Test and stage your fix, then use `continue [deliveryId] [--context <file|->] [-m <message>]` to link the previous run. Supply context again if intent, focus, evidence or scope changed. Keep the original delivery ID when making a separate evidence commit. ESCALATE replays only unchanged bytes: change the staged tree or dispute a finding, then continue.
-3. **Interrupted:** `resume [deliveryId]` reads durable state. Check the worktree and delivery before continuing. WAIT means leave the owner running. Only COMMITTED with a SHA proves Git succeeded.
+3. **Interrupted:** `resume [deliveryId]` reads durable state. Check the worktree and delivery before continuing. WAIT means leave the owner running. Only COMMITTED with a SHA proves Git succeeded. On a repository with no delivery yet, `status`, `plan` and `resume` answer `state: "NONE"` with a `next` commit command and exit 0. A refused old flag names its replacement in `next` (`use: continue <deliveryId>`); switch to that form — the old one is never executed.
 4. **Dispute:** `dispute <deliveryId> <findingId> --evidence <file|->` takes the object below. Keep the receipt and continue the same delivery.
 
 ## Preparation and diagnostics

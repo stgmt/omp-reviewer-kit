@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { writeAnalysisArtifact } from '../analysis/artifact.mjs';
 import { classifyFilePath } from '../../domain/file-class.mjs';
+import { isTestPath } from '../../domain/suspicion-map.mjs';
 import { analysisHeader } from '../../domain/analysis-header.mjs';
 import { SCHEMA, resolveConfig, resolvePolicy } from './config.mjs';
 import { collectExecutableFiles, extractSignatures } from './extract.mjs';
@@ -47,10 +48,15 @@ export async function analyzeTree({
   loadParser,
   spawnSync,
 }) {
-  const changedExecutable = changedPaths.filter(file => classifyFilePath(file) === 'executable');
+  // The file classifier treats every JS file as executable; test files are a
+  // class of their own, and the stage's rule excludes them from candidates.
+  const classOf = file => (isTestPath(file) ? 'test' : classifyFilePath(file));
+  const changedExecutable = changedPaths.filter(file => classOf(file) === 'executable');
   if (changedExecutable.length === 0) return { skipped: true, reason: 'no-executable-change' };
 
   const started = now();
+  // Test files are scanned as contract-test evidence for the centralization check; groups made
+  // only of them are filtered out in grouping, so they never become candidates on their own.
   const collected = await collectExecutableFiles({ rootDir, config, classify: classifyFilePath });
   const comparePaths = new Set(repo && baseTreeOid ? changedExecutable : []);
   const options = { rootDir, config, now, pythonBin, loadParser, spawnSync, comparePaths };
@@ -66,7 +72,7 @@ export async function analyzeTree({
   const mirrorPaths = copies.flat();
   const grouped = groupClumps({
     signatures: extracted.status === 'failed' ? [] : extracted.signatures,
-    classOf: classifyFilePath,
+    classOf,
     changedPaths,
     config,
     supportComplete,
