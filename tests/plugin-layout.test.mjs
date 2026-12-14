@@ -166,8 +166,13 @@ describe('Feature: Multi-Stage Plugin Layout & Protocol Contracts', () => {
     // The host branches: the verifier is planned for `full` always, and for `spec-docs` only when a
     // hunter emitted a candidate. The synthesizer only reports what the stages produced.
     const nativeReview = await readFile('src/native/native-review.mjs', 'utf8');
-    assert.match(nativeReview, /profile === 'full'/);
+    // One predicate decides the verifier in both places, so the branch lives in
+    // its own module and the pipeline only feeds it the facts.
+    assert.match(nativeReview, /verifierPlanned\(\{/);
     assert.match(nativeReview, /laneResults\(lanes, evidence\)/);
+    const stageTasks = await readFile('src/native/stage-tasks.mjs', 'utf8');
+    assert.match(stageTasks, /export function verifierPlanned/);
+    assert.match(stageTasks, /profile === 'full'/);
     assert.match(reviewerKitAgent, /stage results/i);
     // Hunter accepts the third lane; schema enum must cover all three.
     assert.match(hunterAgent, /lane: "content-risk"/);
