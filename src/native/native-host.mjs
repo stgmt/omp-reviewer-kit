@@ -17,7 +17,7 @@ import { repoReportsDir } from '../infra/filesystem-report-store-adapter.mjs';
 import { prepareAtomicFile } from '../infra/atomic-json-file.mjs';
 import { formatDuration } from '../domain/review-run-summary.mjs';
 import { createRunRecorder, formatStageEvent } from './review-telemetry.mjs';
-import { formatDiffSize, formatSplitSuggestion } from '../domain/diff-budget.mjs';
+import { formatDiffSize, formatSplitSuggestion, formatUnitSuggestion } from '../domain/diff-budget.mjs';
 import { runNativeReview } from './native-review.mjs';
 import { readPreparedCommitContext, sameCommitContextScope } from '../application/commit-context.mjs';
 import { captureStagedIdentity } from '../infra/git-index-identity.mjs';
@@ -133,16 +133,23 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       const refused = result.refused;
       log(refused.reason === 'invalid-budget'
         ? `review: ${refused.error ?? 'diff budget invalid'}; the diff was not reviewed`
-        : `review: diff too large (${refused.paths} paths, ${formatDiffSize(refused.bytes)}; budget ${refused.maxPaths} paths, ${formatDiffSize(refused.maxBytes)})`);
+        : refused.reason === 'review-unit-too-large'
+          ? `review: review unit too large (${refused.paths} paths, ${formatDiffSize(refused.bytes)}; unit ${refused.maxPaths} paths, ${formatDiffSize(refused.maxBytes)}) — this owner enforces the unit; the diff was not reviewed`
+          : `review: diff too large (${refused.paths} paths, ${formatDiffSize(refused.bytes)}; budget ${refused.maxPaths} paths, ${formatDiffSize(refused.maxBytes)})`);
+      if (refused.unit) for (const line of formatUnitSuggestion(refused.unit, refused.unit.suggestion)) log(`review: ${line}`);
       for (const line of formatSplitSuggestion(refused.suggestion)) log(`review: ${line}`);
       await observe(() => run.complete({ result }));
       logRunRecord(log, run);
       return 1;
     }
-    const { verdict, provenance, stages, fallback, budget } = result;
+    const { verdict, provenance, stages, fallback, budget, unit } = result;
     log(budget && budget.maxPaths !== null
       ? `review: diff ${budget.paths} paths, ${formatDiffSize(budget.bytes)} (budget ${budget.maxPaths} paths, ${formatDiffSize(budget.maxBytes)})`
       : `review: diff ${budget?.paths ?? 'unknown'} paths, ${formatDiffSize(budget?.bytes)} (budget off)`);
+    // A review unit is a recommendation: it never refuses a commit by itself,
+    // and its suggested split is printed so the next change starts smaller.
+    if (unit?.invalid) log(`review: ${unit.invalid}; the review unit is disabled for this run`);
+    if (unit?.over) for (const line of formatUnitSuggestion(unit, unit.suggestion)) log(`review: ${line}`);
     log(`review: reviewer role=${provenance.role ?? 'none'} model=${provenance.model ?? 'none'}`);
     log(`review: reviewer fallback=${fallback?.applied ? 'applied' : 'not-applied'} candidates=${fallback?.chainLength ?? 'unknown'}`);
     for (const stage of stages) {
@@ -331,20 +338,46 @@ function evidenceCheckLines(evidence) {
   if (alarming.length === 0 && evidence.reason && evidence.status !== 'ok') {
     lines.push(`review: evidence ${oneLine(evidence.status ?? 'unknown')}: ${oneLine(evidence.reason)}`);
   }
-  for (const check of alarming.slice(0, 12)) {
-    const test = check.test_path
-      ? `; test ${oneLine(check.test_path)}${Number.isSafeInteger(check.test_line) ? `:${check.test_line}` : ''}`
-      : '';
-    const reason = check.reason ? ` - ${oneLine(check.reason)}` : '';
-    const missing = Array.isArray(check.missing_fields) && check.missing_fields.length > 0
-      ? `; missing: ${check.missing_fields.map(oneLine).join(', ')}`
-      : '';
-    const assertion = typeof check.assertion === 'string' && check.assertion.trim()
-      ? `; assertion: ${oneLine(check.assertion)}`
-      : '';
-    lines.push(`review: evidence ${oneLine(check.id ?? 'E?')} ${check.verdict === 'conflict' ? 'contradicted' : 'not proven'}${test}${reason}${missing}${assertion}`);
+  // One cause often explains many checks. A shared reason becomes one line with
+  // its ids and tests; a lone check keeps the exact single-check wording, which
+  // is the line an author quotes when asking for help.
+  const groups = new Map();
+  const missingOf = check => (Array.isArray(check.missing_fields) ? check.missing_fields : []).map(oneLine).join(',');
+  for (const check of alarming) {
+    const key = [check.verdict, oneLine(check.reason), missingOf(check)].join('\u0000');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(check);
   }
-  if (alarming.length > 12) lines.push(`review: evidence ... and ${alarming.length - 12} more check(s) in the report`);
+  let printed = 0;
+  for (const members of groups.values()) {
+    if (printed >= 12) break;
+    printed += 1;
+    if (members.length === 1) {
+      const [check] = members;
+      const test = check.test_path
+        ? `; test ${oneLine(check.test_path)}${Number.isSafeInteger(check.test_line) ? `:${check.test_line}` : ''}`
+        : '';
+      const reason = check.reason ? ` - ${oneLine(check.reason)}` : '';
+      const missing = Array.isArray(check.missing_fields) && check.missing_fields.length > 0
+        ? `; missing: ${check.missing_fields.map(oneLine).join(', ')}`
+        : '';
+      const assertion = typeof check.assertion === 'string' && check.assertion.trim()
+        ? `; assertion: ${oneLine(check.assertion)}`
+        : '';
+      lines.push(`review: evidence ${oneLine(check.id ?? 'E?')} ${check.verdict === 'conflict' ? 'contradicted' : 'not proven'}${test}${reason}${missing}${assertion}`);
+      continue;
+    }
+    const first = members[0];
+    const ids = members.slice(0, 8).map(check => oneLine(check.id ?? 'E?')).join(', ');
+    const moreIds = members.length > 8 ? ` (+${members.length - 8} more)` : '';
+    const tests = new Set(members.map(check => oneLine(check.test_path)).filter(Boolean));
+    const reason = first.reason ? ` - ${oneLine(first.reason)}` : '';
+    const missing = Array.isArray(first.missing_fields) && first.missing_fields.length > 0
+      ? `; missing: ${first.missing_fields.map(oneLine).join(', ')}`
+      : '';
+    lines.push(`review: evidence ${members.length} check(s) ${first.verdict === 'conflict' ? 'contradicted' : 'not proven'}${reason}${missing}; ids: ${ids}${moreIds}${tests.size ? `; tests: ${tests.size}` : ''}`);
+  }
+  if (groups.size > printed) lines.push(`review: evidence ... and ${groups.size - printed} more cause(s) in the report`);
   return lines;
 }
 

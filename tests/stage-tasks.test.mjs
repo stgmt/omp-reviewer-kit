@@ -2,6 +2,7 @@
 // and it never names a model, role, provider or fallback.
 
 import test from 'node:test';
+import { verifierPlanned } from '../src/native/stage-tasks.mjs';
 import assert from 'node:assert/strict';
 
 import { hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from '../src/native/stage-tasks.mjs';
@@ -127,4 +128,12 @@ test('Given the claims a report made, When the recheck task is built, Then every
   assert.match(text, /Every source file read must come from the snapshot directory/);
   assert.doesNotMatch(text, /\bmodel\b/i);
   assert.doesNotMatch(text, /@task|fallback|provider/i);
+});
+
+test('Given the verifier planning rule, When asked twice by the pipeline and the prompt, Then one function answers both', () => {
+  assert.equal(verifierPlanned({ profile: 'full' }), true);
+  assert.equal(verifierPlanned({ profile: 'spec-docs' }), false);
+  assert.equal(verifierPlanned({ profile: 'spec-docs', hasCandidate: true }), true);
+  assert.equal(verifierPlanned({ profile: 'spec-docs', objections: 1 }), true);
+  assert.equal(verifierPlanned({ profile: 'spec-docs', prior: 2 }), true);
 });

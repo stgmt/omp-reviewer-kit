@@ -19,12 +19,30 @@ function describe({ rule, item, paths = [], source }) {
   const id = 'F-' + digest([rule, locations, symbol, canonical(cause), canonical(trigger)]).slice(0, 24);
   const missing = (Array.isArray(item.missing_fields) ? item.missing_fields : []).map(text).join(', ');
   const required = (Array.isArray(item.required_tests) ? item.required_tests : []).filter(Boolean).map(t => [t.kind, t.scenario, t.mutant].filter(Boolean).join(': ')).join('; ');
+  // A consumer cannot reconstruct how to measure an obligation from prose alone:
+  // carry the measurement identity so a local dry run and a row template are exact.
+  const measurement = rule === 'evidence' ? {
+    recordId: item.record_id ?? null,
+    scenario: item.scenario ?? null,
+    // Only the measured field is an identity. `symbol` is a display label and may
+    // fall back to the test name, which would let a fieldless check print a row
+    // keyed by a test name as if it were a measurement.
+    field: item.field ?? null,
+    unit: item.unit ?? null,
+    valueType: item.value_type ?? null,
+    testName: item.test_name ?? null,
+    behavior: item.behavior_kind ?? item.behavior ?? null,
+    // The gate's own guard reads missing_fields; a dry run without them would
+    // call a partial measurement proven and disagree with the commit decision.
+    missingFields: Array.isArray(item.missing_fields) ? item.missing_fields : [],
+  } : null;
   return {
     ...(item.introduced_by_fix_of ? { relatedId: item.introduced_by_fix_of } : {}),
     id, rule, source: source ?? policy.stage, paths: locations, line: item.line_start ?? item.test_line ?? null,
     priority: item.priority ?? null, symbol, expected, observed, trigger, impact: item.impact || item.stated_cost || item.reason || null,
     closingCheck: [policy.closes, missing, required].filter(Boolean).join(' '),
     disposition: item.disposition ?? item.verdict ?? 'confirmed', evidence: item.evidence ?? item.record ?? null,
+    ...(measurement ? { measurement } : {}),
   };
 }
 
@@ -95,6 +113,11 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
         priorCheck: previous.assertions?.entries?.find(entry => entry.id === id)?.verdict ?? 'not_identified' } } : {}),
       ...attribution.get(item), id });
   }
+  // Obligations the host proved late — raised after these test bytes were already
+  // reviewed — travel as their own list: visible, never counted as blockers.
+  const late = (Array.isArray(evidence?.late) ? evidence.late : []).map(item => ({
+    ...describe({ rule: 'evidence', item }), ...(item.id ? { id: item.id } : {}), late: true,
+  }));
   for (const { kind, reason } of verdict.causes ?? []) {
     if (kind === 'evidence') {
       if (!checks.some(c => c.verdict !== 'ok') || !/^evidence (?:contradicted|not proven):/.test(reason)) findings.push(describe({ rule: 'evidence', item: { reason } }));
@@ -120,7 +143,7 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
     version: POLICY_VERSION, policyDigest: POLICY_DIGEST, headOid, treeOid, taskId, previousRunId: previous?.runId ?? null,
     round: (previous?.round ?? 0) + 1, verdict: verdict.verdict, verdictClass: verdict.verdictClass ?? null,
     ...(fixRound ? { fixRound } : {}),
-    ...round, assertions, stopAutomatic, actions: stopAutomatic ? ['ESCALATE', ...actions] : [...actions], unresolved, notChecked: [...new Set([...notChecked, ...unresolved.map(entry => entry.observed)])],
+    ...round, assertions, late, stopAutomatic, actions: stopAutomatic ? ['ESCALATE', ...actions] : [...actions], unresolved, notChecked: [...new Set([...notChecked, ...unresolved.map(entry => entry.observed)])],
     unexpectedAnswers: answers.filter(answer => !objections.some(row => row.id === answer?.objection_id)),
     decisions, objections: objections.map(({ id, hash, findingId }) => ({ id, hash, findingId, answers: answers.filter(answer => answer?.objection_id === id) })),
   };

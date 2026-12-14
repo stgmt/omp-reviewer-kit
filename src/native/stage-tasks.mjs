@@ -365,12 +365,23 @@ export function recheckTask({ snapshotDir, findings }) {
  * }} args
  * @returns {string}
  */
+/**
+ * Whether the verifier stage is part of this review. The pipeline decides the same question when it
+ * plans the stage and the synthesis prompt asks it again; one function keeps the two answers equal.
+ *
+ * @param {{ profile: string, hasCandidate?: boolean, objections?: number, prior?: number }} input
+ * @returns {boolean}
+ */
+export function verifierPlanned({ profile, hasCandidate = false, objections = 0, prior = 0 }) {
+  return profile === 'full' || hasCandidate === true || objections > 0 || prior > 0;
+}
+
 export function synthesisTask({ input, scout, hunters, maintainability, verifier, evidence = null, profile, lanes }) {
   const verifierEvidence = verifier ? { ...verifier } : null;
   if (verifierEvidence) delete verifierEvidence.intent_checks;
   const hasCandidate = (Array.isArray(hunters) ? hunters : [])
     .some(hunter => (Array.isArray(hunter?.data?.candidates) ? hunter.data.candidates : []).length > 0);
-  const verifierPlanned = profile === 'full' || hasCandidate || input.objections?.length > 0 || input.prior?.length > 0;
+  const verifierPlannedHere = verifierPlanned({ profile, hasCandidate, objections: input.objections?.length ?? 0, prior: input.prior?.length ?? 0 });
   return stagedInputs(
     input,
     [
@@ -393,7 +404,7 @@ export function synthesisTask({ input, scout, hunters, maintainability, verifier
       '```',
       '',
       'Verifier result:',
-      ...(verifierPlanned || verifierEvidence
+      ...(verifierPlannedHere || verifierEvidence
         ? ['```json', JSON.stringify(verifierEvidence, null, 2), '```']
         : ['null — the verifier stage was not planned for this spec-docs review because no hunter emitted a candidate. This is not a missing stage result; do not block for it.']),
       '',

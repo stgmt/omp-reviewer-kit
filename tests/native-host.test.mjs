@@ -13,6 +13,12 @@ import { readRunRecords } from '../src/infra/review-run-store.mjs';
 
 const DIFF_HASH = 'ab'.repeat(32);
 
+// One fixture environment for every host case: a new directory is added here,
+// not in each test body, so a case can never silently point at the default store.
+const reviewEnv = (reports, runs, extra = {}) => ({
+  OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs, ...extra,
+});
+
 function sink() {
   const written = [];
   return { write: text => written.push(text), text: () => written.join('') };
@@ -58,7 +64,7 @@ test('Given nothing is staged, When the host runs, Then it skips the review and 
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => ({ staged: false }),
@@ -73,7 +79,7 @@ test('Given the review passes, When the host runs, Then it prints the report, na
     const stderr = sink();
     const stdout = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout,
       runReview: async () => reviewed({ pass: true, text: '## Review\n\nREVIEW_RESULT=PASS' }),
@@ -92,7 +98,7 @@ test('Given the review blocks, When the host runs, Then it exits 1 and names eve
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({
@@ -111,7 +117,7 @@ test('Given mirror groups and unreviewed paths, When the host runs, Then the rep
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({
@@ -140,7 +146,7 @@ test('Given an evidence block, When the host runs, Then it names the unproven ch
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({
@@ -163,11 +169,58 @@ test('Given an evidence block, When the host runs, Then it names the unproven ch
   });
 });
 
+test('Given many checks sharing one cause, When the host prints them, Then the cause appears once with its ids instead of a wall of lines', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const checks = Array.from({ length: 5 }, (_, index) => ({
+      id: `E${index + 1}`, test_path: `tests/t${index + 1}.test.mjs`, test_line: index + 3,
+      verdict: 'not_proven', reason: 'missing or incompatible base section, scenario, field, unit or behavior',
+      missing_fields: ['writes'],
+    }));
+    const code = await main([repo], {
+      env: reviewEnv(reports, runs),
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({
+        pass: false, reasons: ['evidence not proven: E1, E2, E3, E4, E5'], blockKind: 'evidence',
+        evidenceReconciliation: { status: 'not_proven', reason: 'records do not cover the staged tests', checks },
+        text: '## Review\n\nREVIEW_RESULT=BLOCK',
+      }),
+    });
+    assert.equal(code, 1);
+    const text = stderr.text();
+    assert.match(text, /^review: evidence 5 check\(s\) not proven - missing or incompatible base section, scenario, field, unit or behavior; missing: writes; ids: E1, E2, E3, E4, E5; tests: 5$/m);
+    assert.equal((text.match(/missing or incompatible base section/gu) ?? []).length, 1, 'one line per shared cause');
+    assert.doesNotMatch(text, /^review: evidence E\d+ not proven/m);
+  });
+});
+
+test('Given a check whose missing_fields is not an array, When the host prints it, Then the real verdict and line survive instead of a host error', async () => {
+  await withTempDirs(async ({ repo, reports, runs }) => {
+    const stderr = sink();
+    const code = await main([repo], {
+      env: reviewEnv(reports, runs),
+      stderr,
+      stdout: sink(),
+      runReview: async () => reviewed({
+        pass: false, reasons: ['evidence not proven: E1'], blockKind: 'evidence',
+        evidenceReconciliation: { status: 'not_proven', reason: 'malformed answer', checks: [
+          { id: 'E1', test_path: 'a.test.mjs', verdict: 'not_proven', reason: 'no row', missing_fields: 'writes' },
+        ] },
+        text: '## Review\n\nREVIEW_RESULT=BLOCK',
+      }),
+    });
+    assert.equal(code, 1);
+    assert.doesNotMatch(stderr.text(), /host error/u);
+    assert.match(stderr.text(), /^review: evidence E1 not proven; test a\.test\.mjs - no row$/m);
+  });
+});
+
 test('Given an infrastructure block, When the host runs, Then it names the failed stage, its provider error and the attempted models instead of the generic fix line', async () => {
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({
@@ -192,7 +245,7 @@ test('Given a verdict replayed from the journal, When the host runs, Then it say
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({ pass: true, text: '## Review\n\nREVIEW_RESULT=PASS', journal: { hit: true, finishedAt: '2026-12-11T15:52:17.000Z' } }),
@@ -208,7 +261,7 @@ test('Given the native host as a process, When it stops without prepared context
       encoding: 'utf8',
       timeout: 20000,
       windowsHide: true,
-      env: { ...process.env, OMP_REVIEW_KIT_RUNS_DIR: runs, OMP_REVIEW_KIT_REPORTS_DIR: reports },
+      env: { ...process.env, ...reviewEnv(reports, runs) },
     });
     assert.equal(run.error, undefined);
     assert.equal(run.status, 1);
@@ -219,7 +272,7 @@ test('Given a passing review with no reasons, When the host saves the report, Th
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({ pass: true, text: '## Review\n\nREVIEW_RESULT=PASS' }),
@@ -239,7 +292,7 @@ test('Given the reviewer fell back to another model, When the host saves the rep
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({ pass: true, text: '## Review\n\nREVIEW_RESULT=PASS' }),
@@ -257,7 +310,7 @@ test('Given the reviewer never left its requested model and the task ended on a 
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({
@@ -281,7 +334,7 @@ test('Given the reviewer fell back after a provider error and still produced a v
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({
@@ -302,7 +355,7 @@ test('Given a recovered 429 and a real finding, When the fallback issues BLOCK, 
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs }, stderr, stdout: sink(),
+      env: reviewEnv(reports, runs), stderr, stdout: sink(),
       runReview: async () => reviewed({ pass: false, text: 'REVIEW_RESULT=BLOCK', reasons: ['reviewer verdict BLOCK'],
         fallback: { applied: true, requested: 'first', chainLength: 6, error: '429 quota exceeded' } }),
     });
@@ -317,7 +370,7 @@ test('Given a BLOCK, When the host saves the report, Then the header says which 
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({ pass: false, reasons: ['reviewer verdict BLOCK'], text: '## Review\n\nREVIEW_RESULT=BLOCK' }),
@@ -333,7 +386,7 @@ test('Given the reviewer passes but the evidence gate blocks, When the host save
     const stderr = sink();
     const reasons = ['evidence E1 test path missing from the snapshot: unchanged.test.mjs'];
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => ({
@@ -353,7 +406,7 @@ test('Given an unprobed environment claim in the report, When the host saves it,
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({
@@ -374,7 +427,7 @@ test('Given a review result with no fallback evidence, When the host saves the r
     const result = reviewed({ pass: true, text: '## Review\n\nREVIEW_RESULT=PASS' });
     delete result.fallback;
     await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => result,
@@ -408,7 +461,7 @@ test('Given a passing review, When the host finishes, Then one run record lies o
       { agent: 'review-risk-hunter', exitCode: 0, aborted: false, structuredStatus: 'valid', role: 'task', model: 'resolved-model', durationMs: 130000, tokens: 61000, requests: 19, counts: { candidates: 1, coverage_gaps: 3 } },
     ];
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => result,
@@ -437,7 +490,7 @@ test('Given a passing review, When the host finishes, Then one run record lies o
 test('Given nothing is staged, When the host finishes, Then the record says skipped instead of claiming a review ran', async () => {
   await withTempDirs(async ({ repo, reports, runs }) => {
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr: sink(),
       stdout: sink(),
       runReview: async () => ({ staged: false, runSummary: { timings: { snapshotMs: 12 }, durationMs: 14 } }),
@@ -462,7 +515,7 @@ test('Given the reviewer reports stage progress, When the host runs, Then each s
     };
     const loud = sink();
     const loudCode = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr: loud,
       stdout: sink(),
       runReview: async ({ onEvent }) => {
@@ -477,7 +530,7 @@ test('Given the reviewer reports stage progress, When the host runs, Then each s
 
     const quiet = sink();
     const quietCode = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs, OMP_REVIEW_KIT_PROGRESS: '0' },
+      env: reviewEnv(reports, runs, { OMP_REVIEW_KIT_PROGRESS: '0' }),
       stderr: quiet,
       stdout: sink(),
       runReview: async ({ onEvent }) => {
@@ -527,7 +580,7 @@ test('Given the review throws, When the host runs, Then the run is recorded as f
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => {
@@ -549,7 +602,7 @@ test('Given the review passes, When the host runs, Then the report carries the r
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({ pass: true, text: '## Review\n\nREVIEW_RESULT=PASS' }),
@@ -568,7 +621,7 @@ test('Given the diff is over budget, When the host runs, Then it refuses in one 
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => ({
@@ -590,7 +643,7 @@ test('Given the diff is within budget, When the host runs, Then one line names t
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => ({
@@ -608,7 +661,7 @@ test('Given a pass whose verdict carries a note, When the host runs, Then the ve
     const stderr = sink();
     const note = 're-verification rejected 1 finding(s) the report raised; the stages confirmed none';
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({ pass: true, notes: [note], text: '## Review\n\nREVIEW_RESULT=BLOCK' }),
@@ -624,7 +677,7 @@ test('Given a block whose verdict carries a note, When the host runs, Then the n
   await withTempDirs(async ({ repo, reports, runs }) => {
     const stderr = sink();
     const code = await main([repo], {
-      env: { OMP_REVIEW_KIT_REPORTS_DIR: reports, OMP_REVIEW_KIT_RUNS_DIR: runs },
+      env: reviewEnv(reports, runs),
       stderr,
       stdout: sink(),
       runReview: async () => reviewed({

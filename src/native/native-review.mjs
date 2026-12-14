@@ -12,7 +12,7 @@ import { readObjections, evaluateObjections } from '../application/review-object
 import { stageCounts } from '../domain/review-run-summary.mjs';
 import { removeSnapshot, materializeStagedSnapshot, snapshotLineCounts } from './snapshot.mjs';
 import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolveStageTimeout, reviewerTranscript, reviewerYield } from './task-engine.mjs';
-import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from './stage-tasks.mjs';
+import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierPlanned, verifierTask } from './stage-tasks.mjs';
 import { filterEvidenceChecks, loadBaseEvidence, materializeEvidence, validateEvidenceCitations } from './evidence/manifest.mjs';
 import { openAssertions, rememberAssertions, requireAssertions } from './evidence/round.mjs';
 import { createMeasurementIndex } from './evidence/measurement-index.mjs';
@@ -20,6 +20,7 @@ import { evidenceCacheDir, evidenceCacheKey, isReconciliation, readEvidenceCache
 import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
 import { readFallbackEvidence, readStageTranscript } from './fallback-evidence.mjs';
 import { evidenceAdmission, POLICY_DIGEST, reviewBudget } from '../domain/review-policy.mjs';
+import { assessUnit, readUnitBudget, suggestSplitByLoad } from '../domain/diff-budget.mjs';
 import { classifyFilePath } from '../domain/file-class.mjs';
 import { centralizationGroupIds } from '../domain/maintainability-centralization.mjs';
 import { isTestPath } from '../domain/suspicion-map.mjs';
@@ -47,7 +48,8 @@ import {
   verdictReusable,
 } from '../domain/review-journal.mjs';
 import { journalRootDir, pruneJournals, readJournal, readStageEntry, writeJournal, writeStageEntry } from '../infra/review-journal-store.mjs';
-import { stagedIgnoredPaths } from '../infra/git-index-identity.mjs';
+import { runStagedGit, stagedIgnoredPaths } from '../infra/git-index-identity.mjs';
+import { assertionLedger, countAssertionLines } from '../domain/review-assertions.mjs';
 import { readAgentsDigest, readKitVersion } from '../infra/kit-fingerprint.mjs';
 import { repoIdentity } from '../infra/repo-identity.mjs';
 import { resolveConfig as resolveMaintainabilityConfig, resolvePolicy as resolveMaintainabilityPolicy } from './maintainability/config.mjs';
@@ -125,6 +127,26 @@ export async function runNativeReview({
     // The budget is decided before any model runs: a stage that cannot finish is a cost, not a verdict.
     const budget = reviewBudget(changedPaths, patchBytes, env);
     if (budget.refused) return { staged: true, refused: budget };
+    // The review unit is the measured size of a review that finishes well. It recommends a split
+    // and, only when the owner enforces it, refuses — a new ceiling never arrives switched on.
+    const unitConfig = readUnitBudget({ env });
+    const assertionSites = await countChangedAssertions({ dir, paths: changedPaths });
+    let unit = assessUnit({ paths: changedPaths.length, bytes: patchBytes, assertions: assertionSites }, unitConfig);
+    // A malformed unit value is surfaced, never mistaken for "off": the owner
+    // configured something and must see that it was not understood.
+    if (!unitConfig.ok) unit = { ...unit, invalid: unitConfig.error };
+    if (unit.over) {
+      unit = { ...unit, suggestion: suggestSplitByLoad(changedPaths, new Map(pathBytes.map(row => [row.path, row.bytes])), {
+        maxPaths: unit.limits?.paths ?? null,
+        maxBytes: unit.limits?.kilobytes ? unit.limits.kilobytes * 1_000 : null,
+      }) };
+    }
+    if (unit.over && /^(?:1|true|on)$/i.test(String(env.OMP_REVIEW_KIT_ENFORCE_UNIT ?? '').trim())) {
+      return { staged: true, refused: { refused: true, reason: 'review-unit-too-large',
+        paths: changedPaths.length, bytes: patchBytes,
+        maxPaths: unit.limits?.paths ?? null, maxBytes: unit.limits?.kilobytes ? unit.limits.kilobytes * 1_000 : null,
+        unit } };
+    }
     // The identity of this exact staged state: the index tree, the diff, and the kit that asks the
     // question. A stored verdict for this key answers the review without running it; a different
     // tree (including staged junk that an ignore rule would have kept out) never reuses one.
@@ -431,6 +453,7 @@ export async function runNativeReview({
       // can name what was actually asserted — deterministically, from the snapshot bytes.
       citedChecks = await attachAssertionLines(dir, evidenceResult.checks);
       evidenceResult = await requireAssertions({ ...evidenceResult, checks: citedChecks }, required, scope, dir);
+      evidenceResult = await markLateObligations({ env, evidenceResult, previous, scope, snapshot, onProgress });
       if (filtered.suppressed.length > 0) {
         onProgress(`review: evidence ${filtered.suppressed.length} check(s) suppressed (unrelated to this diff or internal measurement; see report notes)`);
       }
@@ -715,6 +738,7 @@ export async function runNativeReview({
       changedPaths,
       patchBytes,
       budget,
+      unit,
       fileClasses,
       provenance: reviewer ? provenanceOf(reviewer) : { role: null, model: null },
       fallback,
@@ -884,8 +908,12 @@ function planSteps({ assignmentInput, dir, profile, lanes, maintainability, anal
     agent: VERIFIER_AGENT,
     name: 'FindingVerifier',
     dependsOn: [SCOUT_STAGE, ...lanes.map(lane => stageId(HUNTER_STAGE, lane))], facts,
-    when: evidence => profile === 'full' || assignmentInput.objections.length > 0 || assignmentInput.prior?.length > 0
-      || laneResults(lanes, evidence).some(result => (result.data?.candidates ?? []).length > 0),
+    when: evidence => verifierPlanned({
+      profile,
+      hasCandidate: laneResults(lanes, evidence).some(result => (result.data?.candidates ?? []).length > 0),
+      objections: assignmentInput.objections.length,
+      prior: assignmentInput.prior?.length ?? 0,
+    }),
     task: evidence => verifierTask({
       input: assignmentInput,
       scout: evidence.get(SCOUT_STAGE)?.data ?? null,
@@ -1042,6 +1070,26 @@ function summarizeMaintainability({ policy, skipped, reason, analysis }) {
  * @param {Array<object>} checks
  * @returns {Promise<Array<object>>}
  */
+/**
+ * How many assertion sites the change adds or edits in its test files. A cheap, deterministic
+ * count read from the snapshot, used only as the third review-unit metric; an unreadable or
+ * deleted test contributes nothing rather than failing the review.
+ *
+ * @param {{ dir: string, paths: string[] }} input
+ * @returns {Promise<number>}
+ */
+export async function countChangedAssertions({ dir, paths }) {
+  let count = 0;
+  for (const file of (Array.isArray(paths) ? paths : []).filter(candidate => isTestPath(candidate))) {
+    try {
+      count += countAssertionLines(await readFile(path.join(dir, file), 'utf8'));
+    } catch {
+      // A deleted test adds no assertion site.
+    }
+  }
+  return count;
+}
+
 async function attachAssertionLines(snapshotDir, checks) {
   const root = path.resolve(snapshotDir);
   return Promise.all((Array.isArray(checks) ? checks : []).map(async check => {
@@ -1058,6 +1106,63 @@ async function attachAssertionLines(snapshotDir, checks) {
       return check;
     }
   }));
+}
+
+/**
+ * Answers one question about an obligation the evidence stage raised this round: is it new, and
+ * does it concern test bytes this delivery already reviewed? Only then is it advisory. A previous
+ * tree that cannot be read, a git failure or an unknown identity keeps the obligation blocking —
+ * the advisory path is a proof, never a default.
+ *
+ * @param {{ repo: string, env: object, evidenceResult: object, previous: object|null, scope: object,
+ *   snapshot: object, onProgress: Function }} input
+ * @returns {Promise<object>} the evidence, with late obligations moved out of `checks`
+ */
+export async function markLateObligations({ env, evidenceResult, previous, scope, snapshot, onProgress }) {
+  const checks = Array.isArray(evidenceResult?.checks) ? evidenceResult.checks : [];
+  if (!previous || !checks.length) return evidenceResult;
+  const tests = [...new Set(checks.map(check => check?.test_path).filter(file => typeof file === 'string' && file))];
+  if (!tests.length) return evidenceResult;
+  let changedBytes;
+  try {
+    changedBytes = await runStagedGit(scope.repo, env, ['diff', '--name-only', '-z', '--no-renames', previous.treeOid, snapshot.treeOid, '--', ...tests]);
+  } catch {
+    return evidenceResult;
+  }
+  const changed = new Set(changedBytes.toString('utf8').split('\0').filter(Boolean));
+  // The ledger keeps every identity the previous round assigned, including the
+  // checks that passed then; a later contradiction of one of those is not new.
+  const priorEntries = [...(previous.assertions?.entries ?? [])];
+  const priorIds = new Set([
+    ...(previous.blockers ?? []), ...(previous.pendingRechecks ?? []), ...priorEntries,
+  ].map(item => item?.id).filter(Boolean));
+  // A check that was duplicated last round had a round-local id; if it appears
+  // once now it gets a stable id that no `priorIds` entry can match, so the
+  // identity itself has to be remembered as already known.
+  const priorIdentities = new Set(priorEntries.map(entry => entry?.identity && JSON.stringify(entry.identity)).filter(Boolean));
+  const ledger = assertionLedger(evidenceResult, scope);
+  const late = [];
+  const kept = [];
+  for (const [index, check] of checks.entries()) {
+    const entry = ledger.entries[index];
+    const id = entry?.id;
+    // Only a stable identity can prove "this is a new obligation". An unstable
+    // one (no identity, or one shared by duplicates) is re-labelled every round,
+    // so treating it as new would make every ambiguous gap advisory forever.
+    const identityKey = entry?.identity ? JSON.stringify(entry.identity) : null;
+    const isNew = entry?.stable === true && !priorIds.has(id) && !(identityKey && priorIdentities.has(identityKey));
+    // `git diff --name-only` prints forward slashes even on Windows, so the
+    // check's path is normalized the way every other comparison normalizes it.
+    const testPath = typeof check?.test_path === 'string' ? check.test_path.replaceAll('\\', '/') : '';
+    const unchangedTest = testPath !== '' && !changed.has(testPath);
+    if (check?.verdict !== 'ok' && isNew && unchangedTest) late.push({ ...check, id, late: true });
+    else kept.push(check);
+  }
+  if (!late.length) return evidenceResult;
+  const status = kept.some(check => check?.verdict === 'conflict') ? 'conflict'
+    : kept.some(check => check?.verdict === 'not_proven') ? 'not_proven' : 'ok';
+  onProgress(`review: evidence ${late.length} late obligation(s) on unchanged test bytes are advisory`);
+  return { ...evidenceResult, checks: kept, late, status, ...(status === 'ok' ? { reason: undefined } : { reason: evidenceResult.reason }) };
 }
 
 /**

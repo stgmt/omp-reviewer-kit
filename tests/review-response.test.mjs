@@ -23,6 +23,20 @@ test('Given a procedural failure plus a proven regression and an unmeasured asse
   assert.ok(result.notChecked.length);
 });
 
+test('Given late obligations on unchanged test bytes, When reporting, Then they are listed but never counted as blockers', () => {
+  const pass = { pass: true, verdict: 'PASS', verdictClass: 'PASS', reasons: [] };
+  const result = reviewResponse({ ...input, verdict: pass, confirmed: [], evidence: {
+    status: 'ok', checks: [], sections: [],
+    late: [{ id: 'E-late', record_id: 'E-run-1', test_path: 'a.test.mjs', test_line: 3, field: 'writes', scenario: 'cold', unit: 'calls',
+      value_type: 'number', expected: '0', verdict: 'not_proven', reason: 'row missing' }],
+  } });
+  assert.deepEqual(result.blockers, []);
+  assert.equal(result.late.length, 1);
+  assert.equal(result.late[0].late, true);
+  assert.equal(result.late[0].measurement.field, 'writes');
+  assert.equal(result.stopAutomatic, false);
+});
+
 test('Given renamed candidate numbers and line shifts, When the same behavior is confirmed in linked rounds, Then identity survives and a stalled loop escalates', () => {
   const first = reviewResponse(input);
   const second = reviewResponse({ ...input, previous: first, treeOid: 'tree-b', confirmed: [{ rule: 'finding', item: { ...finding, line_start: 23, candidate_id: 'g19' } }] });
@@ -83,4 +97,15 @@ test('Given 76 decisions, When rendering the host appendix, Then all 74 rejectio
   assert.equal(report.match(/\| confirmed \|/g).length, 2);
   assert.deepEqual(report.match(/^REVIEW_RESULT=.*$/gm), ['REVIEW_RESULT=BLOCK']);
   assert.match(report, /c75/);
+});
+
+test('Given an evidence check with a test name but no measured field, When reported, Then the identity has no field', () => {
+  const pass = { pass: true, verdict: 'PASS', verdictClass: 'PASS', reasons: [] };
+  const result = reviewResponse({ ...input, verdict: pass, confirmed: [], evidence: {
+    status: 'not_proven', checks: [{ id: 'E1', record_id: 'E-run-1', test_path: 'a.test.mjs', test_line: 3,
+      test_name: 'restart', scenario: 'cold', unit: 'calls', value_type: 'number', expected: '0',
+      observed: '', verdict: 'not_proven', reason: 'no row' }],
+  } });
+  assert.equal(result.blockers[0].measurement.field, null, 'a display symbol is never a measured field');
+  assert.equal(result.blockers[0].symbol, 'restart');
 });

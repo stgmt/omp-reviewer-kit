@@ -5,13 +5,115 @@ import fs, { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { runNativeReview } from '../src/native/native-review.mjs';
+import { countChangedAssertions, markLateObligations, runNativeReview } from '../src/native/native-review.mjs';
 import { prepareResponse } from '../src/infra/review-session.mjs';
 import { sha256 } from '../src/native/evidence/manifest.mjs';
 import { openAssertions, rememberAssertions, requireAssertions } from '../src/native/evidence/round.mjs';
 import { assertionLedger, assertionSite } from '../src/domain/review-assertions.mjs';
 
 import { completed } from './support/stage-fixtures.mjs';
+
+test('A new obligation on unchanged test bytes is advisory; changed bytes or a known obligation still block', async t => {
+  const parentDir = await mkdtemp(path.join(tmpdir(), 'late-obligation-'));
+  t.after(() => rm(parentDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const repo = path.join(parentDir, 'repo');
+  await mkdir(repo);
+  const git = (args, input) => execFileSync('git', args, { cwd: repo, input, encoding: 'utf8' }).trim();
+  git(['init', '-q']);
+  const blob = text => git(['hash-object', '-w', '--stdin'], text);
+  const tree = rows => git(['mktree'], rows.join('\n') + '\n');
+  const testBytes = 'assert.equal(row.writes, 0);\n';
+  const previousTree = tree([`100644 blob ${blob(testBytes)}\tstart.test.js`, `100644 blob ${blob('v1\n')}\tcode.js`]);
+  // Same test bytes, different code: the delivery already reviewed this test.
+  const currentTree = tree([`100644 blob ${blob(testBytes)}\tstart.test.js`, `100644 blob ${blob('v2\n')}\tcode.js`]);
+  const editedTree = tree([`100644 blob ${blob(testBytes + 'assert.equal(row.writes2, 0);\n')}\tstart.test.js`, `100644 blob ${blob('v2\n')}\tcode.js`]);
+  const check = overrides => ({ id: 'E1', record_id: 'E-start-1', test_path: 'start.test.js', test_line: 1,
+    test_name: 'restart', behavior_kind: 'internal-test', scenario: 'cold', field: 'writes', unit: 'calls',
+    value_type: 'number', expected: '0', observed: '', verdict: 'not_proven', ...overrides });
+  const evidence = checks => ({ status: 'not_proven', checks, sections: [], provenance: 'base', baseSha: 'head' });
+  const previous = { treeOid: previousTree, blockers: [{ id: 'F-known', rule: 'evidence' }], pendingRechecks: [] };
+  const scope = { repo, treeOid: currentTree, headOid: 'head' };
+  const late = await markLateObligations({ env: process.env, evidenceResult: evidence([check({ field: 'writes2' })]),
+    previous, scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  assert.equal(late.late?.length, 1, JSON.stringify(late.late));
+  assert.deepEqual(late.checks, []);
+  assert.equal(late.status, 'ok');
+  const changedTest = await markLateObligations({ env: process.env, evidenceResult: evidence([check({ field: 'writes2' })]),
+    previous, scope, snapshot: { treeOid: editedTree }, onProgress: () => {} });
+  assert.equal(changedTest.late, undefined, 'edited test bytes keep the obligation blocking');
+  assert.equal(changedTest.checks.length, 1);
+  assert.equal(changedTest.status, 'not_proven');
+  const editedCode = await markLateObligations({ env: process.env, evidenceResult: evidence([check({ field: 'writes2' })]),
+    previous, scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  assert.equal(editedCode.late.length, 1);
+  const unknownTree = await markLateObligations({ env: process.env, evidenceResult: evidence([check({ field: 'writes2' })]),
+    previous: { ...previous, treeOid: '0'.repeat(40) }, scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  assert.equal(unknownTree.late, undefined, 'an unreadable previous tree never grants the advisory path');
+});
+
+test('Only stable identities can be late, and the assertion metric counts changed test sites only', async t => {
+  const parentDir = await mkdtemp(path.join(tmpdir(), 'late-stable-'));
+  t.after(() => rm(parentDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const repo = path.join(parentDir, 'repo');
+  await mkdir(repo);
+  const git = (args, input) => execFileSync('git', args, { cwd: repo, input, encoding: 'utf8' }).trim();
+  git(['init', '-q']);
+  const blob = text => git(['hash-object', '-w', '--stdin'], text);
+  const tree = rows => git(['mktree'], rows.join('\n') + '\n');
+  const testBytes = 'assert.equal(row.writes, 0);\n';
+  const previousTree = tree([`100644 blob ${blob(testBytes)}\tstart.test.js`]);
+  const currentTree = tree([`100644 blob ${blob(testBytes)}\tstart.test.js`, `100644 blob ${blob('v2\n')}\tcode.js`]);
+  const stable = { id: 'E1', record_id: 'E-start-1', test_path: 'start.test.js', test_line: 1, test_name: 'restart',
+    behavior_kind: 'internal-test', scenario: 'cold', field: 'writes', unit: 'calls', value_type: 'number',
+    expected: '0', observed: '', verdict: 'not_proven' };
+  const evidence = checks => ({ status: 'not_proven', checks, sections: [], provenance: 'base', baseSha: 'head' });
+  const scope = { repo, treeOid: currentTree, headOid: 'head' };
+  const previousBlank = { treeOid: previousTree, blockers: [], pendingRechecks: [] };
+  const first = await markLateObligations({ env: process.env, evidenceResult: evidence([stable]), previous: previousBlank,
+    scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  const knownId = first.late[0].id;
+  assert.match(knownId, /^F-[0-9a-f]{24}$/u);
+  // The same measured obligation, already known to the delivery, keeps blocking.
+  const known = await markLateObligations({ env: process.env, evidenceResult: evidence([stable]),
+    previous: { ...previousBlank, blockers: [{ id: knownId, rule: 'evidence' }] }, scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  assert.equal(known.late, undefined);
+  assert.equal(known.checks.length, 1);
+  // Two interchangeable checks share no stable identity: ambiguity is never advisory.
+  const ambiguous = evidence([stable, { ...stable, id: 'E2' }]);
+  const twins = await markLateObligations({ env: process.env, evidenceResult: ambiguous, previous: previousBlank,
+    scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  assert.equal(twins.late, undefined, 'an unstable identity cannot prove it is new');
+  assert.equal(twins.checks.length, 2);
+  // A duplicate last round carried a round-local id; the same identity appearing
+  // once now must stay blocking instead of being mistaken for a new obligation.
+  const beforeTwins = assertionLedger(ambiguous, scope);
+  const onceAfterTwins = await markLateObligations({ env: process.env, evidenceResult: evidence([stable]),
+    previous: { ...previousBlank, assertions: beforeTwins }, scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  assert.equal(onceAfterTwins.late, undefined, 'a known identity stays blocking even when its id changes');
+  assert.equal(onceAfterTwins.checks.length, 1);
+  const dir = path.join(parentDir, 'snapshot');
+  await mkdir(dir);
+  await writeFile(path.join(dir, 'start.test.js'), [
+    "import assert from 'node:assert/strict';", '', '// assert.equal(row.commented, 1);',
+    'const helper = () => row.value;', testBytes.trimEnd(), 'assert.equal(row.writes2, 0);', 't.is(row.flag, true);', '',
+  ].join('\n'));
+  await writeFile(path.join(dir, 'helper.mjs'), 'assert.equal(row.other, 1);\n');
+  assert.equal(await countChangedAssertions({ dir, paths: ['start.test.js'] }), 3, 'only assertion calls count');
+  assert.equal(await countChangedAssertions({ dir, paths: ['helper.mjs', 'start.test.js'] }), 3, 'non-test files add nothing');
+  assert.equal(await countChangedAssertions({ dir, paths: ['deleted.test.js'] }), 0, 'a deleted test adds nothing');
+  // A check that passed in the previous round is not new when it later contradicts.
+  const knownPassing = { ...stable };
+  const passingRound = await markLateObligations({ env: process.env, evidenceResult: evidence([{ ...stable, verdict: 'ok' }]),
+    previous: previousBlank, scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  const ledgerId = assertionLedger(passingRound, scope).entries[0].id;
+  const contradicted = await markLateObligations({ env: process.env,
+    evidenceResult: evidence([{ ...knownPassing, verdict: 'conflict', observed: '1' }]),
+    previous: { ...previousBlank, assertions: { schema: 'review-assertions@1', entries: [{ id: ledgerId }] } },
+    scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  assert.equal(contradicted.late, undefined, 'a known identity that now contradicts still blocks');
+  assert.equal(contradicted.checks.length, 1);
+  assert.equal(contradicted.checks[0].verdict, 'conflict');
+});
 
 function recheckSite(dir, file) {
   const anchor = { path: file, site: assertionSite('assertCounts(row);'), known: { field: 'writes' } };
@@ -113,11 +215,19 @@ test('Linked native evidence: a sibling observation cannot replace a surviving a
   assert.equal(interrupted.response.history.find(row => row.id === required).status, 'not_rechecked');
   const unrelated = await review('unrelated', null, [sibling], { writes2: 0 });
   assert.equal(unrelated.verdict.pass, true);
-  const next = await review('next', 'interrupted', [sibling], { writes2: 0 });
+  // The sibling is unmeasured here: it is a new obligation on test bytes this
+  // delivery already reviewed, so it must be advisory rather than a blocker.
+  const next = await review('next', 'interrupted', [sibling], {});
   assert.equal(next.evidenceCache.hit, false, 'a different set of requirements changes the question');
-  assert.equal(next.verdict.pass, false, 'the current sibling is proven but writes is still missing');
+  assert.equal(next.verdict.pass, false, 'writes is still missing');
   assert.equal(next.response.blockers[0].id, required);
   assert.ok(next.prompt.includes(required));
+  // The sibling is a new obligation on test bytes this delivery already reviewed:
+  // it must travel as an advisory late item, not as a second blocker.
+  assert.equal(next.response.late.length, 1, JSON.stringify(next.response.late));
+  assert.equal(next.response.late[0].measurement.field, sibling.field);
+  assert.equal(next.response.blockers.some(row => row.measurement?.field === sibling.field), false);
+  assert.equal(unrelated.response.late.length, 0, 'without a linked round nothing is late');
   const moved = await review('moved', 'next', [{ ...sibling, test_line: 3 }], { writes2: 0 }, '\n' + source);
   assert.equal(moved.verdict.pass, false);
   assert.equal(moved.response.blockers[0].id, required);

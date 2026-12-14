@@ -97,6 +97,12 @@ test('Given a real staged subset, when a new process resumes BLOCK and continues
   assert.equal(bin, launcher);
   const status = spawnSync(process.execPath, [bin, 'status', id], { cwd, env, encoding: 'utf8' });
   assert.deepEqual(JSON.parse(status.stdout), block);
+  const plan = JSON.parse(spawnSync(process.execPath, [bin, 'plan', id], { cwd, env, encoding: 'utf8' }).stdout);
+  assert.equal(plan.state, 'NEEDS_FIX');
+  assert.equal(plan.deliveryId, id);
+  assert.ok(Array.isArray(plan.steps));
+  assert.match(plan.next, new RegExp(`continue ${id}`, 'u'));
+  assert.ok(JSON.parse(spawnSync(process.execPath, [bin, 'status', id, '--all'], { cwd, env, encoding: 'utf8' }).stdout).findings.length >= 1);
   const retry = run('commit', '--context', '-', '-m', 'new message, same tree');
   assert.deepEqual(JSON.parse(retry.stdout), block);
   assert.doesNotMatch(retry.stderr, /review: delivery/u);
@@ -223,6 +229,32 @@ test('Given an escalated delivery, when a dispute receipt is filed, then continu
   const fresh = JSON.parse(run('continue', block.deliveryId).stdout);
   assert.equal(fresh.state, 'COMMITTED', JSON.stringify(fresh));
   assert.notEqual(fresh.runId, block.runId, 'a fresh dispute receipt earns a new round even on the same tree');
+});
+
+test('Given a correction round, when reading the result, then the delta leads and the full list stays one flag away', async () => {
+  const { shortResult, planResult } = await import('../src/application/author-delivery.mjs');
+  const blocker = (id, status, rule = 'finding') => ({ id, rule, status, paths: ['src/a.mjs'], line: 7, symbol: 'x',
+    expected: 'ok', observed: 'bad', closingCheck: 'fix it', measurement: { field: 'writes' } });
+  const response = {
+    round: 2, verdict: 'BLOCK', actions: ['FIX_CODE'], history: [{ id: 'F-old', status: 'fixed' }], pendingRechecks: [],
+    blockers: [blocker('F-new', 'new'), blocker('F-mid', 'still_present'), blocker('E-1', 'new', 'evidence')],
+    late: [{ id: 'F-late', rule: 'evidence', paths: ['tests/a.test.mjs'], measurement: { field: 'writes' } }],
+  };
+  const record = { id: 'D-' + 'a'.repeat(32), state: 'NEEDS_FIX', runId: 'run-2' };
+  const delta = shortResult(record, response);
+  assert.deepEqual(delta.findings.map(item => item.id).sort(), ['E-1', 'F-new']);
+  assert.equal(delta.unchangedGroups, 1);
+  assert.equal(delta.stillPresent, 1);
+  assert.equal(delta.late, 1);
+  assert.match(delta.next, /continue D-a/u);
+  assert.deepEqual(shortResult(record, response, { all: true }).findings.map(item => item.id).sort(), ['E-1', 'F-mid', 'F-new']);
+  const plan = planResult(record, response);
+  assert.deepEqual(plan.steps.map(step => step.rule), ['finding', 'evidence', 'late']);
+  assert.equal(plan.steps[1].verify, `evidence check --delivery ${record.id}`);
+  assert.equal(plan.steps.at(-1).advisory, true, 'late obligations carry their own advisory step');
+  const escalated = shortResult(record, { ...response, stopAutomatic: true, blockers: [blocker('F-new', 'new')] });
+  assert.equal(escalated.action, 'ESCALATE');
+  assert.match(escalated.next, /change the staged tree or dispute F-new, then continue/u);
 });
 
 test('Given two -m paragraphs, when committing through the launcher, then the stored message keeps subject and body', async t => {

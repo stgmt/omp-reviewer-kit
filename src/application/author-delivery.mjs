@@ -1,5 +1,6 @@
 import { evidenceLineage } from './evidence-lineage.mjs';
 import { compactBlockers } from '../domain/review-response.mjs';
+import { RULES } from '../domain/review-policy.mjs';
 import { PluginInstallerService } from './installer-service.mjs';
 import path from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
@@ -28,7 +29,11 @@ function argumentError(reason) {
 
 export function parseDelivery(args) {
   const [command, ...rest] = args;
-  if (['resume', 'status'].includes(command) && rest.length <= 1) return { command, id: rest[0] };
+  if (['resume', 'status', 'plan'].includes(command)) {
+    const all = command !== 'plan' && rest.includes('--all');
+    const ids = rest.filter(token => token !== '--all');
+    if (ids.length <= 1 && (command !== 'plan' || !all)) return { command, id: ids[0], all };
+  }
   if (command === 'dispute') {
     const file = rest[2] === '--evidence' ? rest[3] : rest[2]?.startsWith('--evidence=') ? rest[2].slice('--evidence='.length) : undefined;
     const shapeOk = rest[2] === '--evidence' ? rest.length === 4 : rest.length === 3;
@@ -81,21 +86,77 @@ function commit(repo, env, record) {
   });
 }
 
-export function shortResult(record, response) {
+// A correction round is read as a delta: what changed since the last round.
+// The full list stays one command away, so an unchanged blocker is never
+// silently dropped and never costs the caller a paragraph of repetition.
+const DELTA_STATUSES = new Set(['new', 'new_scope', 'introduced_by_fix', 'missed_previous_round', 'disputed']);
+
+export function shortResult(record, response, { all = false } = {}) {
   const base = { deliveryId: record.id, state: record.state, runId: record.runId };
   if (record.commit) return { ...base, commit: record.commit };
   if (record.state === 'INTERRUPTED') return { ...base, reason: record.reason, action: record.canResume ? 'RESUME' : 'ESCALATE', verdict: record.reviewVerdict };
   if (!response) return { ...base, action: record.state === 'RUNNING' ? 'WAIT' : 'ESCALATE' };
-  const findings = compactBlockers(response);
   const count = status => response.blockers.filter(item => item.status === status).length;
-  const action = response.stopAutomatic ? 'ESCALATE' : response.actions?.[0] ?? 'ESCALATE';
-  return { ...base, round: response.round, verdict: response.verdict, action,
+  const delta = {
+    round: response.round,
+    new: count('new'), introducedByFix: count('introduced_by_fix'), stillPresent: count('still_present'),
     fixed: response.history?.filter(item => item.status === 'fixed').length ?? 0,
-    notRechecked: response.pendingRechecks?.length ?? 0,
-    new: count('new'), stillPresent: count('still_present'), missed: count('missed_previous_round'),
+    notRechecked: response.pendingRechecks?.length ?? 0, late: response.late?.length ?? 0,
+  };
+  const started = !response.history?.length;
+  const selected = all || started ? response : { ...response, blockers: response.blockers.filter(item => DELTA_STATUSES.has(item.status)) };
+  const findings = compactBlockers(selected);
+  const totalGroups = all ? findings.length : compactBlockers(response).length;
+  const action = response.stopAutomatic ? 'ESCALATE' : response.actions?.[0] ?? 'ESCALATE';
+  const next = response.stopAutomatic
+    ? `change the staged tree or dispute ${response.blockers[0]?.id ?? '<findingId>'}, then continue ${record.id}`
+    : `continue ${record.id}`;
+  return { ...base, round: response.round, verdict: response.verdict, action,
+    delta,
+    fixed: delta.fixed, notRechecked: delta.notRechecked, new: delta.new, stillPresent: delta.stillPresent,
+    missed: count('missed_previous_round'), late: delta.late,
     newOnUnchangedTests: response.blockers.filter(item => item.status === 'new' && item.origin?.kind === 'unchanged_test').length,
-    remaining: response.blockers.length, unresolved: response.unresolved.length,
-    groups: findings.length, findings, next: action === 'ESCALATE' ? null : 'continue', details: `result ${record.runId}` };
+    remaining: response.blockers.length, unresolved: (response.unresolved ?? []).length,
+    groups: findings.length, unchangedGroups: Math.max(0, totalGroups - findings.length),
+    findings, next, plan: `plan ${record.id}`,
+    // `result` always returns the whole answer; `--all` belongs to status/resume.
+    details: `result ${record.runId}` };
+}
+
+const PLAN_RULES = ['finding', 'coverage', 'maintainability', 'evidence', 'context', 'budget', 'procedural'];
+
+// One ordered checklist from the last answer: what to do first, where, and
+// how to verify it locally. Presentation only — every item is a blocker the
+// host already decided, nothing here can pass or fail a commit.
+export function planResult(record, response) {
+  if (!response) return { ...shortResult(record, response), steps: [] };
+  const steps = [];
+  for (const rule of PLAN_RULES) {
+    const items = response.blockers.filter(item => item.rule === rule);
+    if (!items.length) continue;
+    const step = { action: RULES[rule]?.action ?? 'FIX_CODE', rule, count: items.length,
+      items: items.slice(0, 5).map(item => ({
+        id: item.id, path: item.paths?.[0] ?? null, line: item.line ?? null,
+        field: item.measurement?.field ?? item.symbol ?? null,
+        expected: item.expected ?? null, closingCheck: item.closingCheck ?? null,
+      })) };
+    if (rule === 'evidence') step.verify = `evidence check --delivery ${record.id}`;
+    steps.push(step);
+  }
+  if (response.late?.length) {
+    steps.push({ action: 'REVIEW_LATE', rule: 'late', count: response.late.length, advisory: true,
+      items: response.late.slice(0, 5).map(item => ({ id: item.id, path: item.paths?.[0] ?? null, field: item.measurement?.field ?? item.symbol ?? null })),
+      note: 'measured obligations the review raised after these test bytes were already reviewed; advisory, not blocking' });
+  }
+  const first = steps[0];
+  const base = shortResult(record, response, { all: false });
+  return {
+    ...base,
+    steps,
+    // The escalated follow-up is the same sentence shortResult already built.
+    next: response.stopAutomatic ? base.next : `${first ? `${first.action.toLowerCase()} then ` : ''}continue ${record.id}`,
+    totals: { steps: steps.length, blockers: response.blockers.length },
+  };
 }
 
 async function finish({ repo, env, store }, record, success) {
@@ -131,22 +192,23 @@ function verifiedEntry(repo, hook) {
   return hookBodyDigest(text) === hookBodyDigest(readFileSync(shipped, 'utf8'));
 }
 
-async function compatibleBase(repo, env, prior, scope) {
+async function compatibleBase(env, prior, scope) {
   if (prior.headOid === scope.headOid) return true;
   if (prior.state !== 'NEEDS_FIX') return false;
-  return (await evidenceLineage({ repo, env, fromHead: prior.headOid, toHead: scope.headOid })).ok;
+  return (await evidenceLineage({ repo: scope.repo, env, fromHead: prior.headOid, toHead: scope.headOid })).ok;
 }
 
 // A change of path set needs an explicit delivery and fresh intent. Never
 // select by time: an evidence commit is often newer than the actual code.
-export async function compatibleDeliveries(repo, env, scope) {
+export async function compatibleDeliveries(env, scope) {
+  const repo = scope.repo;
   const ref = scope.headOid ? git(repo, env, 'rev-parse', '--symbolic-full-name', 'HEAD') : git(repo, env, 'symbolic-ref', 'HEAD');
   if (ref === 'HEAD') return [];
   const candidates = [];
   for (const prior of await deliveryStore(repo, env).pending(ref)) {
     if (prior.paths.length !== scope.paths.length || scope.paths.some(p => !prior.paths.includes(p))) continue;
     if (prior.state !== 'NEEDS_FIX' && prior.treeOid !== scope.treeOid) continue;
-    if (await compatibleBase(repo, env, prior, scope)) candidates.push(prior.id);
+    if (await compatibleBase(env, prior, scope)) candidates.push(prior.id);
   }
   return candidates;
 }
@@ -162,7 +224,7 @@ async function attempt(input, request, prior) {
   const id = prior?.id ?? request.id;
   if (!scope.paths.length) throw new Error('No staged changes');
   let resumeInputs = false;
-  if (prior && (prior.ref !== ref || !await compatibleBase(repo, env, prior, scope))) throw new Error('HEAD_CHANGED');
+  if (prior && (prior.ref !== ref || !await compatibleBase(env, prior, scope))) throw new Error('HEAD_CHANGED');
   if (prior?.state === 'INTERRUPTED') {
     if (!prior.canResume || indexLockExists(repo)) return { ...shortResult(prior), action: 'ESCALATE' };
     if (scope.treeOid !== prior.treeOid) throw new Error('INDEX_CHANGED: start a new delivery with explicit context');
@@ -218,7 +280,7 @@ async function attempt(input, request, prior) {
   }
   if (!prior) {
     const candidates = [];
-    for (const candidate of await compatibleDeliveries(repo, env, scope)) {
+    for (const candidate of await compatibleDeliveries(env, scope)) {
       if (!explicitTask || (await store.read(candidate)).context.task_id === explicitTask) candidates.push(candidate);
     }
     if (candidates.length) return { state: 'REFUSED', reason: candidates.length > 1 ? 'AMBIGUOUS_DELIVERY' : 'OPEN_DELIVERY',
@@ -298,14 +360,18 @@ export async function authorDelivery(input) {
         return { state: 'RECEIVED', deliveryId: record.id, receipt, action: source.stopAutomatic ? 'ESCALATE' : 'RESUME' };
       } finally { await lease.release(); }
     }
+    if (request.command === 'plan') {
+      const response = record.runId && record.state === 'NEEDS_FIX' ? await loadResponse({ repo, env, runId: record.runId }) : null;
+      return planResult(record, response);
+    }
     if (record.state === 'RUNNING') return runningStatus(input, store, record);
     const response = record.runId && record.state === 'NEEDS_FIX' ? await loadResponse({ repo, env, runId: record.runId }) : null;
-    return shortResult(record, response);
+    return shortResult(record, response, { all: request.all });
   }
   const continuing = request.command === 'continue';
   if (continuing && !request.id) {
     const scope = await captureStagedScope({ repo, env });
-    const ids = await compatibleDeliveries(repo, env, scope);
+    const ids = await compatibleDeliveries(env, scope);
     if (ids.length !== 1) return { state: 'REFUSED', reason: ids.length ? 'AMBIGUOUS_DELIVERY' : 'NO_COMPATIBLE_DELIVERY', candidates: ids };
     request.id = ids[0];
     request.selectedTree = scope.treeOid;

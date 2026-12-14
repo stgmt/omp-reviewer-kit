@@ -7,7 +7,7 @@ import { runsRootDir } from './review-run-store.mjs';
 import { externalStorage, repoIdentity } from './repo-identity.mjs';
 import { writeJsonAtomic } from './atomic-json-file.mjs';
 
-const COMMANDS = new Set(['--commit', '--continue', '--resume', '--delivery-status', '--dispute']);
+const COMMANDS = new Set(['--commit', '--continue', '--resume', '--delivery-status', '--plan', '--dispute']);
 const STATES = new Set(['COMMITTED', 'RUNNING', 'BUSY', 'INTERRUPTED', 'REFUSED', 'NEEDS_FIX', 'RECEIVED']);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const root = env => path.join(runsRootDir({ env }), 'author-events');

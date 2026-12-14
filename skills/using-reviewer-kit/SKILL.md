@@ -15,7 +15,7 @@ Stage only intended paths. Run `node .omp/review-kit/run-review.mjs [--repo <roo
    {"delivery":"complete","intent":{"status":"known","checks":[{"kind":"requirement","text":"Reject empty names","source":"owner request"}]}}
    ```
 
-2. **BLOCK:** read `result <runId>`. Test and stage your fix, then use `continue [deliveryId] [--context <file|->] [-m <message>]` to link the previous run. Supply context again if intent, focus, evidence or scope changed. Keep the original delivery ID when making a separate evidence commit. Stop on ESCALATE.
+2. **BLOCK:** read `result <runId>` and `plan <deliveryId>` (an ordered checklist: code, tests, record rows with their local verify command, late advisories). The answer is a delta — `delta.new/stillPresent/fixed`, changed findings only; `status <deliveryId> --all` returns everything. Test and stage your fix, then use `continue [deliveryId] [--context <file|->] [-m <message>]` to link the previous run. Supply context again if intent, focus, evidence or scope changed. Keep the original delivery ID when making a separate evidence commit. ESCALATE replays only unchanged bytes: change the staged tree or dispute a finding, then continue.
 3. **Interrupted:** `resume [deliveryId]` reads durable state. Check the worktree and delivery before continuing. WAIT means leave the owner running. Only COMMITTED with a SHA proves Git succeeded.
 4. **Dispute:** `dispute <deliveryId> <findingId> --evidence <file|->` takes the object below. Keep the receipt and continue the same delivery.
 
@@ -24,6 +24,8 @@ Stage only intended paths. Run `node .omp/review-kit/run-review.mjs [--repo <roo
 If plain `git commit` stops at `CONTEXT_REQUIRED`, review did not start. Check the index, then use `commit --context <file|-> -m <message>`; the pre-commit hook does not know your message.
 
 Use `requirements` for rules and `prepare` for the frozen request. Name the source of each requirement or prohibition; when no agreement is accessible, set `intent.status` to `unknown` and explain why. Optional `evidence_ids` identify sections of the base records, not proof. Verify suggested context against the staged change.
+
+`prepare` also reports the review unit: the measured comfortable size of one change (`OMP_REVIEW_KIT_MAX_UNIT`, default 10 paths / 200 KB / 40 assertion sites) with a split grouped by intent. A change far above it will cost a long round and many evidence obligations; prefer the split. The unit only refuses when the owner sets `OMP_REVIEW_KIT_ENFORCE_UNIT=1`.
 
 Read coveragePlan in `prepare`: test the relevant caller, deleted behavior, unusual inputs and second execution. Advisory leads are not proof. Optional `preview-coverage --context <file|->` spends model work on required evidence checks and the Scout. Matching stages can be reused; the hook still decides admission.
 
@@ -134,12 +136,16 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
   ids (`E-<slug>-<n>`) the verifier will see. `preflight [--context <file|->]` checks evidence, the diff budget and optional context. Read `actions`, `notChecked` and `ok`. Readiness is not PASS.
 - `evidence not proven: <ids>`, `evidence contradicted: <ids>` or `evidence reconciliation
   not proven: <reason>` — a full review ran and the base records do not prove (or contradict) a
-  staged test's expected behaviour; there may be zero code findings. The host prints up to
-  twelve `review: evidence <id> ...` lines (test path and line, and why; any further checks
-  are counted in one more line), and the report's `### Evidence` section carries expected
-  vs observed. The fix is the same
-  evidence-first sequence as above: measure, update the records and the manifest `sha256`,
-  commit only the evidence files first (before a merge commit), then repeat the original commit.
+  staged test's expected behaviour; there may be zero code findings. The host groups checks that
+  share a cause into one `review: evidence N check(s) not proven - <cause>; ids: …` line (a lone
+  check keeps its own line), and the report's `### Evidence` section carries expected
+  vs observed. Before spending a round, run the model-free dry run:
+  `node .omp/review-kit/run-review.mjs evidence check --delivery <deliveryId>` — it reads the
+  working-tree records and manifest, reports `proven | not_proven | conflict | uncheckable` per
+  obligation, and prints the exact JSON row to add (typed per `value_type`). Fill the templates,
+  then commit only the evidence files first (before a merge commit) and repeat the original
+  commit. An obligation raised late, after this delivery already reviewed identical test bytes,
+  is advisory (`late`): listed in the answer and in `plan`, never blocking.
   Staging the updated records together with the change cannot work — the review reads HEAD.
   Records sections are matched by stable id, and a section may declare its behaviour kind with a
   `Behavior: internal-test|external-provider|deployment-execution` line. An `internal-test`

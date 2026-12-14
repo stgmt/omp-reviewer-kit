@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-14
+### Added
+- `evidence check --delivery <id>|--run <runId> [--records <path>]`: a model-free dry run of the evidence gate. It reads the working-tree manifest and records, hashes the records exactly as the gate hashes the base blob, runs the same matcher over the record index, and prints per obligation `proven | conflict | not_proven | uncheckable` plus a ready JSONL row template (internal-test, external-provider and deployment-execution shapes, typed per `value_type`). Seconds instead of the 5–10 minutes a model round costs, so an author can verify rows before spending one. An answer that predates the measurement identity says so instead of reporting a false green.
+- `plan [deliveryId]`: one ordered checklist built from the last answer — fix code, add tests, add evidence rows (with the local verify command), then late advisories. Presentation only: every item is a blocker the host already decided.
+- Evidence blockers now carry a machine-readable `measurement` (`recordId`, `scenario`, `field`, `unit`, `valueType`, `testName`, `behavior`), so a template or a local dry run is exact instead of inferred from prose.
+- Review unit (`OMP_REVIEW_KIT_MAX_UNIT`, default `10/200/40` paths/KB/assertion sites): the measured comfortable size of one review. `prepare`/`preflight` report `unit` with a load-aware split suggestion grouped by intent and packed by paths and bytes; the host prints it once. Advisory by default; `OMP_REVIEW_KIT_ENFORCE_UNIT=1` makes it refuse like the diff budget, with `review-unit-too-large` and the same split.
+- Late obligations: an evidence obligation the model raises *after* the same delivery already reviewed identical test bytes is advisory — listed in the response (`late`), in `plan`, and in the report notes, but never counted as a blocker and never reopening accepted work. Changed test bytes, an unreadable previous tree or a known obligation keep it blocking.
+
+### Changed
+- `status`, `resume` and `continue` report a delta by default: `delta.new`, `delta.introducedByFix`, `delta.stillPresent`, `delta.fixed`, `delta.notRechecked`, `delta.late`; `findings` lists only what changed since the previous round, `unchangedGroups` counts the rest, and `status <id> --all` returns the full list. An unchanged blocker is never dropped, only not repeated.
+- `next` on ESCALATE is a real instruction again (`change the staged tree or dispute <id>, then continue <deliveryId>`) instead of `null`, matching the 0.43.2 unfreeze.
+- Evidence notes on stderr group obligations that share a reason into one line with their ids and count, so a 60-check refusal reads as a few causes instead of a wall; stage failures and infrastructure diagnostics stay verbatim.
+
 ## [0.43.2] - 2026-12-14
 ### Fixed
 - An escalated delivery (`stopAutomatic` after two rounds without progress, action ESCALATE) no longer freezes forever: `continue` replays the verdict only while the staged tree is unchanged and no dispute receipt is new. A changed staged tree or a fresh dispute earns a new review round, whose own response recomputes progress. Before, `continue` returned the frozen verdict regardless of staged fixes while `commit` was refused by the still-open delivery — a deadlock a real session hit with both its code and evidence deliveries escalated.
