@@ -4002,7 +4002,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bee1c6060cd9214876006f1606e95451f0958f08528488185c9228c8cf7b22f6",
-      "testHash": "4fbcf5dda879f4be08e67dd3c26502bfc60102fa8d94bc976ecdf1b0578660c7"
+      "testHash": "a0b39cecd6b77f7743dbe6ae26576dea9bcbfdf1689aaf48a19015b8db0c72bf"
     },
     "deliver-release-marker-accepted": {
       "testFile": "tests/deliver.test.mjs",
@@ -4011,7 +4011,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b586125327aca66e13fcdb5efe4c57252c35452bdd78c3ca4351fdee6c1619cd",
-      "testHash": "4fbcf5dda879f4be08e67dd3c26502bfc60102fa8d94bc976ecdf1b0578660c7"
+      "testHash": "a0b39cecd6b77f7743dbe6ae26576dea9bcbfdf1689aaf48a19015b8db0c72bf"
     },
     "layout-deliver-not-required": {
       "testFile": "tests/layout-required.test.mjs",
@@ -4038,7 +4038,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ba4edee19eb4cffe5bb9f06a1b76f7ea76c06cbf0bcce0eb8cebfa2ff276e843",
-      "testHash": "4fbcf5dda879f4be08e67dd3c26502bfc60102fa8d94bc976ecdf1b0578660c7"
+      "testHash": "a0b39cecd6b77f7743dbe6ae26576dea9bcbfdf1689aaf48a19015b8db0c72bf"
     },
     "hook-legacy-marker-not-owned": {
       "testFile": "tests/hook-ownership.test.mjs",
