@@ -56,6 +56,133 @@ test('Given a clean fix round, when the same tree continues, then status calls f
   assert.equal(git('rev-list', '--all', '--count'), '1');
 });
 
+test('Given an open blocked delivery, when a fresh commit collides then close abandons it and the same staged tree can start fresh', t => {
+  const { run, git, cwd } = installed(t);
+  const block = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  assert.equal(block.state, 'NEEDS_FIX');
+  // A changed staged tree is a new snapshot, so the fresh commit reaches the open-delivery
+  // refusal instead of replaying the blocked answer for the unchanged one.
+  writeFileSync(path.join(cwd, 'app.js'), 'export const value = 3;\n');
+  git('add', 'app.js');
+  const collision = run('commit', '--context', '-', '-m', 'one line');
+  assert.equal(collision.status, 1);
+  const refused = JSON.parse(collision.stdout);
+  assert.equal(refused.reason, 'OPEN_DELIVERY');
+  assert.equal(refused.next, `continue or close ${block.deliveryId}`);
+  const closed = run('close', block.deliveryId);
+  assert.equal(closed.status, 0, closed.stderr || closed.stdout);
+  assert.equal(JSON.parse(closed.stdout).state, 'CLOSED');
+  const status = JSON.parse(run('status', block.deliveryId).stdout);
+  assert.equal(status.state, 'CLOSED');
+  assert.equal(status.action, 'CLOSED');
+  assert.match(status.next, /^commit --context/u);
+  // Closing twice is idempotent, and a dispute on a closed delivery is a structured refusal.
+  assert.equal(run('close', block.deliveryId).status, 0);
+  const dispute = run('dispute', block.deliveryId, 'F-x', '--evidence', '-');
+  assert.equal(dispute.status, 1);
+  assert.equal(JSON.parse(dispute.stdout).reason, 'DELIVERY_CLOSED');
+  // The identical staged tree now starts a fresh delivery instead of replaying the closed one.
+  const fresh = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  assert.equal(fresh.state, 'NEEDS_FIX', JSON.stringify(fresh));
+  assert.notEqual(fresh.deliveryId, block.deliveryId);
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+  const missing = run('close', 'D-' + 'e'.repeat(32));
+  assert.equal(missing.status, 1);
+  assert.equal(JSON.parse(missing.stdout).reason, 'NO_SUCH_DELIVERY');
+});
+
+test('Given committed, running and lease-held deliveries, when closing, then close refuses and the records stay untouched', async t => {
+  const { run, cwd, env } = installed(t);
+  const block = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  const store = deliveryStore(cwd, env);
+  const record = await store.read(block.deliveryId);
+  await store.save({ ...record, state: 'COMMITTED', commit: 'a'.repeat(40) });
+  const committed = run('close', block.deliveryId);
+  assert.equal(committed.status, 1);
+  assert.equal(JSON.parse(committed.stdout).reason, 'DELIVERY_COMMITTED');
+  assert.equal((await store.read(block.deliveryId)).state, 'COMMITTED');
+  const runningId = 'D-' + 'b'.repeat(32);
+  await store.save({ ...record, id: runningId, state: 'RUNNING' });
+  const running = run('close', runningId);
+  assert.equal(running.status, 1);
+  const busy = JSON.parse(running.stdout);
+  assert.equal(busy.state, 'BUSY');
+  assert.equal(busy.action, 'WAIT');
+  assert.equal((await store.read(runningId)).state, 'RUNNING');
+  const lease = await store.claim(runningId);
+  assert.ok(lease.release, 'the test holds the delivery lease');
+  try {
+    const held = run('close', runningId);
+    assert.equal(held.status, 1);
+    assert.equal(JSON.parse(held.stdout).state, 'BUSY');
+    assert.equal((await store.read(runningId)).state, 'RUNNING');
+  } finally { await lease.release(); }
+});
+
+test('Given a closed delivery, when the identical staged tree commits again, then the closed snapshot owner is superseded by a fresh delivery', t => {
+  const { run, git } = installed(t);
+  const block = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  assert.equal(block.state, 'NEEDS_FIX');
+  assert.equal(run('close', block.deliveryId).status, 0);
+  const fresh = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  assert.equal(fresh.state, 'NEEDS_FIX', JSON.stringify(fresh));
+  assert.notEqual(fresh.deliveryId, block.deliveryId);
+  assert.equal(git('rev-list', '--all', '--count'), '0');
+});
+
+test('Given a closed delivery and a moved HEAD, when continued, then it answers CLOSED instead of HEAD_CHANGED', t => {
+  const { run, git, cwd } = installed(t);
+  const block = JSON.parse(run('commit', '--context', '-', '-m', 'one line').stdout);
+  assert.equal(run('close', block.deliveryId).status, 0);
+  writeFileSync(path.join(cwd, 'other.js'), 'export const other = 1;\n');
+  git('add', 'other.js');
+  git('commit', '--no-verify', '-q', '-m', 'unrelated');
+  const cont = run('continue', block.deliveryId);
+  assert.equal(cont.status, 0, cont.stderr || cont.stdout);
+  const parsed = JSON.parse(cont.stdout);
+  assert.equal(parsed.state, 'CLOSED');
+  assert.equal(parsed.action, 'CLOSED');
+  assert.match(parsed.next, /^commit --context/u);
+});
+
+test('Given evidence blockers of each cause, when classified, then counts name why they stand', async () => {
+  const { evidenceBlockerCause, evidenceCauses } = await import('../src/application/author-delivery.mjs');
+  assert.equal(evidenceBlockerCause({ disposition: 'conflict' }), 'measured-differs');
+  assert.equal(evidenceBlockerCause({ observed: 'no exact recheck of F-1: writes (1)', evidence: null }), 'no-recheck');
+  assert.equal(evidenceBlockerCause({ observed: 'no matching measurement for F-1: writes (1)', evidence: null }), 'no-matching-row');
+  assert.equal(evidenceBlockerCause({ observed: 'x', expected: 'y', evidence: 'row', measurement: { recordId: null } }), 'no-section-match');
+  assert.equal(evidenceBlockerCause({ observed: 'x', expected: 'y', evidence: 'row', measurement: { recordId: 'E-1' } }), 'no-matching-row');
+  assert.equal(evidenceBlockerCause({ observed: 'y', expected: 'y', evidence: 'row', measurement: { recordId: 'E-1' } }), 'no-matching-row');
+  assert.deepEqual(evidenceCauses([
+    { rule: 'evidence', disposition: 'conflict' },
+    { rule: 'evidence', observed: 'no exact recheck of F-1: writes (1)', evidence: null },
+    { rule: 'finding', disposition: 'conflict' },
+  ]), { 'measured-differs': 1, 'no-recheck': 1 });
+});
+
+test('Given evidence blockers in a stored answer, when status and plan are built, then causes count the full list and stay absent without evidence blockers', async () => {
+  const { shortResult, planResult } = await import('../src/application/author-delivery.mjs');
+  const record = { id: 'D-' + 'a'.repeat(32), state: 'NEEDS_FIX', runId: 'run-1' };
+  const base = { round: 2, verdict: 'BLOCK', actions: ['FIX_CODE'], history: [{ id: 'F-0', status: 'fixed' }], pendingRechecks: [], unresolved: [], late: [] };
+  const evidence = (index, overrides) => ({ id: `F-${index}`, rule: 'evidence', status: 'new', paths: ['tests/a.test.mjs'], line: 1,
+    expected: '0', observed: '0', evidence: 'row', disposition: 'not_proven',
+    measurement: { recordId: 'E-a-1', scenario: 'cold', field: 'writes', unit: '1', valueType: 'number', testName: 'T', behavior: 'internal-test', missingFields: ['writes'] },
+    ...overrides });
+  const response = { ...base, blockers: [
+    evidence(1, { status: 'still_present', disposition: 'conflict', observed: '3' }),
+    evidence(2, { observed: 'no exact recheck of F-2: writes (1)', evidence: null, measurement: { recordId: null, scenario: 'cold', field: 'writes', unit: '1', valueType: 'number', testName: 'T', behavior: 'internal-test', missingFields: ['writes'] } }),
+  ] };
+  const status = shortResult(record, response);
+  assert.equal(status.findings.some(row => row.id === 'F-1'), false, 'the delta still hides unchanged wording');
+  assert.deepEqual(status.evidenceCauses, { 'measured-differs': 1, 'no-recheck': 1 }, 'causes count the full blocker list, not the delta');
+  const plan = planResult(record, response);
+  const step = plan.steps.find(row => row.rule === 'evidence');
+  assert.deepEqual(step.causes, { 'measured-differs': 1, 'no-recheck': 1 });
+  const findingOnly = { ...base, blockers: [{ id: 'F-9', rule: 'finding', status: 'new', paths: ['src/a.mjs'], line: 1, expected: 'x', observed: 'y' }] };
+  assert.equal('evidenceCauses' in shortResult(record, findingOnly), false);
+  assert.equal(planResult(record, findingOnly).steps.some(row => 'causes' in row), false);
+});
+
 test('Given a repository with no delivery yet, when asking status or plan, then it is an empty state with a next command and exit 0', t => {
   const { run, git } = fixture(t);
   for (const args of [['status'], ['plan'], ['resume']]) {
@@ -241,12 +368,15 @@ test('Given Git-shaped author arguments, when parsing, then paragraphs join and 
     { command: 'commit', id: undefined, file: 'ctx.json', message: 'msg' });
   assert.equal(parseDelivery(['continue', '-m', 'subject', '--message=body']).message, 'subject\n\nbody');
   assert.equal(parseDelivery(['dispute', 'D-1', 'F-1', '--evidence=ev.json']).file, 'ev.json');
+  assert.equal(parseDelivery(['close', 'D-' + 'a'.repeat(32)]).command, 'close');
   const refused = args => { try { parseDelivery(args); } catch (error) { return error; } throw new Error('accepted'); };
   assert.match(refused(['commit', '--context', 'ctx.json']).message, /requires -m/u);
   assert.match(refused(['commit', '-m', 'msg']).message, /requires --context/u);
   assert.match(refused(['commit', '--context', 'ctx.json', '-m']).message, /Missing value for -m/u);
   assert.match(refused(['commit', '--context', 'ctx.json', '-m', 'msg', '--json']).message, /Unknown option --json/u);
   assert.match(refused(['commit', '--context', 'a', '--context', 'b', '-m', 'msg']).message, /Duplicate --context/u);
+  assert.match(refused(['close']).message, /close requires/u);
+  assert.match(refused(['close', 'D-1']).message, /close requires/u);
   for (const args of [['commit'], ['dispute', 'D-1']]) assert.match(refused(args).next, /commit --context/u);
 });
 

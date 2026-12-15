@@ -120,6 +120,18 @@ test('Given retries, repeated status and a foreign repository, the CLI reports o
   for (const file of files) assert.doesNotMatch(file + await readFile(path.join(events, file), 'utf8'), /private|foreign/);
 });
 
+test('Given a close invocation, when the event is recorded and read back, then the command and CLOSED state survive', async t => {
+  const { recordAuthorEvent, readAuthorEvents } = await import('../src/infra/author-metrics.mjs');
+  const { env, repo } = await isolated(t);
+  const started = Date.now() - 1000;
+  await recordAuthorEvent({ repo, env, args: ['close', 'D-' + 'a'.repeat(32)],
+    result: { state: 'CLOSED', deliveryId: 'D-' + 'a'.repeat(32) }, startedAt: started, now: () => started + 50 });
+  const rows = await readAuthorEvents({ repo, env, now: started + 100 });
+  assert.equal(rows.length, 1, JSON.stringify(rows));
+  assert.equal(rows[0].command, '--close');
+  assert.equal(rows[0].state, 'CLOSED');
+});
+
 test('Given duplicated rolling previews across lanes, only unambiguous successful reads and cumulative reported cost count, without persisting any preview identity', async t => {
   const { env, repo } = await isolated(t);
   const run = createRunRecorder({ repo, env });

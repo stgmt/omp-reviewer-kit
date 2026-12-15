@@ -127,6 +127,8 @@ On a repository with no delivery yet, `status`, `plan` and `resume` answer `stat
 
 A linked correction of a blocked delivery runs as a **fix round** when the difference from the last reviewed tree is small and self-contained (at most 8 paths and 300 KB, no evidence path, no test change while evidence is active, no open evidence blockers or unresolved causes). A fix round reviews only that difference and can never PASS: a clean one answers `BLOCK` with `fixRoundScope.requiresFullReview: true` and `action: "FULL_REVIEW"`; the next `continue` on the same staged tree runs the full review, which is the only source of PASS. Set `OMP_REVIEW_KIT_FIX_ROUND=off` to always run full rounds.
 
+Evidence blockers are grouped by cause in `status`/`plan` (`evidenceCauses`: `no-recheck`, `no-section-match`, `no-matching-row`, `measured-differs`), and a carried evidence obligation the model does not re-answer is rechecked deterministically against the base rows before it can block again — the kit's own dimensionless unit sentinel (`"1"`) no longer defeats a row that carries a real unit locator. `close <deliveryId>` abandons a stuck delivery so a fresh commit can start; it only retires the record and never authorizes a commit.
+
 To challenge a finding on the same frozen snapshot, use `dispute <deliveryId> <findingId> --evidence <file|->` with this JSON:
 
 ```json

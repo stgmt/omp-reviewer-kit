@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { readFile, realpath } from 'node:fs/promises';
 import { assertionLedger, assertionSite } from '../../domain/review-assertions.mjs';
+import { reconcileAcrossSections } from './manifest.mjs';
 
 export { openAssertions } from '../../domain/review-response.mjs';
 
@@ -20,7 +21,7 @@ export function rememberAssertions(response, required, checks) {
     const site = assertionSite(check?.assertion);
     if (!site || check.assertion.length >= 200) continue;
     const known = {};
-    for (const key of ['test_name', 'behavior_kind', 'scenario', 'subject', 'provider', 'operator', 'field', 'value_type', 'unit', 'expected']) {
+    for (const key of ['test_name', 'behavior_kind', 'scenario', 'subject', 'provider', 'operator', 'field', 'value_type', 'unit', 'expected', 'missing_fields']) {
       if (check[key] !== undefined && check[key] !== '') known[key] = check[key];
     }
     const anchor = { path: check.test_path, site, known };
@@ -51,7 +52,7 @@ async function sites(dir, file) {
   }
 }
 
-export async function requireAssertions(evidence, required, scope, dir) {
+export async function requireAssertions(evidence, required, scope, dir, base = {}) {
   if (!required.length || evidence.incomplete) return evidence;
   const { entries } = assertionLedger(evidence, scope);
   const current = new Map(entries.map((entry, i) => [entry.id, i]));
@@ -59,7 +60,37 @@ export async function requireAssertions(evidence, required, scope, dir) {
   const files = new Map();
   const reserved = new Set(required.map(item => item.id));
   const available = new Set(entries.filter(entry => entry.verified && !reserved.has(entry.id)));
-  for (const { id, identity: fact, line, anchor } of required) {
+  // A carried obligation the model did not re-answer is still answerable by the host: the
+  // stored identity states the question, and the base rows state the measurement. The check is
+  // rebuilt from that identity (unit included, so the ledger identity is unchanged) and settled
+  // by the same matcher the gate uses. Null means no deterministic answer was possible here.
+  const deterministic = ({ id, path, line, site, known, missingFields, ambiguous = false }) => {
+    const sections = Array.isArray(base.sections) ? base.sections.filter(section => section?.observations?.length) : [];
+    // Two interchangeable model answers still cannot prove one site: ambiguity in the model's
+    // own responses is a question the host must not answer around. Omission is different.
+    if (ambiguous || !sections.length || !known?.scenario || !known?.field || !known?.unit) return null;
+    // Extra missing fields from the original check are part of the question: one measured
+    // field must not settle a check that admitted more were missing.
+    const missing = [...new Set([known.field, ...(Array.isArray(known.missing_fields) ? known.missing_fields : []),
+      ...(Array.isArray(missingFields) ? missingFields : [])])];
+    const check = {
+      id, verdict: 'ok', test_path: path, test_line: site?.test_line ?? line,
+      assertion: site?.assertion,
+      test_name: known.test_name, scenario: known.scenario, behavior_kind: known.behavior_kind,
+      subject: known.subject, provider: known.provider, field: known.field,
+      operator: known.operator, value_type: known.value_type,
+      expected: known.expected === undefined ? undefined : String(known.expected),
+      unit: known.unit, missing_fields: missing,
+    };
+    if (known.expected === undefined) return null;
+    const settled = reconcileAcrossSections(check, base);
+    if (settled.verdict === 'ok' || settled.verdict === 'conflict'
+      || (settled.verdict === 'not_proven' && /does not settle/u.test(String(settled.reason ?? '')))) {
+      return { ...settled, assertion: site?.assertion ?? settled.assertion, test_line: site?.test_line ?? settled.test_line };
+    }
+    return { ...check, verdict: 'not_proven', reason: `no matching measurement for ${id}: ${known.field} (${known.unit})` };
+  };
+  for (const { id, identity: fact, line, anchor, missingFields } of required) {
     const i = current.get(id);
     if (i !== undefined && (entries[i].verified || entries[i].verdict !== 'ok')) continue;
     const target = anchor ?? fact;
@@ -70,20 +101,39 @@ export async function requireAssertions(evidence, required, scope, dir) {
     if (anchor) {
       const matches = [...available].filter(entry => entry.identity.path === anchor.path && entry.identity.site === anchor.site
         && (fact ? JSON.stringify(entry.identity) === JSON.stringify(fact)
-          : Object.entries(anchor.known).every(([key, value]) => checks[current.get(entry.id)][key] === value)));
+          : Object.entries(anchor.known).filter(([key]) => key !== 'missing_fields').every(([key, value]) => checks[current.get(entry.id)][key] === value)));
       if (matches.length === 1) available.delete(matches[0]);
-      else checks.push({ id, test_path: target.path, test_line: site?.test_line ?? line,
-        verdict: 'not_proven', reason: `no unambiguous measured recheck at the site of ${id}` });
+      else {
+        // Duplicates are unverified precisely because they are not stable, so the available-set
+        // match alone would miss them: count every ledger entry answering this anchor.
+        const candidates = entries.filter(entry => entry.identity?.path === anchor.path && entry.identity?.site === anchor.site
+          && Object.entries(anchor.known).filter(([key]) => key !== 'missing_fields').every(([key, value]) => checks[current.get(entry.id)]?.[key] === value));
+        checks.push(deterministic({ id, path: target.path, line, site, known: anchor.known, missingFields, ambiguous: candidates.length > 1 }) ?? { id, test_path: target.path, test_line: site?.test_line ?? line,
+          missing_fields: [...new Set([anchor.known?.field, ...(Array.isArray(anchor.known?.missing_fields) ? anchor.known.missing_fields : []),
+            ...(Array.isArray(missingFields) ? missingFields : [])].filter(Boolean))],
+          verdict: 'not_proven', reason: `no unambiguous measured recheck at the site of ${id}` });
+      }
       continue;
     }
     const gap = {
       id, test_path: fact.path, test_line: line, ...site, test_name: fact.test, scenario: fact.scenario,
       behavior_kind: fact.behavior, subject: fact.subject, provider: fact.provider, field: fact.field,
-      operator: fact.operator, value_type: fact.type, expected: String(fact.expected), missing_fields: [fact.field],
+      operator: fact.operator, value_type: fact.type, expected: String(fact.expected),
+      missing_fields: [...new Set([fact.field, ...(Array.isArray(missingFields) ? missingFields : [])])],
       unit: fact.unit, verdict: 'not_proven', reason: `no exact recheck of ${id}: ${fact.field} (${fact.unit})`,
     };
-    if (i === undefined) checks.push(gap);
-    else checks[i] = gap;
+    const settled = deterministic({
+      id, path: fact.path, line, site, missingFields,
+      ambiguous: entries.filter(entry => JSON.stringify(entry.identity) === JSON.stringify(fact)).length > 1,
+      known: {
+        test_name: fact.test, scenario: fact.scenario, behavior_kind: fact.behavior,
+        subject: fact.subject, provider: fact.provider, field: fact.field,
+        operator: fact.operator, value_type: fact.type, expected: fact.expected, unit: fact.unit,
+      },
+    });
+    const replacement = settled ?? gap;
+    if (i === undefined) checks.push(replacement);
+    else checks[i] = replacement;
   }
   return { ...evidence, checks, status: checks.some(row => row.verdict === 'not_proven') && evidence.status === 'ok' ? 'not_proven' : evidence.status };
 }

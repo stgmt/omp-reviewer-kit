@@ -53,9 +53,17 @@ export function openAssertions(previous) {
   if (!ledger) return [];
   const open = new Set([...(previous.pendingRechecks ?? []), ...(previous.blockers ?? [])]
     .filter(row => row.rule === 'evidence').map(row => row.id));
+  // The identity alone forgets the original check's extra missing_fields; carrying them keeps
+  // a multi-field question from being settled by one measured field in a later round.
+  const missingById = new Map((previous.blockers ?? []).filter(row => row.rule === 'evidence')
+    .map(row => [row.id, row.measurement?.missingFields]));
+  const carry = item => {
+    const missingFields = missingById.get(item.id);
+    return Array.isArray(missingFields) && missingFields.length ? { ...item, missingFields } : item;
+  };
   const current = ledger.entries.filter(entry => open.has(entry.id) && (entry.stable || entry.anchor))
-    .map(({ id, identity, proof, anchor }) => ({ id, identity, line: proof.line, anchor }));
-  return [...current, ...(ledger.pending ?? []).filter(entry => open.has(entry.id))];
+    .map(({ id, identity, proof, anchor }) => carry({ id, identity, line: proof.line, anchor }));
+  return [...current, ...(ledger.pending ?? []).filter(entry => open.has(entry.id)).map(carry)];
 }
 
 // A linked round is explicit. Absence, including a clean but narrower diff, does not establish a fix.

@@ -106,9 +106,17 @@ export async function createMeasurementIndex(input) {
   const stats = { decodedRows: 0 };
   const decoded = new Map();
   function rowsFor(section, check) {
-    const ranges = groups.get(section)?.get(bucket(check.scenario, check.unit));
-    if (!ranges && groups.has(section)) return [];
-    const key = ranges ?? section;
+    // Unit "1" is the dimensionless sentinel and names no bucket on either side: a sentinel
+    // check scans every bucket, and a located check also scans the sentinel bucket, so rows
+    // written with unit "1" reach the matcher. Two real units stay in distinct buckets.
+    const local = groups.get(section);
+    const ranges = local
+      ? (check.unit === '1'
+        ? [...local.values()].flat()
+        : [...(local.get(bucket(check.scenario, check.unit)) ?? []), ...(local.get(bucket(check.scenario, '1')) ?? [])])
+      : undefined;
+    if (local && !ranges.length) return [];
+    const key = ranges ? JSON.stringify([section.id, check.scenario, check.unit]) : section;
     if (!decoded.has(key)) {
       const rows = ranges
         ? ranges.flatMap(([start, end]) => measuredRows({ observations: section.observations.slice(start, end) }))

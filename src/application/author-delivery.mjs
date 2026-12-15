@@ -19,7 +19,7 @@ import { requestCommitContext, submitCommitContext } from './commit-context.mjs'
 
 // Never forward author arguments to Git. In particular, pathspecs, -a and hook
 // switches change what Git commits relative to the snapshot admitted here.
-const ARGUMENT_USAGE = 'commit --context <file|-> -m <message> | continue [deliveryId] [--context <file|->] [-m <message>] | resume [deliveryId] | status [deliveryId] | dispute <deliveryId> <findingId> --evidence <file|->';
+const ARGUMENT_USAGE = 'commit --context <file|-> -m <message> | continue [deliveryId] [--context <file|->] [-m <message>] | resume [deliveryId] | status [deliveryId] | plan [deliveryId] | close <deliveryId> | dispute <deliveryId> <findingId> --evidence <file|->';
 
 function argumentError(reason) {
   const error = new Error(reason);
@@ -39,6 +39,12 @@ export function parseDelivery(args) {
     const shapeOk = rest[2] === '--evidence' ? rest.length === 4 : rest.length === 3;
     if (shapeOk && file?.trim()) return { command, id: rest[0], findingId: rest[1], file };
     throw argumentError('dispute requires <deliveryId> <findingId> --evidence <file|->');
+  }
+  if (command === 'close') {
+    // Abandoning is explicit and names its delivery: with two open deliveries the latest is
+    // not a safe guess for which one the author means to give up.
+    if (rest.length === 1 && /^D-[0-9a-f]{32}$/u.test(rest[0])) return { command, id: rest[0] };
+    throw argumentError('close requires <deliveryId>');
   }
   if (command === 'commit' || command === 'continue') {
     const id = command === 'continue' && rest[0]?.startsWith('D-') ? rest.shift() : undefined;
@@ -91,9 +97,33 @@ function commit(repo, env, record) {
 // silently dropped and never costs the caller a paragraph of repetition.
 const DELTA_STATUSES = new Set(['new', 'new_scope', 'introduced_by_fix', 'missed_previous_round', 'disputed']);
 
+// Why an evidence blocker stands, from the fields the stored answer already carries. Counts
+// first: eighty blockers with one cause are one edit, not eighty.
+export function evidenceBlockerCause(blocker) {
+  // Only a check the matcher itself contradicted counts as measured-differs. A not_proven
+  // blocker may carry a cited record and a differing observed text (often the reason prose),
+  // which is a missing match, not a contradiction.
+  if (blocker?.disposition === 'conflict') return 'measured-differs';
+  if (typeof blocker?.observed === 'string' && blocker.observed.startsWith('no exact recheck')) return 'no-recheck';
+  if (blocker?.evidence == null) return 'no-matching-row';
+  if (!blocker?.measurement?.recordId) return 'no-section-match';
+  return 'no-matching-row';
+}
+
+export function evidenceCauses(blockers) {
+  const counts = {};
+  for (const blocker of blockers ?? []) {
+    if (blocker?.rule !== 'evidence') continue;
+    const cause = evidenceBlockerCause(blocker);
+    counts[cause] = (counts[cause] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export function shortResult(record, response, { all = false } = {}) {
   const base = { deliveryId: record.id, state: record.state, runId: record.runId };
   if (record.commit) return { ...base, commit: record.commit };
+  if (record.state === 'CLOSED') return { ...base, action: 'CLOSED', next: 'commit --context <file-or-> -m <message>' };
   if (record.state === 'INTERRUPTED') return { ...base, reason: record.reason, action: record.canResume ? 'RESUME' : 'ESCALATE', verdict: record.reviewVerdict };
   if (!response) return { ...base, action: record.state === 'RUNNING' ? 'WAIT' : 'ESCALATE' };
   const count = status => response.blockers.filter(item => item.status === status).length;
@@ -107,6 +137,8 @@ export function shortResult(record, response, { all = false } = {}) {
   const selected = all || started ? response : { ...response, blockers: response.blockers.filter(item => DELTA_STATUSES.has(item.status)) };
   const findings = compactBlockers(selected);
   const totalGroups = all ? findings.length : compactBlockers(response).length;
+  const causes = evidenceCauses(response.blockers);
+  const causesPresent = Object.keys(causes).length > 0;
   const fixNeedsFull = response.fixRoundScope?.mode === 'fix' && response.fixRoundScope.requiresFullReview === true;
   const action = fixNeedsFull ? 'FULL_REVIEW' : response.stopAutomatic ? 'ESCALATE' : response.actions?.[0] ?? 'ESCALATE';
   const next = fixNeedsFull
@@ -121,6 +153,7 @@ export function shortResult(record, response, { all = false } = {}) {
     newOnUnchangedTests: response.blockers.filter(item => item.status === 'new' && item.origin?.kind === 'unchanged_test').length,
     remaining: response.blockers.length, unresolved: (response.unresolved ?? []).length,
     groups: findings.length, unchangedGroups: Math.max(0, totalGroups - findings.length),
+    ...(causesPresent ? { evidenceCauses: causes } : {}),
     ...(response.fixRoundScope ? { fixRound: response.fixRoundScope } : {}),
     findings, next, plan: `plan ${record.id}`,
     // `result` always returns the whole answer; `--all` belongs to status/resume.
@@ -144,7 +177,11 @@ export function planResult(record, response) {
         field: item.measurement?.field ?? item.symbol ?? null,
         expected: item.expected ?? null, closingCheck: item.closingCheck ?? null,
       })) };
-    if (rule === 'evidence') step.verify = `evidence check --delivery ${record.id}`;
+    if (rule === 'evidence') {
+      step.verify = `evidence check --delivery ${record.id}`;
+      const causes = evidenceCauses(items);
+      if (Object.keys(causes).length) step.causes = causes;
+    }
     steps.push(step);
   }
   if (response.late?.length) {
@@ -226,6 +263,9 @@ async function attempt(input, request, prior) {
   const scope = await captureStagedScope({ repo, env });
   if (request.selectedTree && (scope.treeOid !== request.selectedTree || scope.headOid !== request.selectedHead)) throw new Error('INDEX_CHANGED');
   const id = prior?.id ?? request.id;
+  // A closed delivery is abandoned history: continuing it answers with that state, never a
+  // HEAD_CHANGED or empty-index accident from comparing against a record nobody resumes.
+  if (prior?.state === 'CLOSED') return shortResult(prior);
   if (!scope.paths.length) throw new Error('No staged changes');
   let resumeInputs = false;
   if (prior && (prior.ref !== ref || !await compatibleBase(env, prior, scope))) throw new Error('HEAD_CHANGED');
@@ -281,11 +321,16 @@ async function attempt(input, request, prior) {
       if (!/previous reviewer-kit version/u.test(error.message)) throw error;
     }
     if (existing) {
-      if (existing.ref !== ref || existing.state === 'COMMITTED' || existing.requestId !== current.id) {
+      if (existing.state === 'CLOSED' && existing.ref === ref && existing.requestId === current.id) {
+        // The author abandoned this snapshot's delivery on purpose: the fresh commit below
+        // supersedes it and remember() overwrites the mapping. Without this, close would
+        // leave the identical staged tree permanently replayed as ESCALATE.
+      } else if (existing.ref !== ref || existing.state === 'COMMITTED' || existing.requestId !== current.id) {
         throw new Error('Previously used snapshot in ' + owner + '; inspect resume and current HEAD before a new commit');
+      } else {
+        const previous = existing.runId && existing.state === 'NEEDS_FIX' ? await loadResponse({ repo, env, runId: existing.runId }) : null;
+        return shortResult(existing, previous);
       }
-      const previous = existing.runId && existing.state === 'NEEDS_FIX' ? await loadResponse({ repo, env, runId: existing.runId }) : null;
-      return shortResult(existing, previous);
     }
   }
   if (!prior) {
@@ -294,7 +339,7 @@ async function attempt(input, request, prior) {
       if (!explicitTask || (await store.read(candidate)).context.task_id === explicitTask) candidates.push(candidate);
     }
     if (candidates.length) return { state: 'REFUSED', reason: candidates.length > 1 ? 'AMBIGUOUS_DELIVERY' : 'OPEN_DELIVERY',
-      candidates, next: candidates.length > 1 ? 'continue <deliveryId>' : 'continue' };
+      candidates, next: candidates.length > 1 ? 'continue or close <deliveryId>' : `continue or close ${candidates[0]}` };
   }
   const prepared = await submitCommitContext({ repo, env, id: current.id, context });
   const check = await readiness(scope, env, prepared);
@@ -371,7 +416,23 @@ export async function authorDelivery(input) {
       }
       throw error;
     }
+    if (request.command === 'close') {
+      const closed = { state: 'CLOSED', deliveryId: record.id, next: 'commit --context <file-or-> -m <message>' };
+      if (record.state === 'CLOSED') return closed;
+      if (record.state === 'COMMITTED') return { state: 'REFUSED', reason: 'DELIVERY_COMMITTED', deliveryId: record.id, next: 'status' };
+      const lease = await store.claim(record.id);
+      if (!lease.release) return { state: 'BUSY', deliveryId: lease.runId, action: lease.action };
+      try {
+        const latest = await store.read(record.id);
+        if (latest.state === 'CLOSED') return closed;
+        if (latest.state === 'COMMITTED') return { state: 'REFUSED', reason: 'DELIVERY_COMMITTED', deliveryId: record.id, next: 'status' };
+        if (latest.state === 'RUNNING') return { state: 'BUSY', deliveryId: record.id, action: 'WAIT', next: `status ${record.id}` };
+        await store.save({ ...latest, state: 'CLOSED', closedAt: Date.now() });
+        return closed;
+      } finally { await lease.release(); }
+    }
     if (request.command === 'dispute') {
+      if (record.state === 'CLOSED') return { state: 'REFUSED', reason: 'DELIVERY_CLOSED', deliveryId: record.id, next: 'commit --context <file-or-> -m <message>' };
       if (record.state !== 'NEEDS_FIX') throw new Error('Dispute requires a blocked delivery');
       const objection = await input.authorContextInput(request.file);
       const scope = await captureStagedScope({ repo, env });
@@ -416,6 +477,7 @@ export async function authorDelivery(input) {
         throw error;
       }
     }
+    if (prior?.state === 'CLOSED') return shortResult(prior);
     if (prior?.state === 'COMMITTED') {
       if (git(repo, env, 'symbolic-ref', 'HEAD') !== prior.ref || git(repo, env, 'rev-parse', 'HEAD') !== prior.commit) throw new Error('HEAD_CHANGED');
       return shortResult(prior);

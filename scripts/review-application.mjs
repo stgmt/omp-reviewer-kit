@@ -383,7 +383,7 @@ export async function main(argv) {
   const args = explicitRoot ? argv.slice(2) : argv;
   const [command] = args;
   const previewCoverage = command === 'preview-coverage';
-  const author = ['commit', 'continue', 'resume', 'status', 'plan', 'dispute'].includes(command);
+  const author = ['commit', 'continue', 'resume', 'status', 'plan', 'close', 'dispute'].includes(command);
   // A session that started before the verb grammar keeps sending the old flags.
   // Refuse them exactly as before, but say which new command means the same
   // thing: a hint saves a guess, never executes the old form.
@@ -392,7 +392,7 @@ export async function main(argv) {
     process.stdout.write(JSON.stringify({ state: 'REFUSED', reason: 'INVALID_COMMAND',
       next: legacy
         ? `use: ${legacy}`
-        : 'commit --context <file-or-> -m <message> | continue | plan | status | prepare | preflight | requirements | evidence check | result <runId>',
+        : 'commit --context <file-or-> -m <message> | continue | plan | status | close <deliveryId> | prepare | preflight | requirements | evidence check | result <runId>',
       ...(legacy ? { migratedFrom: args.join(' ') } : {}) }) + '\n');
     process.exitCode = 1;
   };
@@ -426,7 +426,7 @@ export async function main(argv) {
       const result = await authorDelivery({ ...invocation, repo: root, readiness, authorContextInput })
         .catch(error => ({ state: 'REFUSED', reason: error.message, ...(error.next ? { next: error.next } : {}) }));
       process.stdout.write(JSON.stringify(result) + '\n');
-      process.exitCode = ['COMMITTED', 'RECEIVED', 'NONE'].includes(result.state) ? 0 : 1;
+      process.exitCode = ['COMMITTED', 'RECEIVED', 'NONE', 'CLOSED'].includes(result.state) ? 0 : 1;
       await import('../src/infra/author-metrics.mjs').then(({ recordAuthorEvent }) =>
         recordAuthorEvent({ ...invocation, repo: root, result, startedAt })).catch(() => {});
       return;

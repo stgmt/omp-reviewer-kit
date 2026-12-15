@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
-const VERBS = new Set(['commit', 'continue', 'resume', 'status', 'plan', 'follow', 'result', 'dispute',
+const VERBS = new Set(['commit', 'continue', 'resume', 'status', 'plan', 'close', 'follow', 'result', 'dispute',
   'prepare', 'preflight', 'requirements', 'evidence', 'preview-coverage', 'analytics']);
 
 test('Given every author invocation named in the docs, When extracted, Then each starts with an accepted verb', () => {

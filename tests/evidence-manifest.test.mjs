@@ -12,6 +12,8 @@ import {
   loadBaseEvidence,
   materializeEvidence,
   parseRecordSections,
+  reconcileAcrossSections,
+  reconcileEvidenceCheck,
   previewBaseEvidence,
   scopeCoverage,
   scopeMatches,
@@ -884,4 +886,69 @@ test('Given a typed check citing a missing section, When reconciled, Then the re
     { records: '', sections: [], changedPaths: ['a_test.go'] }).evidence;
   assert.equal(out.checks[0].verdict, 'not_proven');
   assert.match(out.checks[0].reason, /missing base section E-missing-1/u);
+});
+
+test('Given a row whose unit is a test locator, When the check asks with the dimensionless sentinel, Then it resolves; a different real unit still does not', () => {
+  const row = { scenario: 'lease-reset', unit: 'tests/restart.test.mjs:7', test_name: 'restart', outcome: 'PASS', assertions: { phase: 'before-push' } };
+  const base = { behavior_kind: 'internal-test', field: 'phase', value_type: 'string', expected: 'before-push',
+    scenario: 'lease-reset', test_name: 'restart', missing_fields: ['phase'] };
+  assert.equal(reconcile(row, { ...base, unit: '1' }, 'internal-test').checks[0].verdict, 'ok');
+  assert.equal(reconcile({ ...row, unit: '1' }, { ...base, unit: 'tests/restart.test.mjs:7' }, 'internal-test').checks[0].verdict, 'ok');
+  assert.equal(reconcile(row, { ...base, unit: 'tests/other.test.mjs:9' }, 'internal-test').checks[0].verdict, 'not_proven');
+});
+
+test('Given a measured JSON null, When the check expects the string "null", Then it resolves; another expectation does not', () => {
+  const row = { scenario: 'clean', unit: '1', test_name: 'restart', outcome: 'PASS', assertions: { stored: { tag: null } } };
+  const base = { behavior_kind: 'internal-test', field: 'stored.tag', value_type: 'string', unit: '1',
+    scenario: 'clean', test_name: 'restart', missing_fields: ['stored.tag'] };
+  assert.equal(reconcile(row, { ...base, expected: 'null' }, 'internal-test').checks[0].verdict, 'ok');
+  assert.notEqual(reconcile(row, { ...base, expected: 'v1' }, 'internal-test').checks[0].verdict, 'ok');
+});
+
+test('Given a check with no section and the sentinel unit, When reconciled across sections through the measurement index, Then the row resolves', async () => {
+  const { createMeasurementIndex } = await import('../src/native/evidence/measurement-index.mjs');
+  const records = ['## Run', 'Behavior: internal-test',
+    JSON.stringify({ scenario: 'cold', unit: 'tests/a.test.mjs:3', test_name: 'restart', outcome: 'PASS', assertions: { writes: 0 } })].join('\n');
+  const sections = parseRecordSections(records);
+  const check = { id: 'F-carried', record_id: null, verdict: 'not_proven', behavior_kind: 'internal-test',
+    test_path: 'a_test.go', test_line: 3, scenario: 'cold', field: 'writes', value_type: 'number', unit: '1',
+    test_name: 'restart', expected: '0', missing_fields: ['writes'] };
+  assert.equal(reconcileEvidenceCheck(check, { sections, records }).verdict, 'not_proven');
+  assert.equal(reconcileAcrossSections(check, { sections, records }).verdict, 'ok');
+  const index = await createMeasurementIndex({ sections });
+  const viaIndex = reconcileAcrossSections(check, { sections, records, rowsFor: index.rowsFor });
+  assert.equal(viaIndex.verdict, 'ok', viaIndex.reason);
+  // The symmetric direction: a row written with the sentinel unit must reach a located check
+  // through the index bucket for "1", not be filtered out before the matcher sees it.
+  const sentinelRecords = ['## Run', 'Behavior: internal-test',
+    JSON.stringify({ scenario: 'cold', unit: '1', test_name: 'restart', outcome: 'PASS', assertions: { writes: 0 } })].join('\n');
+  const sentinelSections = parseRecordSections(sentinelRecords);
+  const sentinelIndex = await createMeasurementIndex({ sections: sentinelSections });
+  const located = reconcileAcrossSections({ ...check, unit: 'tests/a.test.mjs:3' }, { sections: sentinelSections, records: sentinelRecords, rowsFor: sentinelIndex.rowsFor });
+  assert.equal(located.verdict, 'ok', located.reason);
+});
+
+test('Given a check citing a structured section that itself rejects it, When reconciled across sections, Then the named verdict stands and no other section is retried', () => {
+  const row = JSON.stringify({ scenario: 'cold', unit: '1', test_name: 'restart', outcome: 'PASS', assertions: { writes: 0 } });
+  const records = ['## A', 'Behavior: external-provider', row, '## B', 'Behavior: internal-test', row].join('\n');
+  const check = { id: 'F-named', record_id: 'E-a-1', verdict: 'ok', behavior_kind: 'internal-test',
+    test_path: 'a_test.go', test_line: 3, scenario: 'cold', field: 'writes', value_type: 'number', unit: '1',
+    test_name: 'restart', expected: '0', missing_fields: ['writes'] };
+  const settled = reconcileAcrossSections(check, { sections: parseRecordSections(records), records });
+  assert.equal(settled.verdict, 'not_proven');
+  assert.match(settled.reason, /declares Behavior: external-provider/u);
+});
+
+test('Given two structured sections measuring one identity differently, When reconciled across sections, Then neither order can prove it', () => {
+  const row = writes => JSON.stringify({ scenario: 'cold', unit: '1', test_name: 'restart', outcome: 'PASS', assertions: { writes } });
+  const check = { id: 'F-carried', record_id: null, verdict: 'not_proven',
+    test_path: 'a_test.go', test_line: 3, scenario: 'cold', field: 'writes', value_type: 'number', unit: '1',
+    test_name: 'restart', expected: '0', missing_fields: ['writes'] };
+  for (const first of [0, 3]) {
+    const records = ['## A', 'Behavior: internal-test', row(first), '## B', 'Behavior: internal-test', row(first === 0 ? 3 : 0)].join('\n');
+    const settled = reconcileAcrossSections(check, { sections: parseRecordSections(records), records });
+    assert.equal(settled.verdict, 'not_proven', settled.reason);
+    assert.match(settled.reason, /ambiguous measurement/u);
+    assert.equal(settled.behavior_kind, 'internal-test', 'the behavior resolved from the section declaration travels with the answer');
+  }
 });

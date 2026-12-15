@@ -311,7 +311,7 @@ export function evidenceReasons(evidence, required = false) {
   // Recheck claims of agreement and contradiction against the base index. Only the host filter
   // may promote a gap before synthesis; a gap still present at the gate is always blocking.
   const sections = Array.isArray(evidence.sections) ? evidence.sections : [];
-  const counted = checks.map(check => check.verdict === 'not_proven' ? check : reconcileEvidenceCheck(check, sections))
+  const counted = checks.map(check => check.verdict === 'not_proven' ? check : reconcileEvidenceCheck(check, { sections }))
     .filter(check => check.verdict !== 'ok');
   const idsFor = verdict => [...new Set(counted
     .filter(check => check?.verdict === verdict)
@@ -487,7 +487,7 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
     }
     const sections = Array.isArray(evidenceReconciliation?.sections) ? evidenceReconciliation.sections : [];
     for (const raw of Array.isArray(evidenceReconciliation?.checks) ? evidenceReconciliation.checks : []) {
-      const check = raw?.verdict === 'not_proven' ? raw : reconcileEvidenceCheck(raw, sections);
+      const check = raw?.verdict === 'not_proven' ? raw : reconcileEvidenceCheck(raw, { sections });
       if (check.verdict !== 'not_proven') continue;
       const id = String(check.id ?? '').trim() || '?';
       const sentence = String(check.reason ?? '').split(/(?<=[.!?])\s+/)[0].replace(/\s+/g, ' ').trim().slice(0, 200);

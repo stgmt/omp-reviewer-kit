@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-15
+### Fixed
+- **Evidence unit sentinel.** The kit prescribes unit `"1"` for dimensionless assertions (reconciler prompt and dry-run templates), but rows commonly carry a real unit locator such as `tests/a.test.mjs:131`; the matcher and the measurement-index bucket both required exact unit equality, so a correct row could never prove its check (incident: delivery `D-34873fc…` in omp-spec-kit, 0 of 85 evidence obligations proven by the dry run). Unit `"1"` on either side is now a wildcard at both layers; two different real units still must match. The reconciler prompt now says to copy the row's unit when the row carries one. A measured JSON `null` also resolves a string check expecting `"null"` (the check schema has no null type).
+- **Carried evidence obligations are rechecked deterministically.** When a linked round's evidence stage does not re-answer a carried obligation, the host now rebuilds the check from the stored identity and settles it with the gate's own matcher against the base rows (`reconcileAcrossSections`, also used by `evidence check`), instead of emitting a synthetic `no exact recheck` gap. The assertion site must still exist in the snapshot; a measured different value surfaces as a conflict, and a missing row stays an honest `no matching measurement` gap.
+
+### Added
+- **`close <deliveryId>`** abandons a stuck delivery (explicit ID required): the record becomes `CLOSED`, `status`/`plan`/`resume` answer that state, `dispute` refuses with `DELIVERY_CLOSED`, closing twice is idempotent, and a fresh commit on the identical staged tree starts a new delivery instead of replaying the closed one. `OPEN_DELIVERY` now names the choice (`continue or close <deliveryId>`). Closing never authorizes a commit; a fresh delivery still passes the full gate.
+- **Evidence causes.** `status`/`plan` group evidence blockers by cause (`evidenceCauses`: `no-recheck`, `no-section-match`, `no-matching-row`, `measured-differs`) so a wall of blockers reads as a count per reason, not eighty paragraphs.
+
 ## [0.46.0] - 2026-12-15
 ### Added
 - **Fix rounds.** When a delivery is blocked and the staged tree differs from the last reviewed tree, `continue` (linked correction) may run a fix round over the difference only: the delta diff, changed paths, profile and lanes are read from `git diff <last reviewed tree> <staged tree>`. Eligibility is deliberately narrow — delta of at most 8 paths and 300 KB, all delta paths inside the staged change, no `evidence/` path, no test change while evidence is active, no open evidence blockers and no unresolved procedural causes in the previous answer; anything else runs the normal full round, and `OMP_REVIEW_KIT_FIX_ROUND=off` disables fix rounds entirely.
