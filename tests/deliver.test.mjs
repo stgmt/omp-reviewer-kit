@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-import { deliver, probe } from '../scripts/deliver.mjs';
+import { deliver, ensureCodexAutoUpdate, probe } from '../scripts/deliver.mjs';
 
 const TEMPLATE = await readFile('templates/githooks/pre-commit', 'utf8');
 const FORMAT_MARKER = TEMPLATE.split('\n')[1];
@@ -227,4 +227,161 @@ test('Given the delivery CLI runs with the format marker and no hosts installed,
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('Given a Codex config, When auto-update is ensured, Then only the marketplace section changes', () => {
+  const off = '[model]\nname = "x"\n\n[marketplaces.omp-reviewer-kit]\nsource_type = "git"\nauto_update = false\nref = "main"\n\n[other]\nkey = 1\n';
+  const flipped = ensureCodexAutoUpdate(off);
+  assert.equal(flipped.status, 'updated');
+  assert.match(flipped.text, /auto_update = true/u);
+  assert.match(flipped.text, /\[other\]\nkey = 1/u);
+  const absent = '[marketplaces.omp-reviewer-kit]\nsource_type = "git"\n\n[other]\nkey = 1\n';
+  const inserted = ensureCodexAutoUpdate(absent);
+  assert.equal(inserted.status, 'updated');
+  assert.ok(inserted.text.indexOf('auto_update = true') < inserted.text.indexOf('[other]'), 'the key lands inside the marketplace section');
+  const on = ensureCodexAutoUpdate(flipped.text);
+  assert.equal(on.status, 'enabled');
+  assert.equal(on.text, flipped.text);
+  const missing = ensureCodexAutoUpdate('[other]\nkey = 1\n');
+  assert.equal(missing.status, 'no-section');
+  assert.equal(missing.text, '[other]\nkey = 1\n');
+  const commented = ensureCodexAutoUpdate('[marketplaces.omp-reviewer-kit]\nauto_update = false # keep manual\n');
+  assert.equal(commented.status, 'updated');
+  assert.match(commented.text, /auto_update = true # keep manual/u);
+  assert.equal(commented.text.split('auto_update').length - 1, 1, 'no duplicate key is inserted');
+});
+
+async function tempHome(t) {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = (await import('node:path')).default;
+  const home = await mkdtemp(path.join(tmpdir(), 'deliver-home-'));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  return { home, path, mkdir };
+}
+
+test('Given Codex installed with the marketplace configured, When delivery runs, Then it upgrades, verifies the version and switches auto_update on', async t => {
+  const { home, path, mkdir } = await tempHome(t);
+  const { writeFile, readFile } = await import('node:fs/promises');
+  await mkdir(path.join(home, '.codex'), { recursive: true });
+  const configPath = path.join(home, '.codex', 'config.toml');
+  await writeFile(configPath, '[marketplaces.omp-reviewer-kit]\nsource_type = "git"\nsource = "https://github.com/stgmt/omp-reviewer-kit.git"\nauto_update = false\n');
+  const calls = [];
+  const exec = (command, args) => {
+    calls.push([command, ...args].join(' '));
+    return execFrom({
+      'codex --version': 'codex-cli 0.166.0',
+      'codex plugin marketplace list': 'omp-reviewer-kit C:\\tmp\\marketplace',
+      'codex plugin marketplace upgrade omp-reviewer-kit': 'Upgraded marketplace omp-reviewer-kit',
+      'codex plugin list': 'omp-reviewer-kit@omp-reviewer-kit  installed, enabled  0.28.0  C:\\tmp\\marketplace',
+    })(command, args);
+  };
+  const results = byHost(deliver({ version: '0.28.0', template: TEMPLATE, execFile: exec, home, env: {} }));
+  assert.equal(results.Codex.ok, true, results.Codex.detail);
+  assert.match(results.Codex.detail, /0\.28\.0.*auto_update on/u);
+  assert.equal(calls.includes('codex plugin marketplace upgrade omp-reviewer-kit'), true);
+  assert.match(await readFile(configPath, 'utf8'), /auto_update = true/u);
+});
+
+test('Given Codex without the marketplace, When delivery runs, Then it adds the marketplace and installs the plugin', async t => {
+  const { home } = await tempHome(t);
+  const calls = [];
+  let listed = false;
+  let pluginInstalled = false;
+  const exec = (command, args) => {
+    const key = [command, ...args].join(' ');
+    calls.push(key);
+    if (key === 'codex plugin list') return pluginInstalled
+      ? 'omp-reviewer-kit@omp-reviewer-kit  installed, enabled  0.28.0  C:\\tmp\\marketplace'
+      : 'other@elsewhere  installed, enabled  1.0.0';
+    if (key === 'codex plugin marketplace list') return listed ? 'omp-reviewer-kit C:\\tmp\\marketplace' : 'openai-bundled C:\\tmp\\bundled';
+    if (key === 'codex plugin marketplace add stgmt/omp-reviewer-kit') { listed = true; return 'Added marketplace'; }
+    if (key === 'codex plugin add omp-reviewer-kit@omp-reviewer-kit') { pluginInstalled = true; return 'Added plugin'; }
+    return execFrom({
+      'codex --version': 'codex-cli 0.166.0',
+      'codex plugin marketplace upgrade omp-reviewer-kit': 'Upgraded',
+    })(command, args);
+  };
+  const results = byHost(deliver({ version: '0.28.0', template: TEMPLATE, execFile: exec, home, env: {} }));
+  assert.equal(results.Codex.ok, true, results.Codex.detail);
+  assert.equal(calls.includes('codex plugin marketplace add stgmt/omp-reviewer-kit'), true);
+  assert.equal(calls.includes('codex plugin add omp-reviewer-kit@omp-reviewer-kit'), true);
+});
+
+test('Given Codex installed but not answering, When delivery runs, Then delivery fails instead of skipping', () => {
+  const broken = new Error('boom');
+  broken.code = 'EACCES';
+  const results = byHost(deliver({ version: '0.28.0', template: TEMPLATE, execFile: execFrom({ 'codex --version': broken }) }));
+  assert.equal(results.Codex.ok, false);
+  assert.match(results.Codex.detail, /installed but not answering/u);
+});
+
+test('Given Antigravity installed, When delivery runs, Then the global skills are synced and verified', async t => {
+  const { home, path, mkdir } = await tempHome(t);
+  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
+  const root = await mkdtemp(path.join(path.dirname(home), 'deliver-root-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const names = ['using-reviewer-kit', 'multi-stage-review', 'reality-first-review', 'range-audit', 'slop'];
+  for (const name of names) {
+    await mkdir(path.join(root, 'skills', name), { recursive: true });
+    await writeFile(path.join(root, 'skills', name, 'SKILL.md'), `# ${name}\n`);
+  }
+  const staleDir = path.join(home, '.gemini', 'config', 'skills', 'using-reviewer-kit');
+  await mkdir(staleDir, { recursive: true });
+  await writeFile(path.join(staleDir, 'stale.txt'), 'old');
+  const results = byHost(deliver({
+    version: '0.28.0', template: TEMPLATE,
+    execFile: execFrom({ 'agy --version': '1.2.1' }),
+    root, home, env: {},
+  }));
+  assert.equal(results.Antigravity.ok, true, results.Antigravity.detail);
+  assert.match(results.Antigravity.detail, /5 global skill/u);
+  for (const name of names) {
+    assert.equal(await readFile(path.join(home, '.gemini', 'config', 'skills', name, 'SKILL.md'), 'utf8'), `# ${name}\n`);
+  }
+  await assert.rejects(readFile(path.join(staleDir, 'stale.txt'), 'utf8'), 'a stale file from the previous copy does not survive the sync');
+});
+
+test('Given Codex still lists the previous plugin version after upgrade, When delivery runs, Then Codex fails instead of reporting success', async t => {
+  const { home } = await tempHome(t);
+  const results = byHost(deliver({
+    version: '0.28.0', template: TEMPLATE, home, env: {},
+    execFile: execFrom({
+      'codex --version': 'codex-cli 0.166.0',
+      'codex plugin marketplace list': 'omp-reviewer-kit C:\\tmp\\marketplace',
+      'codex plugin marketplace upgrade omp-reviewer-kit': 'Upgraded',
+      'codex plugin list': 'omp-reviewer-kit@omp-reviewer-kit  installed, enabled  0.27.0  C:\\tmp\\marketplace',
+    }),
+  }));
+  assert.equal(results.Codex.ok, false);
+  assert.match(results.Codex.detail, /not at 0\.28\.0/u);
+});
+
+test('Given Antigravity installed but not answering, When delivery runs, Then delivery fails instead of skipping or syncing', () => {
+  const broken = new Error('boom');
+  broken.code = 'EACCES';
+  const results = byHost(deliver({ version: '0.28.0', template: TEMPLATE, execFile: execFrom({ 'agy --version': broken }) }));
+  assert.equal(results.Antigravity.ok, false);
+  assert.match(results.Antigravity.detail, /installed but not answering/u);
+});
+
+test('Given Antigravity answering but the skills source unreadable, When delivery runs, Then the sync failure is reported', async t => {
+  const { home, path } = await tempHome(t);
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const root = await mkdtemp(path.join(path.dirname(home), 'deliver-empty-root-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const results = byHost(deliver({
+    version: '0.28.0', template: TEMPLATE, root, home, env: {},
+    execFile: execFrom({ 'agy --version': '1.2.1' }),
+  }));
+  assert.equal(results.Antigravity.ok, false);
+  assert.ok(results.Antigravity.detail.length > 0);
+});
+
+test('Given neither Codex nor Antigravity installed, When delivery runs, Then both are skipped instead of failing', () => {
+  const results = byHost(deliver({ version: '0.28.0', template: TEMPLATE, execFile: execFrom({}) }));
+  assert.equal(results.Codex.ok, true);
+  assert.match(results.Codex.detail, /not installed/u);
+  assert.equal(results.Antigravity.ok, true);
+  assert.match(results.Antigravity.detail, /not installed/u);
 });

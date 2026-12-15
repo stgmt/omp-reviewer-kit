@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-15
+### Added
+- **Codex delivery target.** `node scripts/deliver.mjs` now also updates the Codex Git marketplace plugin: it adds the marketplace when absent, runs `codex plugin marketplace upgrade omp-reviewer-kit` (which refreshes the snapshot and force-reinstalls the plugin at the new version), installs the plugin when missing, verifies the installed version, and switches `auto_update = true` on in the marketplace's `[marketplaces.omp-reviewer-kit]` config section so Codex refreshes it on its own thereafter. A missing Codex is skipped; a broken one fails delivery instead of being reported as skipped. User-facing install is two commands (`codex plugin marketplace add stgmt/omp-reviewer-kit`, `codex plugin add omp-reviewer-kit@omp-reviewer-kit`) plus the documented `auto_update` line.
+- **Antigravity global skills.** Delivery syncs the five review protocol skills (`using-reviewer-kit`, `multi-stage-review`, `reality-first-review`, `range-audit`, `slop`) into Antigravity's documented global skills directory (`~/.gemini/config/skills`, read by both the App and the CLI) and verifies each copy by hash; stale files from a previous copy do not survive. No Antigravity plugin or host hook is required: the agent commits in the terminal like any other, the repository git hook remains the hard gate, and review statuses come back through the commit.
+
 ## [0.47.0] - 2026-12-15
 ### Fixed
 - **Evidence unit sentinel.** The kit prescribes unit `"1"` for dimensionless assertions (reconciler prompt and dry-run templates), but rows commonly carry a real unit locator such as `tests/a.test.mjs:131`; the matcher and the measurement-index bucket both required exact unit equality, so a correct row could never prove its check (incident: delivery `D-34873fc…` in omp-spec-kit, 0 of 85 evidence obligations proven by the dry run). Unit `"1"` on either side is now a wildcard at both layers; two different real units still must match. The reconciler prompt now says to copy the row's unit when the row carries one. A measured JSON `null` also resolves a string check expecting `"null"` (the check schema has no null type).
