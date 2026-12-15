@@ -202,3 +202,14 @@ test('Given a mixed section, KEY blocks, repeated names and legacy citations kee
   assert.deepEqual(compare(inputs, index, [legacy, { ...legacy, record: 'invented text' }]), ['ok', 'not_proven']);
   assert.equal(index.stats.decodedRows, 0);
 });
+
+test('Given scenario and unit pairs that concatenate to the same string, When rows are looked up, Then each query gets only its own rows', async () => {
+  const text = ['## Timing', 'Behavior: external-provider',
+    JSON.stringify({ ...sample, scenario: 'a|b', unit: 'c' }),
+    JSON.stringify({ ...sample, scenario: 'a', unit: 'b|c' })].join('\n');
+  const inputs = base(text);
+  const index = await createMeasurementIndex(inputs);
+  const section = inputs.sections[0];
+  assert.deepEqual(index.rowsFor(section, { scenario: 'a|b', unit: 'c' }).map(row => row.scenario), ['a|b']);
+  assert.deepEqual(index.rowsFor(section, { scenario: 'a', unit: 'b|c' }).map(row => row.scenario), ['a']);
+});

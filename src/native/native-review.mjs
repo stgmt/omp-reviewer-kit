@@ -486,7 +486,8 @@ export async function runNativeReview({
       // The assertion line itself travels with each kept check, so the host line and the report
       // can name what was actually asserted — deterministically, from the snapshot bytes.
       citedChecks = await attachAssertionLines(dir, evidenceResult.checks);
-      evidenceResult = await requireAssertions({ ...evidenceResult, checks: citedChecks }, required, scope, dir);
+      evidenceResult = await requireAssertions({ ...evidenceResult, checks: citedChecks }, required, scope, dir,
+        { sections: baseEvidence.sections ?? [], records: baseEvidence.records, rowsFor: measurementIndex.rowsFor });
       evidenceResult = await markLateObligations({ env, evidenceResult, previous, scope, snapshot, onProgress });
       if (filtered.suppressed.length > 0) {
         onProgress(`review: evidence ${filtered.suppressed.length} check(s) suppressed (unrelated to this diff or internal measurement; see report notes)`);

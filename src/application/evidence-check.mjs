@@ -16,7 +16,7 @@ import {
   EVIDENCE_SCHEMA,
   buildRecordIndex,
   normalizeBehaviorKind,
-  reconcileEvidenceCheck,
+  reconcileAcrossSections,
   sha256,
 } from '../native/evidence/manifest.mjs';
 
@@ -292,7 +292,7 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
     };
     let result;
     try {
-      result = reconcileEvidenceCheck(check, sections, recordsText);
+      result = reconcileAcrossSections(check, { sections, records: recordsText });
     } catch (error) {
       // A matcher failure is this tool's failure, not a missing measurement; it is reported apart
       // so the author never reads it as "the records need one more row".

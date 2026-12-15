@@ -580,7 +580,12 @@ function fieldValue(row, field) {
 }
 
 function measurement(row, check, behavior) {
-  if (row.scenario !== check.scenario || row.unit !== check.unit) return;
+  // Unit "1" is the dimensionless sentinel the kit itself prescribes (agent prompt and dry-run
+  // templates). It names no dimension, so it must not defeat a row carrying a real unit locator
+  // (or none), and a sentinel row must not defeat a specific check. A real unit on both sides
+  // still has to match exactly; differing hit values stay ambiguous below.
+  const unitMatches = row.unit === check.unit || row.unit === '1' || check.unit === '1';
+  if (row.scenario !== check.scenario || !unitMatches) return;
   if (row.value_type !== undefined && row.value_type !== check.value_type) return;
   if (row.field !== undefined && row.field !== check.field) return;
   if (row.behavior_kind !== undefined && normalizeBehaviorKind(row.behavior_kind) !== behavior) return;
@@ -638,7 +643,8 @@ function legacyCheck(check, records) {
 }
 
 /** Resolve one relevant check using the host's base index, never a measurement supplied by the agent. */
-export function reconcileEvidenceCheck(check, sections = [], records, rowsFor = measuredRows) {
+export function reconcileEvidenceCheck(check, base = {}) {
+  const { sections = [], records, rowsFor = measuredRows } = base ?? {};
   if (!['ok', 'conflict', 'not_proven'].includes(check?.verdict) || (check.missing_fields !== undefined && !Array.isArray(check.missing_fields))) {
     return { ...check, verdict: 'not_proven', reason: 'invalid evidence check' };
   }
@@ -676,9 +682,13 @@ export function reconcileEvidenceCheck(check, sections = [], records, rowsFor = 
   }
   const expected = expectedValue(check);
   const rows = rowsFor(section, check);
+  // A JSON null measured value is the string "null" the check schema can express: value_type
+  // has no null, so a string check expecting "null" matches a null row, and only that.
+  const nullString = check.value_type === 'string' && check.expected === 'null';
+  const effective = value => (value === null && nullString ? 'null' : value);
   const hits = rows.map(row => ({ row, value: measurement(row, check, behavior) }))
-    .filter(hit => hit.value !== undefined && typeof hit.value === check.value_type);
-  if (expected === undefined || !hits.length || hits.some(hit => hit.value !== hits[0].value)
+    .filter(hit => hit.value !== undefined && (typeof hit.value === check.value_type || (hit.value === null && nullString)));
+  if (expected === undefined || !hits.length || hits.some(hit => effective(hit.value) !== effective(hits[0].value))
     || (behavior === 'external-provider' && hits.some(hit => hit.row.provider !== hits[0].row.provider))
     || (typeof hits[0].value === 'string' && missingExternalObservationMentioned({ observed: hits[0].value }))) {
     const reason = section.behavior && !section.observations?.length
@@ -686,8 +696,8 @@ export function reconcileEvidenceCheck(check, sections = [], records, rowsFor = 
       : `no unambiguous ${behavior} measurement for ${check.scenario}: ${check.field} (${check.value_type}, ${check.unit})`;
     return unproven(annotated, reason);
   }
-  const observed = String(hits[0].value);
-  if (hits[0].value !== expected) {
+  const observed = String(effective(hits[0].value));
+  if (effective(hits[0].value) !== expected) {
     return { ...annotated, observed, verdict: 'conflict', reason: `measured ${check.field} differs for ${check.scenario}` };
   }
   if ((behavior === 'internal-test' && hits.some(hit => hit.row.outcome !== 'PASS'))
@@ -700,6 +710,45 @@ export function reconcileEvidenceCheck(check, sections = [], records, rowsFor = 
     deterministic: `exact observation ${check.field}`,
     reason: `measured ${check.field} in ${section.id} for ${check.scenario} (${check.unit})`,
   };
+}
+
+/**
+ * Reconcile a check whose section is unknown or absent (a carried obligation, a dry-run
+ * recheck): try each structured section and keep an exact match or a measured contradiction.
+ * The direct verdict stands whenever the named section already settles the check, so the
+ * model's own record_id keeps priority; only a missing-section gap is retried elsewhere.
+ *
+ * @param {object} check
+ * @param {{ sections?: Array<object>, records?: string, rowsFor?: (section: object, check: object) => Array<object> }} base
+ * @returns {object}
+ */
+export function reconcileAcrossSections(check, base = {}) {
+  const { sections = [], records, rowsFor = measuredRows } = base ?? {};
+  const direct = reconcileEvidenceCheck(check, { sections, records, rowsFor });
+  if (direct.verdict !== 'not_proven') return direct;
+  // A named structured section has already judged this check; only a check whose section is
+  // absent (or carries no observation rows) is retried against the structured sections.
+  const list = Array.isArray(sections) ? sections : [];
+  const named = list.find(section => section.id === (check.record_id || check.id));
+  if (named?.observations?.length) return direct;
+  const retried = [];
+  for (const section of list) {
+    if (!section?.observations?.length || section.id === named?.id) continue;
+    retried.push(reconcileEvidenceCheck({ ...check, record_id: section.id }, { sections: list, records, rowsFor }));
+  }
+  const settled = retried.filter(row => row.verdict === 'ok' || row.verdict === 'conflict');
+  const ok = settled.find(row => row.verdict === 'ok');
+  const conflict = settled.find(row => row.verdict === 'conflict');
+  // Sections disagreeing about the same identity are ambiguity, not a first-match race: the
+  // favorable section must not win merely because it appears first in the records.
+  if (ok && conflict) {
+    // Base the answer on a retried row so the behavior resolved from its section's
+    // declaration travels with it; the original check may carry none.
+    return { ...ok, verdict: 'not_proven',
+      reason: `ambiguous measurement for ${check.field}: structured sections disagree (${ok.record_id} measured ${ok.observed}, ${conflict.record_id} measured ${conflict.observed})`,
+      missing_fields: check.missing_fields ?? (check.field ? [check.field] : []) };
+  }
+  return ok ?? conflict ?? direct;
 }
 
 /** Suppress only unrelated checks. Missing measurements of relevant behavior still block. */
@@ -722,7 +771,7 @@ export function filterEvidenceChecks(evidence, { changedPaths = [], sections = [
       suppressed.push({ ...check, behavior_kind: evidenceBehaviorOf(check, index), suppression: `unrelated to the changed paths: ${testPath} is not in this diff` });
       continue;
     }
-    kept.push(reconcileEvidenceCheck(check, index, records, rowsFor));
+    kept.push(reconcileEvidenceCheck(check, { sections: index, records, rowsFor }));
   }
   let status = evidence.status;
   if (kept.some(check => check?.verdict === 'conflict')) status = 'conflict';

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { countChangedAssertions, markLateObligations, runNativeReview } from '../src/native/native-review.mjs';
 import { prepareResponse } from '../src/infra/review-session.mjs';
-import { sha256 } from '../src/native/evidence/manifest.mjs';
+import { parseRecordSections, sha256 } from '../src/native/evidence/manifest.mjs';
 import { openAssertions, rememberAssertions, requireAssertions } from '../src/native/evidence/round.mjs';
 import { assertionLedger, assertionSite } from '../src/domain/review-assertions.mjs';
 
@@ -262,4 +262,180 @@ test('Incomplete prior assertions need distinct fresh proofs at a surviving site
   assert.equal((await recheck([row], proof)).status, 'ok');
   await writeFile(path.join(dir, row.test_path), 'assertOther(row);');
   assert.equal((await recheck([row], { ...proof, assertion: 'assertOther(row);' })).status, 'ok');
+});
+
+test('A carried obligation the model does not re-answer is settled deterministically from the base rows', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'assertion-deterministic-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const scope = { treeOid: 'tree', headOid: 'base', round: 1 };
+  const row = { test_path: 'file.js', test_line: 1, assertion: 'assertCounts(row);', test_name: 'restart',
+    behavior_kind: 'internal-test', scenario: 'cold', field: 'writes', value_type: 'number', expected: '0', unit: '1', verdict: 'not_proven' };
+  await writeFile(path.join(dir, row.test_path), row.assertion + '\n');
+  const requiredFor = checks => {
+    const assertions = assertionLedger({ checks }, { ...scope, round: 2 });
+    const response = { assertions, blockers: assertions.entries.map(({ id }) => ({ id, rule: 'evidence' })), pendingRechecks: [] };
+    return openAssertions(response);
+  };
+  const required = requiredFor([row]);
+  assert.equal(required.length, 1, JSON.stringify(required));
+  const recordsWith = writes => ['## Run', 'Behavior: internal-test',
+    JSON.stringify({ scenario: 'cold', unit: 'file.js:1', test_name: 'restart', outcome: 'PASS', assertions: { writes } })].join('\n');
+  const emptyEvidence = { checks: [], provenance: 'base', baseSha: 'base', status: 'ok' };
+  // The model emitted nothing for the carried obligation; the base row settles it.
+  const records = recordsWith(0);
+  const settled = await requireAssertions(emptyEvidence, required, scope, dir, { sections: parseRecordSections(records), records });
+  assert.equal(settled.status, 'ok', JSON.stringify(settled.checks));
+  assert.equal(settled.checks[0].verdict, 'ok');
+  assert.equal(settled.checks[0].deterministic, 'exact observation writes');
+  const ledger = assertionLedger(settled, { ...scope, round: 2 });
+  assert.equal(ledger.entries[0].verified, true, JSON.stringify(ledger.entries[0]));
+  assert.equal(ledger.entries[0].id, required[0].id, 'the deterministic answer keeps the obligation identity');
+  // A row that measured something else is a contradiction, not a proof.
+  const other = recordsWith(3);
+  const conflicted = await requireAssertions(emptyEvidence, required, scope, dir, { sections: parseRecordSections(other), records: other });
+  assert.equal(conflicted.checks[0].verdict, 'conflict');
+  assert.equal(conflicted.checks[0].observed, '3');
+  // An unrelated row leaves the obligation honestly unproven, with its own reason.
+  const unrelated = ['## Run', 'Behavior: internal-test',
+    JSON.stringify({ scenario: 'warm', unit: 'file.js:1', test_name: 'restart', outcome: 'PASS', assertions: { writes: 0 } })].join('\n');
+  const missing = await requireAssertions(emptyEvidence, required, scope, dir, { sections: parseRecordSections(unrelated), records: unrelated });
+  assert.equal(missing.checks[0].verdict, 'not_proven');
+  assert.match(missing.checks[0].reason, /no matching measurement/u);
+  // A multi-field original question is not settled by measuring one of its fields.
+  const multiRequired = requiredFor([row]);
+  multiRequired[0].missingFields = ['writes', 'reads'];
+  const multi = await requireAssertions(emptyEvidence, multiRequired, scope, dir, { sections: parseRecordSections(records), records });
+  assert.equal(multi.checks[0].verdict, 'not_proven', JSON.stringify(multi.checks));
+  assert.deepEqual(multi.checks[0].missing_fields, ['writes', 'reads']);
+  // The stored blocker's extra missing fields travel with the carried obligation.
+  const carried = openAssertions({
+    assertions: assertionLedger({ checks: [row] }, { ...scope, round: 2 }),
+    blockers: [{ id: required[0].id, rule: 'evidence', measurement: { missingFields: ['writes', 'reads'] } }],
+    pendingRechecks: [],
+  });
+  assert.deepEqual(carried[0].missingFields, ['writes', 'reads']);
+});
+
+test('Two interchangeable verified answers for one anchored site still cannot be settled deterministically', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'assertion-ambiguous-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const scope = { treeOid: 'tree', headOid: 'base', round: 2 };
+  await writeFile(path.join(dir, 'file.js'), 'assertCounts(row);\n');
+  const anchor = { path: 'file.js', site: assertionSite('assertCounts(row);'),
+    known: { test_name: 'restart', behavior_kind: 'internal-test', scenario: 'cold', field: 'writes',
+      value_type: 'number', expected: '0', unit: 'calls' } };
+  const required = [{ id: 'prior', anchor, line: 1 }];
+  const proof = id => ({ id, test_path: 'file.js', test_line: 1, assertion: 'assertCounts(row);', test_name: 'restart',
+    behavior_kind: 'internal-test', scenario: 'cold', field: 'writes', value_type: 'number', expected: '0', unit: 'calls',
+    record_id: 'sample', verdict: 'ok', observed: '0', deterministic: 'exact observation writes' });
+  const records = ['## Run', 'Behavior: internal-test',
+    JSON.stringify({ scenario: 'cold', unit: 'calls', test_name: 'restart', outcome: 'PASS', assertions: { writes: 0 } })].join('\n');
+  const evidence = { checks: [proof('E1'), proof('E2')], provenance: 'base', baseSha: 'base', status: 'ok' };
+  const settled = await requireAssertions(evidence, required, scope, dir, { sections: parseRecordSections(records), records });
+  assert.equal(settled.status, 'not_proven', JSON.stringify(settled.checks));
+  assert.ok(settled.checks.some(row => row.verdict === 'not_proven'), 'the duplicated answers leave a gap, not a deterministic ok');
+});
+
+test('Anchored obligations keep extra missing fields, and duplicates stay unsettled by the ambiguity guard alone', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'assertion-anchor-multi-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const scope = { treeOid: 'tree', headOid: 'base', round: 2 };
+  await writeFile(path.join(dir, 'file.js'), 'assertCounts(row);\n');
+  const records = ['## Run', 'Behavior: internal-test',
+    JSON.stringify({ scenario: 'cold', unit: 'calls', test_name: 'restart', outcome: 'PASS', assertions: { writes: 0 } })].join('\n');
+  const base = { sections: parseRecordSections(records), records };
+  const proof = id => ({ id, test_path: 'file.js', test_line: 1, assertion: 'assertCounts(row);', test_name: 'restart',
+    behavior_kind: 'internal-test', scenario: 'cold', field: 'writes', value_type: 'number', expected: '0', unit: 'calls',
+    record_id: 'sample', verdict: 'ok', observed: '0', deterministic: 'exact observation writes' });
+  // Duplicated prior answers survive only as anchors whose known carries missing_fields as an
+  // array. With a single-element array the multi-field guard cannot mask the ambiguity guard:
+  // only the candidates exclusion keeps the duplicates from being settled deterministically.
+  const priorRow = { test_path: 'file.js', test_line: 1, assertion: 'assertCounts(row);', test_name: 'restart',
+    behavior_kind: 'internal-test', scenario: 'cold', field: 'writes', value_type: 'number', expected: '0', unit: 'calls',
+    missing_fields: ['writes'], verdict: 'not_proven' };
+  const assertions = assertionLedger({ checks: [priorRow, priorRow] }, { ...scope, round: 2 });
+  const response = { assertions, blockers: assertions.entries.map(({ id }) => ({ id, rule: 'evidence' })), pendingRechecks: [] };
+  rememberAssertions(response, [], [priorRow, priorRow]);
+  const anchored = openAssertions(response);
+  assert.equal(anchored.length, 2, 'each duplicated prior answer survives as its own anchored obligation');
+  assert.deepEqual(anchored[0].anchor.known.missing_fields, ['writes']);
+  const duplicated = await requireAssertions(
+    { checks: [proof('E1'), proof('E2')], provenance: 'base', baseSha: 'base', status: 'ok' },
+    anchored, scope, dir, base);
+  assert.equal(duplicated.checks.some(row => anchored.some(item => item.id === row.id) && row.verdict === 'ok'), false,
+    'duplicated answers are not settled deterministically: ' + JSON.stringify(duplicated.checks));
+  assert.ok(anchored.every(item => duplicated.checks.some(row => row.id === item.id && row.verdict === 'not_proven')));
+  // The known-equality match branch (no identity on the obligation): one verified answer whose
+  // check omits missing_fields still matches the anchor that stored it as an array.
+  const manualAnchor = { path: 'file.js', site: assertionSite('assertCounts(row);'),
+    known: { test_name: 'restart', behavior_kind: 'internal-test', scenario: 'cold', field: 'writes',
+      value_type: 'number', expected: '0', unit: 'calls', missing_fields: ['writes'] } };
+  const matched = await requireAssertions(
+    { checks: [proof('E1')], provenance: 'base', baseSha: 'base', status: 'ok' },
+    [{ id: 'prior', anchor: manualAnchor, line: 1 }], scope, dir, base);
+  assert.equal(matched.checks.length, 1, JSON.stringify(matched.checks));
+  assert.equal(matched.checks[0].id, 'E1');
+  // Anchor fallback gap (no structured base) preserves the extra missing field.
+  const gapAnchor = { ...manualAnchor, known: { ...manualAnchor.known, missing_fields: ['writes', 'reads'] } };
+  const gap = await requireAssertions({ checks: [], provenance: 'base', baseSha: 'base', status: 'ok' },
+    [{ id: 'prior', anchor: gapAnchor, line: 1 }], scope, dir);
+  assert.equal(gap.checks[0].verdict, 'not_proven');
+  assert.deepEqual(gap.checks[0].missing_fields, ['writes', 'reads']);
+  // Fact-path gap fallback (no base at all) preserves extras the same way.
+  const fact = assertionLedger({ checks: [priorRow] }, { ...scope, round: 2 }).entries[0];
+  const factRequired = [{ id: fact.id, identity: fact.identity, line: 1, missingFields: ['writes', 'reads'] }];
+  const factGap = await requireAssertions({ checks: [], provenance: 'base', baseSha: 'base', status: 'ok' }, factRequired, scope, dir);
+  assert.equal(factGap.checks[0].verdict, 'not_proven');
+  assert.deepEqual(factGap.checks[0].missing_fields, ['writes', 'reads']);
+  assert.match(factGap.checks[0].reason, /no exact recheck/u);
+});
+
+test('Linked native review settles a carried obligation the evidence stage omits, from the base rows', async t => {
+  const parentDir = await mkdtemp(path.join(tmpdir(), 'assertion-wiring-'));
+  t.after(() => rm(parentDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const repo = path.join(parentDir, 'repo');
+  await mkdir(repo);
+  const git = (args, input) => execFileSync('git', args, { cwd: repo, input, encoding: 'utf8' }).trim();
+  git(['init', '-q']);
+  const blob = text => git(['hash-object', '-w', '--stdin'], text);
+  const tree = rows => git(['mktree'], rows.join('\n') + '\n');
+  const env = { ...process.env };
+  for (const key of ['JOURNAL', 'SESSIONS', 'EVIDENCE_CACHE', 'REUSE_CACHE', 'OBJECTIONS']) env[`OMP_REVIEW_KIT_${key}_DIR`] = path.join(parentDir, key);
+  const source = 'assert.equal(row.writes, 0);\nassert.equal(row.reads, 1);\n';
+  const check = { id: 'E1', record_id: 'E-start-1', test_path: 'start.test.js', test_line: 1, test_name: 'restart',
+    behavior_kind: 'internal-test', scenario: 'cold', field: 'writes', unit: 'calls', value_type: 'number',
+    expected: '0', observed: '', verdict: 'not_proven', reason: 'needs a sample' };
+  const readsCheck = { id: 'E2', record_id: 'E-start-1', test_path: 'start.test.js', test_line: 2, test_name: 'restart',
+    behavior_kind: 'internal-test', scenario: 'cold', field: 'reads', unit: 'calls', value_type: 'number',
+    expected: '1', observed: '1', verdict: 'ok' };
+  let requiredId = null;
+  async function review(id, prior, checks, assertions) {
+    const records = '## Start\nBehavior: internal-test\n' + JSON.stringify({ scenario: 'cold', unit: 'calls', test_name: 'restart', outcome: 'PASS', assertions }) + '\n';
+    const manifest = { schema: 'review-evidence@1', scope: ['**'], records: 'records.md', sha256: sha256(records), source: 'human' };
+    const dir = tree([`100644 blob ${blob(JSON.stringify(manifest))}\tmanifest.json`, `100644 blob ${blob(records)}\trecords.md`]);
+    const headOid = tree([`040000 tree ${dir}\tevidence`]);
+    const treeOid = tree([`040000 tree ${dir}\tevidence`, `100644 blob ${blob(source)}\tstart.test.js`]);
+    const scope = { repo, headOid, baseTreeOid: headOid, treeOid, paths: ['start.test.js'], excludedPaths: [] };
+    const preparedContext = { id, contextDigest: id, scope, context: { task_id: 'start', intent: { status: 'unknown', reason: 'fixture' }, previous_run_id: prior, evidence_ids: [] } };
+    const stageRunner = { async run(agent, name) {
+      if (name === 'Evidence') return { evidence: completed(agent, { status: checks[0]?.verdict === 'ok' ? 'ok' : 'not_proven', checks }) };
+      if (name === 'FindingVerifier' && prior) return { evidence: completed(agent, {
+        prior_checks: [{ finding_id: requiredId, status: 'fixed', evidence: 'start.test.js:1 looks fixed' }],
+      }) };
+      if (name === 'Synthesis') return { result: { exitCode: 0, extractedToolData: { yield: [{ status: 'success', data: 'REVIEW_RESULT=PASS' }] } } };
+      return { evidence: completed(agent, name.startsWith('RiskHunter') ? { lane: name.slice(11), candidates: [] } : { test_harness: 'present', reviewed_paths: scope.paths, relevant_consumers: [] }) };
+    } };
+    const result = await runNativeReview({ repo, parentDir, kitRoot: path.resolve(import.meta.dirname, '..'), env, preparedContext, stageRunner });
+    (await prepareResponse({ repo, env, runId: id, response: result.response })).publish();
+    return result;
+  }
+  const first = await review('det-1', null, [check], { reads: 1 });
+  assert.equal(first.verdict.pass, false);
+  requiredId = first.response.blockers[0].id;
+  // The evidence stage answers the reads assertion but omits the carried writes obligation;
+  // the base row for writes appeared in the new base revision.
+  const second = await review('det-2', 'det-1', [readsCheck], { writes: 0, reads: 1 });
+  assert.equal(second.verdict.pass, true, second.verdict.reasons.join('; '));
+  assert.equal(second.response.blockers.some(row => String(row.observed).includes('no exact recheck')), false);
+  assert.equal(second.response.history.find(row => row.id === requiredId)?.status, 'fixed');
 });

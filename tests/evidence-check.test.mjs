@@ -117,6 +117,14 @@ test('Given a matching records hash and a measured row, When checked, Then the o
   assert.deepEqual(result.templates, []);
 });
 
+test('Given an obligation whose measurement names no section, When the base rows prove it, Then the dry run proves it across sections and emits no template', async t => {
+  const repo = repoWithEvidence(t, { records: PROVEN_RECORDS, manifest: manifestFor(PROVEN_RECORDS) });
+  const result = await checkEvidence({ repo, blockers: [evidenceBlocker({ id: 'F-carried', recordId: null, unit: '1' })] });
+  assert.equal(result.obligations[0].status, 'proven', JSON.stringify(result.obligations));
+  assert.equal(result.proven, 1);
+  assert.deepEqual(result.templates, []);
+});
+
 test('Given a records file that no longer matches the manifest, When checked, Then both hashes are named and no obligation claims to be proven', async t => {
   const staleSha = sha256('what the manifest still pins');
   const repo = repoWithEvidence(t, { records: PROVEN_RECORDS, manifest: manifestFor(PROVEN_RECORDS, { sha256: staleSha }) });
