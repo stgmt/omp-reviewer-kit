@@ -534,7 +534,7 @@ async function stagedRepoWithStagedEvidence(records, manifestExtra = {}) {
   return repo;
 }
 
-test('Given staged internal-test evidence and no base manifest, When the review runs, Then internal records cannot certify their own commit', async () => {
+test('Given staged internal-test evidence and no base manifest, When the review runs, Then tiered admission uses the staged internal records and marks their provenance', async () => {
   const records = '# Records\n\n## Внутренний замер\n\nBehavior: internal-test\n\n- feature test PASS\n';
   const repo = await stagedRepoWithStagedEvidence(records);
   const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
@@ -542,8 +542,10 @@ test('Given staged internal-test evidence and no base manifest, When the review 
     const evidence = { status: 'ok', checks: [{ id: 'E1', record: 'feature test PASS', test_path: 'feature.mjs', test_line: 1, verdict: 'ok' }] };
     const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: stageRunnerWithEvidence(evidence, []) });
     assert.equal(result.verdict.pass, false);
-    assert.match(result.verdict.reasons.join(' '), /evidence files are staged/);
-    assert.doesNotMatch(result.text, /Provenance: staged/);
+    assert.match(result.verdict.reasons.join('; '), /evidence not proven: E1/);
+    assert.doesNotMatch(result.verdict.reasons.join('; '), /evidence files are staged/);
+    assert.match(result.text, /Provenance: staged internal-test\/deployment-execution/);
+    assert.match(result.text, /source: tiered/);
   } finally {
     await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

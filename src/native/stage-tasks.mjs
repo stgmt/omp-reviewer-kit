@@ -105,7 +105,12 @@ export function appendEvidenceReport(text, evidence, manifest) {
     `- Status: ${sanitizePromptToken(evidence.status ?? 'unknown')}; source: ${sanitizePromptToken(manifest?.source ?? 'base-commit')}; sha256: ${sanitizePromptToken(String(manifest?.sha256 ?? '').slice(0, 12))}.`,
   ];
   if (evidence.reason) lines.push(`- Reason: ${sanitizePromptToken(evidence.reason)}`);
-  if (evidence.provenance === 'base') lines.push(`- Provenance: base ${sanitizePromptToken(evidence.baseSha ?? '?')}.`);
+  if (evidence.provenance) {
+    const origin = evidence.provenance === 'base' ? `base ${evidence.baseSha ?? '?'}`
+      : evidence.provenance === 'staged' ? 'staged internal-test/deployment-execution'
+        : 'mixed: external-provider from base, internal/deployment from staged';
+    lines.push(`- Provenance: ${sanitizePromptToken(origin)}.`);
+  }
   if (evidence.waiver) {
     const waiver = evidence.waiver;
     const scope = Array.isArray(waiver.scope) ? waiver.scope.join(', ') : '';

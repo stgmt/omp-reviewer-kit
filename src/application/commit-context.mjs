@@ -331,11 +331,12 @@ export async function submitCommitContext({ repo, id, context, env = process.env
     await previousResponse({ repo, env, context: payload.context });
   }
   if (payload.context.evidence_ids?.length) {
-    const { loadBaseEvidence } = await import('../native/evidence/manifest.mjs');
+    const { loadBaseEvidence, loadStagedEvidence } = await import('../native/evidence/manifest.mjs');
     const { evidenceAdmission } = await import('../domain/review-policy.mjs');
-    const { headOid, paths } = request.scope;
+    const { headOid, paths, treeOid } = request.scope;
     const base = loadBaseEvidence({ repo, headOid, changedPaths: paths, env });
-    const { problems } = evidenceAdmission(paths, base, payload.context.evidence_ids);
+    const staged = loadStagedEvidence({ repo, treeOid, changedPaths: paths, env });
+    const { problems } = evidenceAdmission(paths, base, payload.context.evidence_ids, staged);
     if (problems.length) throw new Error(problems.map(p => p.reason).join('; '));
   }
   await writeJsonAtomic(dir, CONTEXT_FILE, { protocol: PROTOCOL, id, requestDigest: request.requestDigest, ...payload });

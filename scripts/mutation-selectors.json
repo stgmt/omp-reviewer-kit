@@ -5139,7 +5139,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c3433f44b072dd9c9fe113fd1825a4b31012b8bf94063da0e5ad5e18bc564f27",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "native-review-evidence-citations-dropped": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5147,8 +5147,8 @@
         "Given staged evidence and an out-of-range citation, When the review runs, Then both block"
       ],
       "ancestors": [],
-      "mutantHash": "8421d4eb32d070b0732aa67211ad9056ddd8ea3946081f3cb3d3e91173974ae9",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "mutantHash": "74478e6e6071fc274e3f830b714fa1472fe8695656b8c245e97d435804c60ae3",
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "evidence-task-records-hash": {
       "testFile": "tests/evidence-verdict.test.mjs",
@@ -5175,7 +5175,7 @@
       ],
       "ancestors": [],
       "mutantHash": "eb962e0fee6a5bc022e9892cdb5dcbb60e810852f85326cfd1ebed762577822e",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "manifest-invalid-json-null": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5229,7 +5229,7 @@
       ],
       "ancestors": [],
       "mutantHash": "684a70c7072cdafd2fb2eea5cae16bc671330298a78f92a92373899165bcf788",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "manifest-evidence-git-env-dropped": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5246,8 +5246,8 @@
         "Given a base revision without evidence, When the native review runs, Then it blocks with the required-evidence reason"
       ],
       "ancestors": [],
-      "mutantHash": "36562372d52a7266cbf7267ccc7a0b874287c68cea3ba00533a4f4ce494983e7",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "mutantHash": "5d79cfa8601557ca6a988606d536e637c23a7ee5564d70c86060625ce746bd1f",
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "native-review-evidence-unborn-head-mislabeled": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5255,8 +5255,8 @@
         "Given an unborn repository, When the native review runs, Then it is not refused and the report names not-applicable"
       ],
       "ancestors": [],
-      "mutantHash": "71e3165790ac16277bde55265181e2816c819aaca4bb6959521de7342ec9cb0f",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "mutantHash": "f6a4520ca5d5220b7dc3df80be0088396185bb35fb1bb82f042655426ec64387",
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "evidence-citation-missing-test-accepted": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5319,7 +5319,7 @@
       ],
       "ancestors": [],
       "mutantHash": "6de4f8340bbd45fbfb12547f8ad7ab73bbd64430e2be333f853c36b6a97a152a",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "evidence-cache-binary-lossy-encoding": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5328,7 +5328,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8e12c6d43b904ee20411f6f21787058090a7c4ce93a5fff43ea3ebeb89c4fbc2",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "evidence-cache-identity-dropped-at-callsite": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5337,7 +5337,7 @@
       ],
       "ancestors": [],
       "mutantHash": "a969c613028cc2116101e857900bd6c078cd03606312a2ba345850860466a62b",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "policy-digest-omits-rules": {
       "testFile": "tests/review-instructions.test.mjs",
@@ -5346,7 +5346,7 @@
       ],
       "ancestors": [],
       "mutantHash": "5ed0ab6f28c4bf9b317a25afb8b395c3fe1af81d5c34dc93761b4b5a35002062",
-      "testHash": "45ce0486d5dfd6e6fd336ff3e2736eed9c30994664ad773aec8f8313ae192a4a"
+      "testHash": "e1e3ce0314b141011a7bb24b2b66cd31fb3309ce30a31fd70bbd8160aa3af04f"
     },
     "scout-empty-claims-complete": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5355,7 +5355,7 @@
       ],
       "ancestors": [],
       "mutantHash": "1323e5bd465f99e32e13ab3268727dc3de4af838f9d0b9fb3872db4bd7003b6e",
-      "testHash": "b2e3fab7ab7b04196351a31dc42c7edcea8715924e0c69927c71c34c23e38efc"
+      "testHash": "92579c67256c378f9ca3018ddb7f4a81ba5578b2d1b5ad459307dab0f9129c64"
     },
     "resumed-verifier-ignores-new-leads": {
       "testFile": "tests/stage-pipeline.test.mjs",
@@ -5391,7 +5391,7 @@
       ],
       "ancestors": [],
       "mutantHash": "db9694266b9b06b094946a14367b0420ca8c98573d0fe05097ec44b9b019ff7e",
-      "testHash": "a350cd29fbff36288edeacd1cfeeb16c92de5264cc05e7824724456f6de6356c"
+      "testHash": "eb7b626c4b0b5e6712b88c2dfebcb8c647db2866008897b97f1052987bfd7883"
     },
     "preflight-route-unreachable": {
       "testFile": "tests/launcher-preflight.test.mjs",
@@ -5400,7 +5400,7 @@
       ],
       "ancestors": [],
       "mutantHash": "18bae7d7f63631ca6ad8013a1a8bcc1dbcd9e6f791fa306ce5fc86f46df41af5",
-      "testHash": "a350cd29fbff36288edeacd1cfeeb16c92de5264cc05e7824724456f6de6356c"
+      "testHash": "eb7b626c4b0b5e6712b88c2dfebcb8c647db2866008897b97f1052987bfd7883"
     },
     "ancestor-hint-dropped": {
       "testFile": "tests/native-launcher.test.mjs",
@@ -5441,11 +5441,11 @@
     "mixed-evidence-accepted": {
       "testFile": "tests/launcher-preflight.test.mjs",
       "tests": [
-        "Given staged external-provider evidence with no base manifest, When the launcher runs, Then it refuses EVIDENCE_STAGED even before a base is available"
+        "Given same-commit internal records without a base, When preflight runs, Then tiered admission accepts them but context is still required"
       ],
       "ancestors": [],
-      "mutantHash": "919ec72484e84ec446eb11db299de1e816a4ed2e90b53b6f549f60cee06cfe51",
-      "testHash": "a350cd29fbff36288edeacd1cfeeb16c92de5264cc05e7824724456f6de6356c"
+      "mutantHash": "227da075bbab3cfd9f7643506429e103377bf3043a73c49f411c0bef76a7a5ed",
+      "testHash": "eb7b626c4b0b5e6712b88c2dfebcb8c647db2866008897b97f1052987bfd7883"
     }
   }
 }

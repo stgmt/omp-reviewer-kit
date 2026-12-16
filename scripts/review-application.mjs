@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { coveragePlan } from '../src/domain/coverage-plan.mjs';
 import { inspectInputManifests } from '../src/native/input-manifest.mjs';
 import { MAX_COMMIT_CONTEXT_BYTES, commitContextTemplate, findAncestorContext, requestCommitContext, showCommitContexts, submitCommitContext, validateCommitContext } from '../src/application/commit-context.mjs';
-import { previewBaseEvidence } from '../src/native/evidence/manifest.mjs';
+import { loadStagedEvidence, previewBaseEvidence } from '../src/native/evidence/manifest.mjs';
 import { assessUnit, formatDiffSize, formatSplitSuggestion, formatUnitSuggestion, readUnitBudget, suggestSplitByLoad } from '../src/domain/diff-budget.mjs';
 import { evidenceAdmission, requirements, reviewBudget, POLICY_DIGEST } from '../src/domain/review-policy.mjs';
 import { reviewProfileFor } from '../src/domain/file-class.mjs';
@@ -66,12 +66,12 @@ function evidenceRequired({ reason, changedPaths, launcher }) {
   process.stderr.write([
     `review: EVIDENCE_REQUIRED (${reason}); review has not started`,
     `Changed paths: ${changedPaths.length > 0 ? changedPaths.join(', ') : '(none)'}`,
-    'Required in the base revision (HEAD), never staged: evidence/manifest.json with schema "review-evidence@1", provider, records (a basename), sha256 (the SHA-256 of the records file bytes) and scope (glob patterns covering every changed path).',
-    'A staged manifest or records cannot certify the change; the base revision must carry them.',
+    'Evidence: base revision (HEAD) or, for internal-test/deployment-execution only, a valid staged manifest/records pair. The manifest needs schema "review-evidence@1", provider, records (a basename), sha256 (the SHA-256 of the records file bytes) and scope (glob patterns covering every changed path). External-provider observations must be in the base revision.',
+    'Staged evidence is accepted only for internal-test and deployment-execution sections with matching sha256/scope; staged external-provider sections are refused. A staged owner waiver is never accepted.',
     'Owner alternative: an owner-approved waiver inside evidence/manifest.json: {"schema":"review-evidence@1","scope":["**"],"source":"owner-waived","waiver":{"owner":"…","reason":"…","scope":["**"],"expiry":"YYYY-MM-DD"}}.',
     'Bootstrap:',
     `  1. ${launcher} evidence init`,
-    '  2. Fill evidence/records.md with measured observations; set provider, records, scope and the sha256 of the exact records bytes in evidence/manifest.json.',
+    '  2. Fill evidence/records.md with measured observations using the canonical JSONL shape in README.md/skills/using-reviewer-kit; set provider, records, scope and the sha256 of the exact records bytes in evidence/manifest.json.',
     '  3. Commit only evidence/manifest.json and its records file into a base commit.',
     '  4. Repeat the original commit.',
     `Preview coverage, the records hash and the record sections without committing: ${launcher} evidence preview [--paths a.mjs,b.mjs]`,
@@ -83,10 +83,10 @@ function evidenceRequired({ reason, changedPaths, launcher }) {
 function evidenceStaged({ stagedPaths, changedPaths, launcher }) {
   process.stderr.write([
     `review: EVIDENCE_STAGED (${stagedPaths.join(', ')}); review has not started`,
-    'Evidence is read only from the base revision (HEAD): a manifest or records file staged with this change cannot certify it, so the review has not started and no model ran.',
+    'Staged evidence is accepted only for internal-test/deployment-execution sections with a valid staged manifest and matching records sha256/scope; external-provider evidence must be committed to the base revision. No model ran.',
     `Changed paths: ${changedPaths.join(', ')}`,
     'Do this instead, in order:',
-    '  1. Run the tests or probe that measure the changed behaviour and append the measured rows to the records file named in evidence/manifest.json (no manifest yet? create the template with the bootstrap command below).',
+    '  1. Run the tests or probe that measure the changed behaviour and add or replace the measured rows in the records file named in evidence/manifest.json. Internal-test/deployment rows may be staged with the change when the manifest sha256 and scope match; external-provider rows must be committed to base (no manifest yet? create the template with the bootstrap command below). Do not append a conflicting duplicate for an existing identity.',
     '  2. Set the manifest sha256 to the SHA-256 of the exact records bytes.',
     '  3. Commit ONLY evidence/manifest.json and its records file, as a separate base commit.',
     '  4. For a merge commit: land that evidence commit on the current branch BEFORE the merge commit, then redo the merge/commit.',
@@ -113,7 +113,21 @@ async function evidenceInit({ repo, env }) {
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   const recordsPath = path.join(dir, 'records.md');
   if (!existsSync(recordsPath)) {
-    writeFileSync(recordsPath, '# Measured records\n\nRaw observations (provider responses, probe rows) that evidence checks cite. Replace this line with measured bytes.\n', 'utf8');
+    writeFileSync(recordsPath, [
+      '# Measured records',
+      '',
+      '## Measured rows',
+      'Behavior: internal-test',
+      '',
+      '# Replace these comments with measured rows. One JSON object per line.',
+      '# Top-level outcome is PASS or FAIL; asserted values belong under assertions (including ok/error/outcome).',
+      '# Use value_type array with a JSON array for an array assertion; never replace an array with a scalar string.',
+      '# Internal: {"scenario":"<scenario>","unit":"1","test_name":"<test name>","outcome":"PASS","assertions":{"<field>":<value>}}',
+      '# Deployment: {"scenario":"<scenario>","unit":"<unit>","executed":true,"fake":"<fake>","effect":{"<field>":<value>}}',
+      '# Provider: {"scenario":"<scenario>","provider":"<provider>","live":true,"http_status":200,"unit":"<unit>","<field>":<value>}',
+      '# Replace or remove a stale row for the same scenario/unit/test_name; conflicting duplicates are lint errors.',
+      '',
+    ].join('\n'), 'utf8');
   }
   process.stdout.write(JSON.stringify({ state: 'EVIDENCE_TEMPLATE', manifest: 'evidence/manifest.json', records: 'evidence/records.md', next: 'Fill measured records, provider, scope and sha256; commit evidence separately.' }) + '\n');
 }
@@ -145,11 +159,12 @@ async function evidencePreview(input) {
 async function inspectChange(scope, env, context = null) {
   const { diff, paths } = await readFrozenChange(scope, env);
   const base = previewBaseEvidence({ repo: scope.repo, changedPaths: paths, headOid: scope.headOid, env });
-  const admission = evidenceAdmission(paths, base, context?.evidence_ids);
+  const staged = loadStagedEvidence({ repo: scope.repo, treeOid: scope.treeOid, changedPaths: paths, env });
+  const admission = evidenceAdmission(paths, base, context?.evidence_ids, staged);
   const budget = reviewBudget(paths, diff.length, env);
   const entries = await stagedClasses(scope, env);
   const profile = reviewProfileFor(entries);
-  return { base, admission, budget, profile, checklist: coveragePlan({ diff, entries, profile }) };
+  return { base, staged, admission, budget, profile, checklist: coveragePlan({ diff, entries, profile }) };
 }
 
 // Model-free inspection never submits context. Only prepare persists a request.
@@ -238,7 +253,7 @@ async function preflightCommand(input) {
   const scope = await captureStagedScope({ repo, env });
   const current = await requestCommitContext({ scope, env, inspectOnly: mode !== 'prepare' });
   const request = mode === 'prepare' ? current : null;
-  const { ok, valid, context, actions, manifests, base, admission, budget, unit, profile, checklist } = await readiness(scope, env, current, contextFile);
+  const { ok, valid, context, actions, manifests, base, staged, admission, budget, unit, profile, checklist } = await readiness(scope, env, current, contextFile);
   const output = {
     ok, manifests, unit, unitSuggestion: unit?.over ? formatUnitSuggestion(unit, unit.suggestion) : [],
     profile, coveragePlan: checklist,
@@ -246,6 +261,8 @@ async function preflightCommand(input) {
     policyDigest: POLICY_DIGEST, headOid: scope.headOid, treeOid: scope.treeOid,
     requirements: requirements({ profile, evidenceOnly: admission.evidenceOnly }),
     evidence: { ...base, sections: base.sections.map(section => section.id),
+      staged: { status: staged?.status ?? 'absent', sha256: staged?.sha256 ?? null,
+        sections: Array.isArray(staged?.sections) ? staged.sections.map(section => section.id) : [] },
       stagedRefused: admission.stagedRefused, evidenceOnly: admission.evidenceOnly, reason: admission.reason },
     budget: { suggestion: null, ...budget }, context,
     notChecked: [...(context.checked || !scope.paths.length ? [] : ['context']), 'model review'],

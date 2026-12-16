@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { assessDiff, BUDGET_REASONS, readDiffBudget, suggestSplit } from './diff-budget.mjs';
 
 export const RULES = {
-  evidence: { stage: 'Evidence', inputs: ['HEAD:manifest', 'record_id', 'scenario', 'field', 'value_type', 'unit', 'expected', 'test_path'], blocks: 'Missing, invalid, unrelated or contradictory required measurement, or mixed staging.', dispute: 'Cite the same observation and a reachable assertion, or prove that the check is unrelated.', action: 'ADD_EVIDENCE', requires: 'A matching base record, not staged prose. Internal: test, outcome and assertions; deployment: fake execution and effect; external: live observation of the service.', closes: 'Cite a measurement of the same field and scenario or commit missing measurements first.', exception: 'Evidence-only bootstrap, unborn HEAD or valid base owner waiver.' },
+  evidence: { stage: 'Evidence', inputs: ['HEAD:manifest', 'staged:manifest', 'record_id', 'scenario', 'field', 'value_type', 'unit', 'expected', 'test_path'], blocks: 'Missing, invalid, unrelated or contradictory required measurement; staged external service evidence or invalid staged evidence.', dispute: 'Cite the same observation and a reachable assertion, or prove that the check is unrelated.', action: 'ADD_EVIDENCE', requires: 'A matching measured record. Internal/deployment may come from a valid staged manifest/records pair with provenance staged; external service observations must come from base. Internal: test, outcome and assertions; deployment: fake execution and effect; external: live observation of the service.', closes: 'Cite a measurement of the same field and scenario or commit missing measurements first.', exception: 'Evidence-only bootstrap, unborn HEAD or valid base owner waiver.' },
   context: { stage: 'Author', inputs: ['HEAD', 'tree', 'intent', 'delivery'], blocks: 'A nonempty change has no valid, explicitly submitted request for this snapshot.', action: 'SUBMIT_CONTEXT', requires: 'Explicit intent and delivery for this exact HEAD and index.', closes: 'Submit the prepared request; evidence_ids must identify base sections.' },
   budget: { stage: 'Author', inputs: ['changedPaths', 'patchBytes', 'limits'], blocks: 'Invalid budget or either configured limit exceeded.', action: 'SPLIT_CHANGE', requires: 'The prepared diff must fit both configured limits.', closes: 'Stage a coherent slice including its consumers and tests.' },
   finding: { stage: 'Verifier', inputs: ['candidates', 'callers', 'diff'], blocks: 'A verified P1/P2 or a blocking contract failure.', dispute: 'Cite the caller, invariant or counterexample that makes the trigger impossible.', action: 'FIX_CODE', requires: 'A reachable trigger, expected and actual behavior, location and concrete harm.', closes: 'Fix and test the failing scenario or dispute it with contrary evidence.' },
@@ -31,20 +31,51 @@ export function reviewBudget(changedPaths, bytes, env) {
 }
 
 // A manifest and the change it measures must never certify each other, even on an unborn branch.
-export function evidenceAdmission(paths, base, evidenceIds = []) {
+const TIERED_STAGED = new Set(['internal-test', 'deployment-execution']);
+
+export function evidenceAdmission(paths, base, evidenceIds = [], staged = undefined) {
   const stagedPaths = paths.filter(file => file.startsWith('evidence/'));
   const evidenceOnly = paths.length > 0 && stagedPaths.length === paths.length;
-  const stagedRefused = !evidenceOnly && stagedPaths.length > 0;
+  let stagedRefused = false;
   const problems = [];
-  const ids = (base?.sections ?? []).map(section => section.id);
+  const ids = [
+    ...(base?.status === 'valid' ? (base?.sections ?? []).map(section => section.id) : []),
+    ...(staged?.status === 'valid'
+      ? (staged.sections ?? []).filter(section => TIERED_STAGED.has(section?.behavior)).map(section => section.id)
+      : []),
+  ];
   for (const id of evidenceIds) {
-    if (base?.status !== 'valid' || ids.filter(item => item === id).length !== 1) {
+    if (ids.filter(item => item === id).length !== 1) {
       problems.push({ field: 'evidence_ids', reason: `missing or ambiguous base section: ${id}` });
     }
   }
   let reason = null;
-  if (stagedRefused) reason = 'evidence files are staged with the change';
-  else if (!evidenceOnly && paths.length && !['valid', 'waived', 'not-applicable'].includes(base?.status)) {
+  // Keep the old direct callers (three arguments) on the base-only contract. The host and
+  // preflight always pass loadStagedEvidence so tiered admission is explicit.
+  if (!evidenceOnly && stagedPaths.length > 0 && staged === undefined) {
+    stagedRefused = true;
+    reason = 'evidence files are staged with the change';
+  } else if (!evidenceOnly && stagedPaths.length > 0) {
+    if (staged?.status !== 'valid') {
+      stagedRefused = true;
+      reason = staged?.reason ?? 'staged evidence files are not a valid manifest/records pair';
+    } else {
+      const sections = Array.isArray(staged.sections) ? staged.sections : [];
+      const allowed = sections.filter(section => TIERED_STAGED.has(section?.behavior));
+      // A bare top-level heading (for example "# Records") is a prose section with no
+      // observations; it is not an external observation and must not block tiered staging.
+      const external = sections.filter(section => !TIERED_STAGED.has(section?.behavior) && (section?.observations?.length ?? 0) > 0);
+      if (allowed.length === 0) {
+        stagedRefused = true;
+        reason = 'staged evidence has no internal-test or deployment-execution sections; commit external-provider evidence to the base revision';
+      } else if (external.length > 0 && base?.status !== 'valid') {
+        stagedRefused = true;
+        reason = 'staged external-provider evidence requires a valid base revision; commit those records to base first';
+      } else if (base?.status === 'failed') {
+        reason = base.reason ?? 'base evidence failed';
+      }
+    }
+  } else if (!evidenceOnly && paths.length && !['valid', 'waived', 'not-applicable'].includes(base?.status)) {
     reason = base?.reason ?? 'missing base evidence';
   }
   return { evidenceOnly, stagedRefused, stagedPaths, reason, problems, ok: !reason && !problems.length };

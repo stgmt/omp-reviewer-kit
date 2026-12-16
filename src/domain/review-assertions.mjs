@@ -8,6 +8,69 @@ const key = parts => 'F-' + createHash('sha256').update(JSON.stringify([schema, 
 
 export const assertionSite = line => nonempty(line) ? key(['site', line.trim()]) : undefined;
 
+// A test locator is not a physical measurement dimension. The reconciler and older records
+// frequently put `test.mjs` or `test.mjs:42` in `unit`; treating that locator as a dimension made
+// the same assertion acquire a new identity on every line move. Keep real units (calls, rows,
+// tokens, ...) exact and fold only a locator for the named test path to the dimensionless sentinel.
+export function canonicalMeasurementUnit(unit, testPath) {
+  if (typeof unit !== 'string') return unit;
+  const value = unit.trim();
+  if (!value) return unit;
+  const test = typeof testPath === 'string' ? testPath.replaceAll('\\', '/') : '';
+  return value === '1' || (test && (value === test || value.startsWith(`${test}:`))) ? '1' : value;
+}
+
+const IDENTITY_MISSING_FIELDS = new Set([
+  'test_name', 'scenario', 'unit', 'behavior_kind', 'behavior', 'provider', 'test_path',
+  'test_line', 'expected', 'observed', 'verdict', 'reason', 'operator', 'subject',
+  'record_id', 'id',
+]);
+
+export function canonicalFieldPath(value) {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed.startsWith('assertions.') ? trimmed.slice('assertions.'.length) : trimmed;
+}
+
+// `missing_fields` comes from the model and is also read back from older responses. The model
+// naturally names the record path (`assertions.error.code`) while the check's field is the logical
+// path (`error.code`); those are aliases, not two requirements. Identity/meta names are validated
+// separately by the matcher (test_name, scenario, unit, ...) and must not become measured fields.
+// Genuinely different measured fields survive and keep the check from being settled by one value.
+export function normalizeMissingFields(field, values = []) {
+  const base = canonicalFieldPath(field);
+  const extras = [];
+  for (const raw of Array.isArray(values) ? values : []) {
+    const name = canonicalFieldPath(raw);
+    if (!name || name === base || IDENTITY_MISSING_FIELDS.has(name)) continue;
+    // The reconciler sometimes lists both a dotted field and its terminal segment as
+    // alternative names (`preview.outcome` + `outcome`). They name the same measured
+    // value, not two obligations; retain only genuinely distinct extra fields.
+    if (base.endsWith(`.${name}`)) continue;
+    if (!extras.includes(name)) extras.push(name);
+  }
+  return extras;
+}
+
+export function canonicalMissingFields(field, values = []) {
+  const base = canonicalFieldPath(field);
+  return [...new Set([base, ...normalizeMissingFields(field, values)].filter(Boolean))];
+}
+
+export function sameValue(left, right) {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== typeof right || left === null || right === null) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((value, index) => sameValue(value, right[index]));
+  }
+  if (typeof left === 'object') {
+    const leftKeys = Object.keys(left).sort();
+    const rightKeys = Object.keys(right).sort();
+    return sameValue(leftKeys, rightKeys) && leftKeys.every(key => sameValue(left[key], right[key]));
+  }
+  return false;
+}
+
 // Whether a source line calls an assertion. A blank line, an import, a comment
 // or helper code is not an obligation; counting every non-blank line would turn
 // the review-unit metric into a measure of file length.
@@ -40,6 +103,8 @@ function scalar(type, value) {
   }
   if (type === 'boolean' && typeof value === 'boolean') return value;
   if (type === 'number' && Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))) return value;
+  if (type === 'array' && Array.isArray(value)) return value;
+  if (type === 'json' && value !== undefined) return value;
 }
 
 // Keep case, punctuation, whitespace and string literals. Never infer a field, test
@@ -56,7 +121,8 @@ function requirement(row) {
   // assertion itself, distinguish otherwise identical checks on different
   // receivers/operators without trying to infer the language from prose.
   const site = (!subject || !row.operator) ? assertionSite(row.assertion) : undefined;
-  return { path, test, scenario, behavior, subject, provider, field, operator, type, expected, unit, site };
+  return { path, test, scenario, behavior, subject, provider, field: canonicalFieldPath(field), operator, type, expected,
+    unit: canonicalMeasurementUnit(unit, path), site };
 }
 
 export function assertionLedger(evidence, { treeOid, headOid, round }) {
@@ -75,11 +141,12 @@ export function assertionLedger(evidence, { treeOid, headOid, round }) {
     const id = stable ? keys[i] : key(['local', headOid, treeOid, round, i, identity, row.test_path, row.test_name,
       row.behavior_kind, row.scenario, row.field, row.value_type, row.expected, row.unit, row.provider, row.operator, row.subject]);
     const proof = { baseSha: evidence.baseSha ?? null, recordId: row.record_id ?? null, line: row.test_line ?? null };
-    const verified = stable && row.verdict === 'ok' && identity.operator === 'eq' && !evidence.incomplete
-      && evidence.provenance === 'base' && nonempty(proof.recordId) && nonempty(proof.baseSha) && proof.baseSha === headOid
+    const verified = stable && row.verdict === 'ok' && row.assertion_trusted !== false && identity.operator === 'eq' && !evidence.incomplete
+      && ['base', 'staged', 'mixed'].includes(evidence.provenance ?? 'base')
+      && nonempty(proof.recordId) && nonempty(proof.baseSha) && proof.baseSha === headOid
       && Number.isSafeInteger(proof.line) && proof.line > 0
       && row.deterministic === `exact observation ${identity.field}` && !row.missing_fields?.length
-      && scalar(identity.type, row.observed) === identity.expected;
+      && sameValue(scalar(identity.type, row.observed), identity.expected);
     return { id, stable, identity, proof, verdict: row.verdict, verified };
   });
   return { schema, entries };

@@ -2,8 +2,9 @@
 // answer; its text alone can neither establish identity nor prove the answer.
 import path from 'node:path';
 import { readFile, realpath } from 'node:fs/promises';
-import { assertionLedger, assertionSite } from '../../domain/review-assertions.mjs';
+import { assertionLedger, assertionSite, canonicalMeasurementUnit, canonicalMissingFields } from '../../domain/review-assertions.mjs';
 import { reconcileAcrossSections } from './manifest.mjs';
+import { lookupAssertionCandidate, scanAssertionSites } from './assertion-anchor.mjs';
 
 export { openAssertions } from '../../domain/review-response.mjs';
 
@@ -24,6 +25,8 @@ export function rememberAssertions(response, required, checks) {
     for (const key of ['test_name', 'behavior_kind', 'scenario', 'subject', 'provider', 'operator', 'field', 'value_type', 'unit', 'expected', 'missing_fields']) {
       if (check[key] !== undefined && check[key] !== '') known[key] = check[key];
     }
+    if (known.missing_fields) known.missing_fields = canonicalMissingFields(known.field, known.missing_fields);
+    if (known.unit) known.unit = canonicalMeasurementUnit(known.unit, check.test_path);
     const anchor = { path: check.test_path, site, known };
     const prior = carried.indexOf(JSON.stringify(anchor));
     if (prior === -1) entry.anchor = anchor;
@@ -41,12 +44,7 @@ async function sites(dir, file) {
     const source = await realpath(resolved);
     if (!source.startsWith(root + path.sep)) return null;
     const lines = new TextDecoder('utf-8', { fatal: true }).decode(await readFile(source)).split(/\r?\n/);
-    const bySite = new Map();
-    for (const [i, assertion] of lines.entries()) {
-      const site = assertionSite(assertion);
-      if (site) bySite.set(site, { test_line: i + 1, assertion: assertion.trim() });
-    }
-    return bySite;
+    return { candidates: scanAssertionSites(lines.join('\n'), file) };
   } catch (error) {
     return error.code === 'ENOENT' ? undefined : null;
   }
@@ -68,11 +66,15 @@ export async function requireAssertions(evidence, required, scope, dir, base = {
     const sections = Array.isArray(base.sections) ? base.sections.filter(section => section?.observations?.length) : [];
     // Two interchangeable model answers still cannot prove one site: ambiguity in the model's
     // own responses is a question the host must not answer around. Omission is different.
-    if (ambiguous || !sections.length || !known?.scenario || !known?.field || !known?.unit) return null;
+    if (ambiguous || !sections.length || !known?.scenario || !known?.field) return null;
+    if (site && site.trusted === false) return null;
     // Extra missing fields from the original check are part of the question: one measured
     // field must not settle a check that admitted more were missing.
-    const missing = [...new Set([known.field, ...(Array.isArray(known.missing_fields) ? known.missing_fields : []),
-      ...(Array.isArray(missingFields) ? missingFields : [])])];
+    const missing = canonicalMissingFields(known.field, [
+      ...(Array.isArray(known.missing_fields) ? known.missing_fields : []),
+      ...(Array.isArray(missingFields) ? missingFields : []),
+    ]);
+    const unit = canonicalMeasurementUnit(known.unit ?? '1', path);
     const check = {
       id, verdict: 'ok', test_path: path, test_line: site?.test_line ?? line,
       assertion: site?.assertion,
@@ -80,7 +82,7 @@ export async function requireAssertions(evidence, required, scope, dir, base = {
       subject: known.subject, provider: known.provider, field: known.field,
       operator: known.operator, value_type: known.value_type,
       expected: known.expected === undefined ? undefined : String(known.expected),
-      unit: known.unit, missing_fields: missing,
+      unit, missing_fields: missing, assertion_trusted: site?.trusted !== false,
     };
     if (known.expected === undefined) return null;
     const settled = reconcileAcrossSections(check, base);
@@ -88,7 +90,7 @@ export async function requireAssertions(evidence, required, scope, dir, base = {
       || (settled.verdict === 'not_proven' && /does not settle/u.test(String(settled.reason ?? '')))) {
       return { ...settled, assertion: site?.assertion ?? settled.assertion, test_line: site?.test_line ?? settled.test_line };
     }
-    return { ...check, verdict: 'not_proven', reason: `no matching measurement for ${id}: ${known.field} (${known.unit})` };
+    return { ...check, verdict: 'not_proven', reason: `no matching measurement for ${id}: ${known.field} (${unit})` };
   };
   for (const { id, identity: fact, line, anchor, missingFields } of required) {
     const i = current.get(id);
@@ -96,8 +98,10 @@ export async function requireAssertions(evidence, required, scope, dir, base = {
     const target = anchor ?? fact;
     if (!files.has(target.path)) files.set(target.path, await sites(dir, target.path));
     const index = files.get(target.path);
-    const site = index?.get(target.site);
-    if (index === undefined || (index && target.site && !site)) continue;
+    const lookup = index?.candidates ? lookupAssertionCandidate(index.candidates, target.site, target.known?.test_name ?? target.test) : { candidate: null, reason: null };
+    const siteExists = Boolean(index?.candidates?.some(candidate => candidate.site === target.site));
+    const site = lookup.candidate ?? (target.site && siteExists ? { trusted: false, test_line: line, assertion: '' } : null);
+    if (index === undefined || (index && target.site && !site && !siteExists)) continue;
     if (anchor) {
       const matches = [...available].filter(entry => entry.identity.path === anchor.path && entry.identity.site === anchor.site
         && (fact ? JSON.stringify(entry.identity) === JSON.stringify(fact)
@@ -108,10 +112,14 @@ export async function requireAssertions(evidence, required, scope, dir, base = {
         // match alone would miss them: count every ledger entry answering this anchor.
         const candidates = entries.filter(entry => entry.identity?.path === anchor.path && entry.identity?.site === anchor.site
           && Object.entries(anchor.known).filter(([key]) => key !== 'missing_fields').every(([key, value]) => checks[current.get(entry.id)]?.[key] === value));
-        checks.push(deterministic({ id, path: target.path, line, site, known: anchor.known, missingFields, ambiguous: candidates.length > 1 }) ?? { id, test_path: target.path, test_line: site?.test_line ?? line,
-          missing_fields: [...new Set([anchor.known?.field, ...(Array.isArray(anchor.known?.missing_fields) ? anchor.known.missing_fields : []),
-            ...(Array.isArray(missingFields) ? missingFields : [])].filter(Boolean))],
-          verdict: 'not_proven', reason: `no unambiguous measured recheck at the site of ${id}` });
+        const rebuilt = deterministic({ id, path: target.path, line, site, known: anchor.known, missingFields, ambiguous: candidates.length > 1 });
+        checks.push(rebuilt ?? { id, test_path: target.path, test_line: site?.test_line ?? line,
+          missing_fields: canonicalMissingFields(anchor.known?.field, [
+            ...(Array.isArray(anchor.known?.missing_fields) ? anchor.known.missing_fields : []),
+            ...(Array.isArray(missingFields) ? missingFields : []),
+          ]),
+          verdict: 'not_proven', reason: lookup.reason || `no unambiguous measured recheck at the site of ${id}`,
+          ...(anchor.known?.field ? { scenario: anchor.known.scenario, field: anchor.known.field, test_name: anchor.known.test_name, unit: canonicalMeasurementUnit(anchor.known.unit ?? '1', target.path) } : {}) });
       }
       continue;
     }
@@ -119,8 +127,8 @@ export async function requireAssertions(evidence, required, scope, dir, base = {
       id, test_path: fact.path, test_line: line, ...site, test_name: fact.test, scenario: fact.scenario,
       behavior_kind: fact.behavior, subject: fact.subject, provider: fact.provider, field: fact.field,
       operator: fact.operator, value_type: fact.type, expected: String(fact.expected),
-      missing_fields: [...new Set([fact.field, ...(Array.isArray(missingFields) ? missingFields : [])])],
-      unit: fact.unit, verdict: 'not_proven', reason: `no exact recheck of ${id}: ${fact.field} (${fact.unit})`,
+      missing_fields: canonicalMissingFields(fact.field, Array.isArray(missingFields) ? missingFields : []),
+      unit: canonicalMeasurementUnit(fact.unit, fact.path), verdict: 'not_proven', reason: `no exact recheck of ${id}: ${fact.field} (${canonicalMeasurementUnit(fact.unit, fact.path)})`,
     };
     const settled = deterministic({
       id, path: fact.path, line, site, missingFields,

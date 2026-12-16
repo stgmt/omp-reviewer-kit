@@ -90,13 +90,13 @@ async function repoWithStagedEvidence(t, records) {
   return repo;
 }
 
-test('Given staged internal-test evidence with no base manifest, When the launcher runs, Then it refuses self-certification before requesting context', async t => {
+test('Given staged internal-test evidence with no base manifest, When the launcher runs, Then tiered admission allows the evidence and review asks for context', async t => {
   const launcher = await copiedLauncher(t);
   const repo = await repoWithStagedEvidence(t, '# Records\n\n## Внутренний замер\n\nBehavior: internal-test\n\n- PASS\n');
   const result = runLauncher(launcher, [], { cwd: repo });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /review: EVIDENCE_STAGED/);
-  assert.doesNotMatch(result.stderr, /CONTEXT_REQUIRED/);
+  assert.doesNotMatch(result.stderr, /review: EVIDENCE_STAGED/);
+  assert.match(result.stderr, /CONTEXT_REQUIRED/);
 });
 
 test('Given staged external-provider evidence with no base manifest, When the launcher runs, Then it refuses EVIDENCE_STAGED even before a base is available', async t => {
@@ -159,14 +159,16 @@ test('Given an evidence-only change with no base manifest, When preflight runs, 
   assert.equal(parsed.evidence.evidenceOnly, true);
 });
 
-test('Given same-commit internal records without a base, When preflight runs, Then it refuses self-certification like the hook', async t => {
+test('Given same-commit internal records without a base, When preflight runs, Then tiered admission accepts them but context is still required', async t => {
   const launcher = await copiedLauncher(t);
   const repo = await repoWithStagedEvidence(t, '# Records\n\n## Внутренний замер\n\nBehavior: internal-test\n\n- PASS\n');
   const result = runLauncher(launcher, ['--repo', repo, 'preflight']);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.ok, false, result.stdout);
-  assert.equal(parsed.evidence.stagedRefused, true);
+  assert.equal(parsed.evidence.stagedRefused, false);
+  assert.equal(parsed.evidence.staged.status, 'valid');
+  assert.ok(parsed.actions?.includes('SUBMIT_CONTEXT'));
 });
 
 test('Given a valid base manifest but evidence staged with code, When preflight runs, Then it predicts the EVIDENCE_STAGED refusal', async t => {

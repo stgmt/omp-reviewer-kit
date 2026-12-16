@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { canonicalFieldPath, canonicalMeasurementUnit, normalizeMissingFields, sameValue } from '../../domain/review-assertions.mjs';
 
 export const EVIDENCE_SCHEMA = 'review-evidence@1';
 export const EVIDENCE_DIR = 'evidence';
@@ -172,15 +173,29 @@ export function loadBaseEvidence({ repo, changedPaths, env = process.env, headOi
   if (typeof baseSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseSha)) {
     return { status: 'failed', reason: 'evidence manifest unreadable: invalid HEAD object id', manifest: null };
   }
-  return { ...readBaseRevision(repo, changedPaths, env, baseSha), baseSha };
+  return { ...readRevisionEvidence(repo, changedPaths, env, baseSha, { origin: 'base' }), baseSha };
 }
 
-function readBaseRevision(repo, changedPaths, env, baseSha) {
+/**
+ * Reads evidence from the staged index tree. Tiered admission accepts only internal-test and
+ * deployment-execution sections from this source; external-provider observations still come from
+ * the base revision. A staged waiver is never accepted: a waiver is an owner trust decision that
+ * must already exist in the base.
+ */
+export function loadStagedEvidence({ repo, treeOid, changedPaths, env = process.env }) {
+  if (typeof treeOid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(treeOid)) {
+    return { status: 'absent', reason: 'no staged tree object id', provenance: 'staged' };
+  }
+  return readRevisionEvidence(repo, changedPaths, env, treeOid, { origin: 'staged', absentOnMissing: true });
+}
+
+function readRevisionEvidence(repo, changedPaths, env, revision, { origin = 'base', absentOnMissing = false } = {}) {
   let manifestText;
   try {
-    manifestText = git(repo, env, 'show', `${baseSha}:${EVIDENCE_DIR}/manifest.json`);
+    manifestText = git(repo, env, 'show', `${revision}:${EVIDENCE_DIR}/manifest.json`);
   } catch (error) {
     if (isMissingPathError(error)) {
+      if (absentOnMissing) return { status: 'absent', reason: `evidence manifest absent at staged ${EVIDENCE_DIR}/manifest.json`, provenance: origin };
       return { status: 'missing', reason: `evidence manifest missing at HEAD:${EVIDENCE_DIR}/manifest.json`, changedPaths };
     }
     return { status: 'failed', reason: `evidence manifest unreadable: ${gitErrorText(error)}`, manifest: null };
@@ -207,6 +222,9 @@ function readBaseRevision(repo, changedPaths, env, baseSha) {
     return { status: 'failed', reason: `unsupported scope pattern(s): ${unsupportedPatterns.join(', ')}`, manifest };
   }
   if (manifest.source === 'owner-waived') {
+    if (origin === 'staged') {
+      return { status: 'failed', reason: 'staged owner waiver is not accepted; commit the waiver to the base revision', manifest };
+    }
     const waived = validateWaiver(manifestText, manifest);
     return waived.status === 'waived' ? { ...waived, sections: [] } : waived;
   }
@@ -216,7 +234,7 @@ function readBaseRevision(repo, changedPaths, env, baseSha) {
   }
   let records;
   try {
-    records = git(repo, env, 'show', `${baseSha}:${EVIDENCE_DIR}/${recordsName}`);
+    records = git(repo, env, 'show', `${revision}:${EVIDENCE_DIR}/${recordsName}`);
   } catch {
     return { status: 'failed', reason: `evidence records missing at HEAD:${EVIDENCE_DIR}/${recordsName}`, manifest };
   }
@@ -227,7 +245,78 @@ function readBaseRevision(repo, changedPaths, env, baseSha) {
   if (typeof manifest.sha256 !== 'string' || actual !== manifest.sha256) {
     return { status: 'failed', reason: `evidence hash mismatch: ${actual} != ${String(manifest.sha256 ?? 'missing')}`, manifest };
   }
-  return { status: 'valid', manifest, records, sha256: actual, sections: buildRecordIndex(records, manifest) };
+  return { status: 'valid', manifest, records, sha256: actual, sections: buildRecordIndex(records, manifest), provenance: origin };
+}
+
+function recordsForSections(recordsText, sections) {
+  if (typeof recordsText !== 'string' || !Array.isArray(sections)) return '';
+  const lines = recordsText.split(/\r?\n/u);
+  const chunks = [];
+  for (const section of sections) {
+    if (!Number.isSafeInteger(section?.startLine) || !Number.isSafeInteger(section?.endLine)) continue;
+    chunks.push(lines.slice(section.startLine - 1, section.endLine).join('\n'));
+  }
+  return chunks.join('\n\n');
+}
+
+const TIERED_STAGED_BEHAVIOR = new Set(['internal-test', 'deployment-execution']);
+
+/**
+ * Compose the effective evidence a review is allowed to use under tiered admission:
+ * base sections for external-provider, staged sections for internal-test/deployment-execution.
+ * The combined manifest is host-owned and hash-pinned to the exact combined records bytes.
+ */
+export function composeTieredEvidence({ base = null, staged = null, headOid = null } = {}) {
+  const baseValid = base?.status === 'valid';
+  const stagedValid = staged?.status === 'valid';
+  const stagedAllowed = stagedValid
+    ? (staged.sections ?? []).filter(section => TIERED_STAGED_BEHAVIOR.has(section?.behavior))
+    : [];
+  if (!stagedValid || stagedAllowed.length === 0) {
+    return base ? { ...base, provenance: base.provenance ?? 'base' } : { status: 'missing', provenance: 'base' };
+  }
+  if (base?.status === 'waived' || base?.status === 'failed') return { ...base, provenance: base.provenance ?? 'base' };
+  const baseSections = baseValid ? (base.sections ?? []) : [];
+  const baseExternal = baseSections.filter(section => !TIERED_STAGED_BEHAVIOR.has(section?.behavior));
+  const sections = [...baseExternal, ...stagedAllowed];
+  const basePart = baseValid ? recordsForSections(base.records, baseExternal) : '';
+  const stagedPart = recordsForSections(staged.records, stagedAllowed);
+  const records = [basePart, stagedPart].filter(Boolean).join('\n\n');
+  const manifest = {
+    ...staged.manifest,
+    schema: EVIDENCE_SCHEMA,
+    records: 'records.md',
+    sha256: sha256(records),
+    provider: baseValid
+      ? `tiered: ${base.manifest?.provider ?? 'base'} + ${staged.manifest?.provider ?? 'staged'}`
+      : `staged: ${staged.manifest?.provider ?? 'staged'}`,
+    source: 'tiered',
+    scope: [...new Set([
+      ...(Array.isArray(base?.manifest?.scope) ? base.manifest.scope : []),
+      ...(Array.isArray(staged.manifest?.scope) ? staged.manifest.scope : []),
+    ])],
+    sections: sections.map(section => ({
+      id: section.id,
+      ...(section.behavior ? { behavior: section.behavior } : {}),
+      ...(Array.isArray(section.covers) && section.covers.length ? { covers: section.covers } : {}),
+      ...(section.test_path ? { test_path: section.test_path } : {}),
+    })),
+  };
+  return {
+    status: 'valid',
+    manifest,
+    records,
+    sha256: manifest.sha256,
+    sections,
+    provenance: baseExternal.length > 0 ? 'mixed' : 'staged',
+    baseSha: baseValid ? base.baseSha : headOid,
+    source: {
+      base: base?.status ?? 'absent',
+      staged: staged.status,
+      stagedAllowed: stagedAllowed.length,
+      stagedIgnored: (staged.sections ?? []).length - stagedAllowed.length,
+    },
+  };
 }
 
 /**
@@ -440,6 +529,81 @@ export function parseRecordSections(recordsText) {
 }
 
 /**
+ * Deterministic author-facing lint for measured records. It never changes a verdict or invents a
+ * measurement; it names the mistakes that produced layers of opaque BLOCKs: a reserved top-level
+ * outcome, asserted values outside `assertions`, malformed JSON rows, and duplicate identities
+ * whose values disagree. A caller that already knows the obligation still judges the rows itself.
+ */
+export function lintRecords(recordsText) {
+  const text = typeof recordsText === 'string' ? recordsText : '';
+  const lines = text.split(/\r?\n/u);
+  const sections = parseRecordSections(text);
+  const issues = [];
+  for (const section of sections) {
+    const behavior = normalizeBehaviorKind(section.behavior);
+    const seen = new Map();
+    for (let lineNumber = section.startLine; lineNumber <= section.endLine; lineNumber += 1) {
+      const raw = lines[lineNumber - 1] ?? '';
+      const trimmed = raw.trim().replace(/^[-*]\s+/u, '');
+      if (!trimmed.startsWith('{')) continue;
+      let row;
+      try {
+        row = JSON.parse(trimmed);
+      } catch {
+        issues.push({ severity: 'error', code: 'invalid-json', line: lineNumber, message: 'observation line is not valid JSON' });
+        continue;
+      }
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        issues.push({ severity: 'error', code: 'invalid-row', line: lineNumber, message: 'observation row must be a JSON object' });
+        continue;
+      }
+      const internal = behavior === 'internal-test' || typeof row.test_name === 'string'
+        || (typeof row.outcome === 'string' && Object.hasOwn(row, 'assertions'));
+      if (Object.hasOwn(row, 'outcome') && !['PASS', 'FAIL'].includes(row.outcome)) {
+        issues.push({
+          severity: 'error', code: 'reserved-outcome', line: lineNumber,
+          message: 'top-level outcome must be PASS or FAIL; an asserted value named outcome belongs under assertions.outcome',
+        });
+      }
+      for (const key of ['ok', 'error']) {
+        if (internal && Object.hasOwn(row, key)) {
+          issues.push({
+            severity: 'error', code: 'misplaced-assertion-key', line: lineNumber,
+            message: `top-level ${key} is not a measured assertion value; put it under assertions.${key}`,
+          });
+        }
+      }
+      if (internal && (!row.assertions || typeof row.assertions !== 'object' || Array.isArray(row.assertions))) {
+        issues.push({
+          severity: 'error', code: 'missing-assertions', line: lineNumber,
+          message: 'internal-test row must carry an assertions object; values at top level are not measured assertions',
+        });
+      } else if (Object.hasOwn(row, 'assertions') && (!row.assertions || typeof row.assertions !== 'object' || Array.isArray(row.assertions))) {
+        issues.push({ severity: 'error', code: 'invalid-assertions', line: lineNumber, message: 'assertions must be a JSON object' });
+      }
+      if (!behavior && !row.test_name) continue;
+      const key = JSON.stringify([behavior, row.scenario ?? null, row.unit ?? null, row.test_name ?? null, row.provider ?? null]);
+      const value = JSON.stringify([row.assertions ?? null, row.effect ?? null]);
+      const prior = seen.get(key);
+      if (!prior) {
+        seen.set(key, { line: lineNumber, value });
+      } else if (prior.value !== value) {
+        issues.push({
+          severity: 'error', code: 'conflicting-rows', line: lineNumber,
+          message: `duplicate measurement identity disagrees with line ${prior.line}; replace or remove the stale row`,
+        });
+      } else {
+        issues.push({
+          severity: 'warning', code: 'duplicate-row', line: lineNumber,
+          message: `duplicate of line ${prior.line}; keep one measured row per identity`,
+        });
+      }
+    }
+  }
+  return issues;
+}
+
+/**
  * The record index for one base evidence set: the sections parsed from the records, enriched by
  * the manifest's own table of contents when it declares one (`manifest.sections: [{id, behavior,
  * covers, test_path}]`). A manifest entry with no matching heading is kept as its own section.
@@ -584,15 +748,18 @@ function measurement(row, check, behavior) {
   // templates). It names no dimension, so it must not defeat a row carrying a real unit locator
   // (or none), and a sentinel row must not defeat a specific check. A real unit on both sides
   // still has to match exactly; differing hit values stay ambiguous below.
-  const unitMatches = row.unit === check.unit || row.unit === '1' || check.unit === '1';
+  const rowUnit = canonicalMeasurementUnit(row.unit, check.test_path);
+  const checkUnit = canonicalMeasurementUnit(check.unit, check.test_path);
+  const unitMatches = rowUnit === checkUnit || rowUnit === '1' || checkUnit === '1';
   if (row.scenario !== check.scenario || !unitMatches) return;
   if (row.value_type !== undefined && row.value_type !== check.value_type) return;
   if (row.field !== undefined && row.field !== check.field) return;
   if (row.behavior_kind !== undefined && normalizeBehaviorKind(row.behavior_kind) !== behavior) return;
   if (row.behavior !== undefined && normalizeBehaviorKind(row.behavior) !== behavior) return;
   if (behavior === 'internal-test') {
-    if (!nonempty(check.test_name) || check.test_name !== row.test_name || !['PASS', 'FAIL'].includes(row.outcome)) return;
-    return fieldValue(row, `assertions.${check.field}`);
+    if (!['PASS', 'FAIL'].includes(row.outcome)) return;
+    if (nonempty(check.test_name) && check.test_name !== row.test_name) return;
+    return fieldValue(row, `assertions.${canonicalFieldPath(check.field)}`);
   }
   if (behavior === 'deployment-execution') {
     if (row.executed !== true || !nonempty(row.fake)) return;
@@ -612,6 +779,20 @@ function measurement(row, check, behavior) {
 }
 
 function expectedValue(check) {
+  if (check.value_type === 'array' || check.value_type === 'json') {
+    let expected = check.expected;
+    if (typeof expected === 'string') {
+      try {
+        expected = JSON.parse(expected);
+      } catch {
+        // Some reconciler replies double-escape quotes inside a structured expected value
+        // ([\"a\"] instead of ["a"]); accept that equivalent JSON spelling, never a scalar.
+        try { expected = JSON.parse(expected.replace(/\\"/gu, '"')); } catch { return; }
+      }
+    }
+    if (check.value_type === 'array' && !Array.isArray(expected)) return;
+    return expected;
+  }
   if (check.value_type === 'string') return typeof check.expected === 'string' ? check.expected : undefined;
   if (!['boolean', 'number'].includes(check.value_type)) return;
   let expected = check.expected;
@@ -623,9 +804,27 @@ function expectedValue(check) {
   return expected;
 }
 
+function valueTypeMatches(value, type, nullString) {
+  if (value === null) return nullString && type === 'string';
+  if (type === 'array') return Array.isArray(value);
+  if (type === 'json') return value !== undefined;
+  return typeof value === type;
+}
+
+function observedText(value) {
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
 function unproven(check, reason) {
-  if (check.verdict === 'not_proven') return check;
-  return { ...check, verdict: 'not_proven', reason, missing_fields: check.missing_fields ?? (check.field ? [check.field] : []) };
+  const missing = check.missing_fields ?? (check.field ? [check.field] : []);
+  // A caller may already have labelled the check not_proven (the gate and the dry run do).
+  // Never turn that into a verdict without an explanation: preserve the model's prose when it
+  // has one, otherwise attach the matcher's concrete reason.
+  if (check.verdict === 'not_proven') {
+    const existing = typeof check.reason === 'string' && check.reason.trim() ? check.reason : reason;
+    return { ...check, reason: existing, missing_fields: missing };
+  }
+  return { ...check, verdict: 'not_proven', reason, missing_fields: missing };
 }
 
 // Legacy prose has no typed identity and can never upgrade a gap. It still needs a measured
@@ -687,8 +886,8 @@ export function reconcileEvidenceCheck(check, base = {}) {
   const nullString = check.value_type === 'string' && check.expected === 'null';
   const effective = value => (value === null && nullString ? 'null' : value);
   const hits = rows.map(row => ({ row, value: measurement(row, check, behavior) }))
-    .filter(hit => hit.value !== undefined && (typeof hit.value === check.value_type || (hit.value === null && nullString)));
-  if (expected === undefined || !hits.length || hits.some(hit => effective(hit.value) !== effective(hits[0].value))
+    .filter(hit => hit.value !== undefined && valueTypeMatches(hit.value, check.value_type, nullString));
+  if (expected === undefined || !hits.length || hits.some(hit => !sameValue(effective(hit.value), effective(hits[0].value)))
     || (behavior === 'external-provider' && hits.some(hit => hit.row.provider !== hits[0].row.provider))
     || (typeof hits[0].value === 'string' && missingExternalObservationMentioned({ observed: hits[0].value }))) {
     const reason = section.behavior && !section.observations?.length
@@ -696,14 +895,18 @@ export function reconcileEvidenceCheck(check, base = {}) {
       : `no unambiguous ${behavior} measurement for ${check.scenario}: ${check.field} (${check.value_type}, ${check.unit})`;
     return unproven(annotated, reason);
   }
-  const observed = String(effective(hits[0].value));
-  if (effective(hits[0].value) !== expected) {
+  const observed = observedText(effective(hits[0].value));
+  if (!sameValue(effective(hits[0].value), expected)) {
     return { ...annotated, observed, verdict: 'conflict', reason: `measured ${check.field} differs for ${check.scenario}` };
   }
+  const extraMissing = normalizeMissingFields(check.field, check.missing_fields);
   if ((behavior === 'internal-test' && hits.some(hit => hit.row.outcome !== 'PASS'))
-    || check.missing_fields?.some(field => field !== check.field)
+    || extraMissing.length > 0
     || (check.verdict === 'conflict' && !missingExternalObservationMentioned(check))) {
-    return unproven(annotated, 'the measured value does not settle the entire check');
+    const reason = extraMissing.length > 0
+      ? `the measured value does not settle the entire check; missing measured fields: ${extraMissing.join(', ')}`
+      : 'the measured value does not settle the entire check';
+    return unproven(annotated, reason);
   }
   return {
     ...annotated, verdict: 'ok', observed, missing_fields: [],
@@ -844,6 +1047,7 @@ export function previewBaseEvidence({ repo, changedPaths, env = process.env, hea
       manifestSha256: manifestSha,
       match: actualSha !== null && manifestSha !== null ? actualSha === manifestSha : null,
     },
+    lint: typeof recordsText === 'string' ? lintRecords(recordsText) : [],
     sections,
     manifest,
   };

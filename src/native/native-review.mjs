@@ -14,8 +14,12 @@ import { stageCounts } from '../domain/review-run-summary.mjs';
 import { removeSnapshot, materializeStagedSnapshot, snapshotLineCounts } from './snapshot.mjs';
 import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolveStageTimeout, reviewerTranscript, reviewerYield } from './task-engine.mjs';
 import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierPlanned, verifierTask } from './stage-tasks.mjs';
-import { filterEvidenceChecks, loadBaseEvidence, materializeEvidence, validateEvidenceCitations } from './evidence/manifest.mjs';
+import {
+  composeTieredEvidence, filterEvidenceChecks, loadBaseEvidence, loadStagedEvidence as readStagedEvidence,
+  materializeEvidence, normalizeBehaviorKind, validateEvidenceCitations,
+} from './evidence/manifest.mjs';
 import { openAssertions, rememberAssertions, requireAssertions } from './evidence/round.mjs';
+import { validateAssertionAnchor } from './evidence/assertion-anchor.mjs';
 import { createMeasurementIndex } from './evidence/measurement-index.mjs';
 import { evidenceCacheDir, evidenceCacheKey, isReconciliation, readEvidenceCache, writeEvidenceCache } from './evidence/cache.mjs';
 import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
@@ -52,7 +56,7 @@ import {
 } from '../domain/review-journal.mjs';
 import { journalRootDir, pruneJournals, readJournal, readStageEntry, writeJournal, writeStageEntry } from '../infra/review-journal-store.mjs';
 import { runStagedGit, stagedIgnoredPaths } from '../infra/git-index-identity.mjs';
-import { assertionLedger, countAssertionLines } from '../domain/review-assertions.mjs';
+import { assertionLedger, assertionSite, canonicalMeasurementUnit, countAssertionLines } from '../domain/review-assertions.mjs';
 import { readAgentsDigest, readKitVersion } from '../infra/kit-fingerprint.mjs';
 import { repoIdentity } from '../infra/repo-identity.mjs';
 import { resolveConfig as resolveMaintainabilityConfig, resolvePolicy as resolveMaintainabilityPolicy } from './maintainability/config.mjs';
@@ -106,6 +110,7 @@ export async function runNativeReview({
   runTask = null,
   runContract = runContractAnalysis,
   loadEvidence = loadBaseEvidence,
+  loadStaged = readStagedEvidence,
   now = clock,
   analysisConfig = undefined,
   reuseConfig = undefined,
@@ -133,6 +138,12 @@ export async function runNativeReview({
     // and any open evidence obligation or unresolved procedure keeps the normal full round.
     const previous = await previousResponse({ repo, env, context: preparedContext?.context });
     const baseEvidence = await loadEvidence({ repo, changedPaths, headOid: snapshot.headOid, env });
+    let stagedEvidence = { status: 'absent', provenance: 'staged' };
+    try {
+      stagedEvidence = await loadStaged({ repo, treeOid: snapshot.treeOid, changedPaths: snapshot.changedPaths, env });
+    } catch (error) {
+      stagedEvidence = { status: 'failed', reason: `staged evidence unreadable: ${error instanceof Error ? error.message : String(error)}`, provenance: 'staged' };
+    }
     let fixScope = null;
     if (previous?.verdict === 'BLOCK' && previous.treeOid && previous.treeOid !== snapshot.treeOid) {
       const delta = await fixDelta({ repo, env, fromTree: previous.treeOid, toTree: snapshot.treeOid }).catch(() => null);
@@ -198,11 +209,12 @@ export async function runNativeReview({
     // Evidence is part of the review identity: a verdict produced against one base-revision
     // evidence set must never answer a review whose evidence changed. The records are re-read
     // below from the same base revision; the hash here only decides the journal key.
-    const admission = evidenceAdmission(changedPaths, baseEvidence, preparedContext?.context?.evidence_ids);
+    const admission = evidenceAdmission(changedPaths, baseEvidence, preparedContext?.context?.evidence_ids, stagedEvidence);
     const { evidenceOnly, stagedRefused } = admission;
     if (admission.problems.length) throw new Error(admission.problems.map(p => p.reason).join('; '));
-    const evidenceIdentity = baseEvidence
-      ? `${baseEvidence.status}:${baseEvidence.sha256 ?? ''}:${JSON.stringify(baseEvidence.manifest ?? null)}`
+    const effectiveEvidence = composeTieredEvidence({ base: baseEvidence, staged: stagedEvidence, headOid: snapshot.headOid });
+    const evidenceIdentity = effectiveEvidence
+      ? `${effectiveEvidence.provenance ?? 'base'}:${effectiveEvidence.status}:${effectiveEvidence.sha256 ?? ''}:${JSON.stringify(effectiveEvidence.manifest ?? null)}:${stagedEvidence.status}:${stagedEvidence.sha256 ?? ''}`
       : 'none';
     const scope = { repo, headOid: snapshot.headOid, treeOid: snapshot.treeOid };
     const objections = await readObjections({ scope, env });
@@ -400,10 +412,10 @@ export async function runNativeReview({
     let evidenceCache = null;
     // A fix round never re-evaluates the evidence stage: it can only block, and a clean fix round
     // sends the caller to the full round, which evaluates evidence for the whole staged tree.
-    const evidenceApplicable = !fixScope && baseEvidence?.status === 'valid' && !evidenceOnly && perStageRunner !== null;
+    const evidenceApplicable = !fixScope && effectiveEvidence?.status === 'valid' && !evidenceOnly && perStageRunner !== null;
     if (evidenceApplicable) {
-      evidenceManifest = baseEvidence.manifest ?? null;
-      const evidenceDir = await materializeEvidence(dir, baseEvidence);
+      evidenceManifest = effectiveEvidence.manifest ?? null;
+      const evidenceDir = await materializeEvidence(dir, effectiveEvidence);
       const stored = stageJournal ? await stageJournal.read(EVIDENCE_STAGE) : null;
       // The reconciliation cache answers the same question across commits: same base revision,
       // same records bytes, same staged bytes. A hit reuses the settled result (the host
@@ -411,9 +423,9 @@ export async function runNativeReview({
       const cacheFiles = await changedFiles(dir, changedPaths);
       const cacheKey = evidenceCacheKey({
         repoIdentity: repoIdentity(repo),
-        baseSha: baseEvidence.baseSha ?? null,
-        recordsSha256: baseEvidence.sha256,
-        inputs: [POLICY_DIGEST, identity.agentsDigest, identity.kitVersion, snapshot.treeOid, baseEvidence.manifest, preparedContext?.context?.evidence_ids, receipts, required],
+        baseSha: effectiveEvidence.baseSha ?? null,
+        recordsSha256: effectiveEvidence.sha256,
+        inputs: [POLICY_DIGEST, identity.agentsDigest, identity.kitVersion, snapshot.treeOid, effectiveEvidence.manifest, preparedContext?.context?.evidence_ids, receipts, required],
         files: cacheFiles,
       });
       const cacheDir = evidenceCacheDir({ env });
@@ -437,11 +449,11 @@ export async function runNativeReview({
           onProgress(`review: evidence cache hit ${cacheKey.slice(0, 12)}`);
         } else {
           onProgress(`review: evidence cache miss ${cacheKey.slice(0, 12)}`);
-          onProgress(`review: evidence ${baseEvidence.manifest.provider ?? 'base'} ${baseEvidence.sha256.slice(0, 12)} ...`);
+          onProgress(`review: evidence ${effectiveEvidence.manifest.provider ?? effectiveEvidence.provenance ?? 'base'} ${String(effectiveEvidence.sha256 ?? '').slice(0, 12)} ...`);
           const outcome = await runner.run('review-evidence-reconciler', 'Evidence', evidenceTask({
             snapshotDir: dir,
             evidenceDir,
-            manifest: baseEvidence.manifest,
+            manifest: effectiveEvidence.manifest,
             evidenceIds: preparedContext?.context?.evidence_ids,
             required,
             changedPaths,
@@ -468,26 +480,26 @@ export async function runNativeReview({
       const measurementIndex = await createMeasurementIndex({
         dir: cacheDir, repoIdentity: identity.repoIdentity, kitVersion: identity.kitVersion, agentsDigest: identity.agentsDigest,
         policy: POLICY_DIGEST, context: preparedContext?.context ?? null, objections: receipts,
-        records: baseEvidence.records, manifest: baseEvidence.manifest, sections: baseEvidence.sections ?? [],
+        records: effectiveEvidence.records, manifest: effectiveEvidence.manifest, sections: effectiveEvidence.sections ?? [],
       });
       evidenceCache.indexHit = measurementIndex.hit;
       const filtered = filterEvidenceChecks(rawEvidence, {
         rowsFor: measurementIndex.rowsFor,
-        records: baseEvidence.records,
+        records: effectiveEvidence.records,
         changedPaths,
-        sections: Array.isArray(baseEvidence.sections) ? baseEvidence.sections : [],
+        sections: Array.isArray(effectiveEvidence.sections) ? effectiveEvidence.sections : [],
       });
       evidenceResult = {
         ...filtered.evidence,
-        sections: Array.isArray(baseEvidence.sections) ? baseEvidence.sections : [],
+        sections: Array.isArray(effectiveEvidence.sections) ? effectiveEvidence.sections : [],
         ...(!isReconciliation(data) ? { incomplete: true } : {}),
-        provenance: 'base', baseSha: baseEvidence.baseSha,
+        provenance: effectiveEvidence.provenance ?? 'base', baseSha: effectiveEvidence.baseSha,
       };
       // The assertion line itself travels with each kept check, so the host line and the report
       // can name what was actually asserted — deterministically, from the snapshot bytes.
       citedChecks = await attachAssertionLines(dir, evidenceResult.checks);
       evidenceResult = await requireAssertions({ ...evidenceResult, checks: citedChecks }, required, scope, dir,
-        { sections: baseEvidence.sections ?? [], records: baseEvidence.records, rowsFor: measurementIndex.rowsFor });
+        { sections: effectiveEvidence.sections ?? [], records: effectiveEvidence.records, rowsFor: measurementIndex.rowsFor });
       evidenceResult = await markLateObligations({ env, evidenceResult, previous, scope, snapshot, onProgress });
       if (filtered.suppressed.length > 0) {
         onProgress(`review: evidence ${filtered.suppressed.length} check(s) suppressed (unrelated to this diff or internal measurement; see report notes)`);
@@ -498,18 +510,18 @@ export async function runNativeReview({
       evidenceResult = { status: 'not-applicable', checks: [], reason: 'this change adds the evidence; the base revision cannot carry it' };
       onProgress('review: evidence bootstrap (the change adds only the evidence)');
       assignmentInput.evidence = evidenceResult;
-    } else if (baseEvidence?.status === 'waived') {
-      evidenceManifest = baseEvidence.manifest ?? null;
-      evidenceResult = { status: 'waived', checks: [], waiver: baseEvidence.waiver };
-      onProgress(`review: evidence waived by ${baseEvidence.waiver.owner}: ${baseEvidence.waiver.reason}`);
+    } else if (effectiveEvidence?.status === 'waived') {
+      evidenceManifest = effectiveEvidence.manifest ?? null;
+      evidenceResult = { status: 'waived', checks: [], waiver: effectiveEvidence.waiver };
+      onProgress(`review: evidence waived by ${effectiveEvidence.waiver.owner}: ${effectiveEvidence.waiver.reason}`);
       assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
-    } else if (baseEvidence?.status === 'missing' || baseEvidence?.status === 'failed') {
-      evidenceManifest = baseEvidence.manifest ?? null;
-      evidenceResult = { status: baseEvidence.status, checks: [], reason: baseEvidence.reason };
-      onProgress(`review: evidence ${baseEvidence.status}: ${baseEvidence.reason}`);
+    } else if (effectiveEvidence?.status === 'missing' || effectiveEvidence?.status === 'failed') {
+      evidenceManifest = effectiveEvidence.manifest ?? null;
+      evidenceResult = { status: effectiveEvidence.status, checks: [], reason: effectiveEvidence.reason };
+      onProgress(`review: evidence ${effectiveEvidence.status}: ${effectiveEvidence.reason}`);
       assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
-    } else if (baseEvidence?.status === 'not-applicable') {
-      evidenceResult = { status: 'not-applicable', checks: [], reason: baseEvidence.reason };
+    } else if (effectiveEvidence?.status === 'not-applicable') {
+      evidenceResult = { status: 'not-applicable', checks: [], reason: effectiveEvidence.reason };
       onProgress('review: evidence not applicable (unborn HEAD)');
       assignmentInput.evidence = evidenceResult;
     } else if (baseEvidence) {
@@ -572,12 +584,12 @@ export async function runNativeReview({
       yieldPayload: yielded?.observed ?? null,
     };
     const maintainabilityCentralization = await centralizationGroups({ analysis: analysis.analysis ?? analysis, snapshotDir: dir });
-    const evidenceCitationReasons = baseEvidence?.records && evidenceResult
+    const evidenceCitationReasons = effectiveEvidence?.records && evidenceResult
       ? validateEvidenceCitations({
         checks: evidenceResult.checks,
         snapshotDir: dir,
-        records: baseEvidence.records,
-        recordsName: baseEvidence.manifest?.records,
+        records: effectiveEvidence.records,
+        recordsName: effectiveEvidence.manifest?.records,
       })
       : [];
     const decide = (stagesSoFar, recheck) => evaluateReview({
@@ -597,7 +609,7 @@ export async function runNativeReview({
         planned: maintainability.planned,
       },
       evidenceReconciliation: evidenceResult,
-      evidenceRequired: evidenceOnly ? false : baseEvidence?.status === 'missing' || baseEvidence?.status === 'failed' || evidenceApplicable,
+      evidenceRequired: evidenceOnly ? false : effectiveEvidence?.status === 'missing' || effectiveEvidence?.status === 'failed' || evidenceApplicable,
       stagedEvidencePaths: stagedRefused ? admission.stagedPaths : [],
       evidenceCitationReasons,
       contract,
@@ -1139,21 +1151,66 @@ export async function countChangedAssertions({ dir, paths }) {
   return count;
 }
 
-async function attachAssertionLines(snapshotDir, checks) {
+export async function attachAssertionLines(snapshotDir, checks) {
   const root = path.resolve(snapshotDir);
+  const sources = new Map();
+  const readSource = async relative => {
+    if (!sources.has(relative)) {
+      try { sources.set(relative, await readFile(path.resolve(root, relative), 'utf8')); }
+      catch { sources.set(relative, null); }
+    }
+    return sources.get(relative);
+  };
   return Promise.all((Array.isArray(checks) ? checks : []).map(async check => {
     const testPath = typeof check?.test_path === 'string' ? check.test_path.replaceAll('\\', '/') : '';
     const testLine = Number.isInteger(check?.test_line) ? check.test_line : 0;
-    if (!testPath || testLine < 1) return check;
+    const internal = normalizeBehaviorKind(check?.behavior_kind ?? check?.behavior) === 'internal-test';
+    if (!testPath || testLine < 1) {
+      if (!internal || check?.verdict === 'not_proven') return check;
+      const reason = 'internal-test assertion citation has no test path and line';
+      return { ...check, verdict: 'not_proven', observed: reason, reason, assertion_trusted: false, assertion_problem: reason };
+    }
     const resolved = path.resolve(root, testPath);
     if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) return check;
-    try {
-      const text = await readFile(resolved, 'utf8');
-      const line = text.split(/\r?\n/)[testLine - 1];
-      return line === undefined ? check : { ...check, assertion: line.trim().slice(0, 200) };
-    } catch {
-      return check;
+    const text = await readSource(testPath);
+    if (text === null) {
+      if (!internal || check?.verdict === 'not_proven') return check;
+      const reason = `internal-test assertion citation cannot read ${testPath}`;
+      return { ...check, verdict: 'not_proven', observed: reason, reason, assertion_trusted: false, assertion_problem: reason };
     }
+    const line = text.split(/\r?\n/)[testLine - 1];
+    if (line === undefined) {
+      if (!internal) return check;
+      const reason = `assertion citation line ${testLine} is outside ${testPath}`;
+      if (check.verdict !== 'not_proven') {
+        return { ...check, verdict: 'not_proven', observed: reason, reason, assertion_trusted: false, assertion_problem: reason };
+      }
+      return { ...check, assertion_trusted: false, assertion_problem: reason };
+    }
+    const attached = {
+      ...check,
+      ...(internal ? { unit: canonicalMeasurementUnit(check.unit ?? '1', testPath) } : {}),
+      assertion: line.trim().slice(0, 200),
+    };
+    if (!internal) return attached;
+    const anchor = validateAssertionAnchor({
+      source: text, testPath, testLine, testName: check.test_name, field: check.field, expected: check.expected,
+    });
+    if (anchor.ok) {
+      return {
+        ...attached,
+        ...(internal && !check.test_name && anchor.test_name ? { test_name: anchor.test_name } : {}),
+        assertion_trusted: true, assertion_problem: undefined,
+      };
+    }
+    const problem = `assertion citation not verified: ${anchor.reason}`;
+    if (check.verdict !== 'not_proven') {
+      return {
+        ...attached, verdict: 'not_proven', observed: anchor.reason, reason: problem,
+        assertion_trusted: false, assertion_problem: anchor.reason,
+      };
+    }
+    return { ...attached, assertion_trusted: false, assertion_problem: anchor.reason };
   }));
 }
 
@@ -1207,6 +1264,17 @@ export async function markLateObligations({ env, evidenceResult, previous, scope
   // once now it gets a stable id that no `priorIds` entry can match, so the
   // identity itself has to be remembered as already known.
   const priorIdentities = new Set(priorEntries.map(entry => entry?.identity && JSON.stringify(entry.identity)).filter(Boolean));
+  // A model can rephrase scenario/unit around the same literal assertion. The literal site plus
+  // its measured field is the stable recheck key; once the delivery has seen it, a fresh paraphrase
+  // is a recheck of that obligation, not a new advisory raised after review.
+  const priorSites = new Set();
+  for (const item of [...priorEntries, ...(previous.assertions?.pending ?? [])]) {
+    const anchor = item?.anchor;
+    const known = anchor?.known;
+    const path = typeof anchor?.path === 'string' ? anchor.path.replaceAll('\\', '/') : '';
+    if (!path || !anchor?.site || !known?.field) continue;
+    priorSites.add([path, known.test_name ?? '', anchor.site, known.field].join('\u0000'));
+  }
   const ledger = assertionLedger(evidenceResult, scope);
   const late = [];
   const kept = [];
@@ -1217,7 +1285,11 @@ export async function markLateObligations({ env, evidenceResult, previous, scope
     // one (no identity, or one shared by duplicates) is re-labelled every round,
     // so treating it as new would make every ambiguous gap advisory forever.
     const identityKey = entry?.identity ? JSON.stringify(entry.identity) : null;
-    const isNew = entry?.stable === true && !priorIds.has(id) && !(identityKey && priorIdentities.has(identityKey));
+    const assertionKey = check?.assertion && check?.test_path && check?.field
+      ? [String(check.test_path).replaceAll('\\', '/'), check.test_name ?? '', assertionSite(check.assertion) ?? '', check.field].join('\u0000')
+      : null;
+    const knownSite = assertionKey !== null && priorSites.has(assertionKey);
+    const isNew = entry?.stable === true && !knownSite && !priorIds.has(id) && !(identityKey && priorIdentities.has(identityKey));
     // `git diff --name-only` prints forward slashes even on Windows, so the
     // check's path is normalized the way every other comparison normalizes it.
     const testPath = typeof check?.test_path === 'string' ? check.test_path.replaceAll('\\', '/') : '';

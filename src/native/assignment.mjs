@@ -57,16 +57,16 @@ export function buildAssignment({ context, maintainability = null, reuse = null,
 }
 
 /**
- * The independent evidence stage: measured external behavior from the base revision, with the
- * stable conflict ids the verdict used. It is evidence for the hunter, never a finding by itself;
- * a missing or unproven evidence set is stated as such, never silently omitted.
+ * The evidence stage: base-revision external observations and, under tiered admission, staged
+ * internal-test/deployment observations, with the stable conflict ids the verdict used. It is
+ * evidence for the hunter, never a finding by itself; a missing or unproven set is stated as such.
  */
 function evidenceLine(evidence) {
   if (!evidence) return 'Evidence reconciliation: not applicable (no matching evidence manifest in the base revision).';
   const manifest = evidence.manifest ?? {};
   const checks = Array.isArray(evidence.checks) ? evidence.checks : [];
   const lines = [
-    `Evidence reconciliation (independent base-revision evidence, source ${manifest.source ?? 'unknown'}, sha256 ${String(manifest.sha256 ?? '').slice(0, 12)}, status ${evidence.status ?? 'unknown'}):`,
+    `Evidence reconciliation (source ${manifest.source ?? 'unknown'}, provenance ${evidence.provenance ?? 'base'}, sha256 ${String(manifest.sha256 ?? '').slice(0, 12)}, status ${evidence.status ?? 'unknown'}):`,
   ];
   if (evidence.reason) lines.push(`- Reason: ${sanitizePromptToken(evidence.reason)}`);
   for (const check of checks) {

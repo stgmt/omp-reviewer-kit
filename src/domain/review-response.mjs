@@ -1,7 +1,7 @@
 // An explanation of the host decision, never another decision engine. Persist separately from telemetry.
 import { createHash } from 'node:crypto';
 import { POLICY_DIGEST, POLICY_VERSION, RULES } from './review-policy.mjs';
-import { assertionLedger } from './review-assertions.mjs';
+import { assertionLedger, canonicalFieldPath, canonicalMissingFields } from './review-assertions.mjs';
 export { compactBlockers } from './review-assertions.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -14,8 +14,9 @@ function describe({ rule, item, paths = [], source }) {
   const expected = item.expected_behavior ?? item.expected ?? item.behavior ?? policy.requires;
   const observed = [item.observed_behavior, item.observed, item.stated_cost, item.reason, item.impact].find(value => text(value)) ?? 'not proven';
   const trigger = item.trigger_scenario || item.scenario || item.behavior || item.coordinated_change || item.test_name || null;
-  const symbol = item.symbol || item.field || item.test_name || item.params?.slice().sort().join(',') || null;
-  const cause = item.cause || item.behavior || (rule === 'evidence' ? [item.behavior_kind, item.provider, item.record_id, item.field, expected, item.field ? null : item.reason] : item.meaning || item.title || observed);
+  const field = item.field ? canonicalFieldPath(item.field) : undefined;
+  const symbol = item.symbol || field || item.test_name || item.params?.slice().sort().join(',') || null;
+  const cause = item.cause || item.behavior || (rule === 'evidence' ? [item.behavior_kind, item.provider, item.record_id, field, expected, field ? null : item.reason] : item.meaning || item.title || observed);
   const id = 'F-' + digest([rule, locations, symbol, canonical(cause), canonical(trigger)]).slice(0, 24);
   const missing = (Array.isArray(item.missing_fields) ? item.missing_fields : []).map(text).join(', ');
   const required = (Array.isArray(item.required_tests) ? item.required_tests : []).filter(Boolean).map(t => [t.kind, t.scenario, t.mutant].filter(Boolean).join(': ')).join('; ');
@@ -27,14 +28,14 @@ function describe({ rule, item, paths = [], source }) {
     // Only the measured field is an identity. `symbol` is a display label and may
     // fall back to the test name, which would let a fieldless check print a row
     // keyed by a test name as if it were a measurement.
-    field: item.field ?? null,
+    field: field ?? null,
     unit: item.unit ?? null,
     valueType: item.value_type ?? null,
     testName: item.test_name ?? null,
     behavior: item.behavior_kind ?? item.behavior ?? null,
     // The gate's own guard reads missing_fields; a dry run without them would
     // call a partial measurement proven and disagree with the commit decision.
-    missingFields: Array.isArray(item.missing_fields) ? item.missing_fields : [],
+    missingFields: canonicalMissingFields(item.field, Array.isArray(item.missing_fields) ? item.missing_fields : []),
   } : null;
   return {
     ...(item.introduced_by_fix_of ? { relatedId: item.introduced_by_fix_of } : {}),
@@ -59,7 +60,8 @@ export function openAssertions(previous) {
     .map(row => [row.id, row.measurement?.missingFields]));
   const carry = item => {
     const missingFields = missingById.get(item.id);
-    return Array.isArray(missingFields) && missingFields.length ? { ...item, missingFields } : item;
+    const canonical = canonicalMissingFields(item.identity?.field ?? item.measurement?.field, missingFields);
+    return Array.isArray(missingFields) && missingFields.length ? { ...item, missingFields: canonical } : item;
   };
   const current = ledger.entries.filter(entry => open.has(entry.id) && (entry.stable || entry.anchor))
     .map(({ id, identity, proof, anchor }) => carry({ id, identity, line: proof.line, anchor }));

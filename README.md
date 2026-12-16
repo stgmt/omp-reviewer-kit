@@ -90,9 +90,20 @@ Read `actions`, `notChecked` and `ok`. `preflight [--context <file|->]` checks r
 
 **Optional model work:** `preview-coverage --context <file|->` can spend model calls on the Scout and required evidence work. The hook can reuse those completed stages if their inputs still match. Only the hook can admit the commit.
 
-Commit measurements separately **before** the change, even for an internal test. Mixing evidence with the code it measures is refused. The preview names the base records hash, section IDs and scope matches (`*` stays in one segment; a whole `**` crosses directories). Optional `evidence_ids` in context identify base sections, not exemptions. Compare the same scenario, field, type and unit: an internal test needs its outcome and assertions, a deployment needs fake execution and effect, an external observation needs the named live service. An admission that an observation is missing is not a contradictory measurement.
+Evidence is tiered: **external-provider** observations must be committed in the base revision before the change; **internal-test** and **deployment-execution** rows may be staged together with the code when the staged manifest and records match by scope and sha256. Staged external-provider sections and staged owner waivers are refused. The preview names the base records hash, section IDs and scope matches (`*` stays in one segment; a whole `**` crosses directories). Optional `evidence_ids` in context identify available sections (base external or staged internal/deployment), not exemptions. Compare the same scenario, field, type and unit: an internal test needs its outcome and assertions, a deployment needs fake execution and effect, an external observation needs the named live service. An admission that an observation is missing is not a contradictory measurement.
 
-For example, if the test actually measured a dimensionless forecast of zero, the relevant section of the base records can contain:
+Each JSONL observation is one object on one line. The canonical shape is:
+
+| Field | Rule |
+|---|---|
+| `scenario`, `test_name` | Required for `internal-test`; the test name must match the base run. |
+| `outcome` | Top-level only `PASS` or `FAIL`. If the assertion itself is named `outcome`, put its value under `assertions.outcome`. |
+| `assertions` | An object of measured values; `ok`, `error`, `outcome` and every other asserted field belong here, never at top level. |
+| `unit` | A real dimension (`calls`, `rows`, `tokens`, `ms`) or the dimensionless sentinel `1`. A test path or `test.mjs:42` is a test locator, not a measurement dimension; the host treats it as `1` for `internal-test`. |
+| `value_type` | `number`, `boolean`, `string`, `array` or `json`. Arrays are compared structurally (the same elements in the same order), not by a joined string. |
+| `provider`, `live`, `http_status` | Required shape for `external-provider`; `fake`, `executed`, `effect` for `deployment-execution`. |
+
+Do not append a second row for the same scenario, unit and test name with a different value: replace or remove the stale row. `evidence check` and `evidence preview` report reserved/misplaced keys and conflicting duplicates locally. `evidence check` prints a template only when adding that exact row would prove the obligation (a missing extra field can make a template impossible). For example, if the test actually measured a dimensionless forecast of zero, the relevant section of the base records can contain:
 
 ```text
 ## Forecast

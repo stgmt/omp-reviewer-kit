@@ -15,6 +15,7 @@ import {
   EVIDENCE_DIR,
   EVIDENCE_SCHEMA,
   buildRecordIndex,
+  lintRecords,
   normalizeBehaviorKind,
   reconcileAcrossSections,
   sha256,
@@ -46,6 +47,10 @@ function portable(relative) {
 // because inventing a number for `unknown` would put a fabricated measurement in the records.
 function typedExpected(value, valueType) {
   if (value === undefined) return null;
+  if (valueType === 'array' || valueType === 'json') {
+    if (typeof value !== 'string') return value;
+    try { return JSON.parse(value); } catch { return value; }
+  }
   if (valueType === 'number') {
     if (typeof value === 'number') return value;
     if (typeof value === 'string' && value.trim() !== '') {
@@ -128,6 +133,13 @@ function recordTemplate({ behavior, measurement, blocker }) {
   };
   const row = { ...wire, [field]: expected };
   return JSON.stringify(row);
+}
+
+function templateProves({ template, check, recordsText, manifest }) {
+  const records = `${recordsText}\n${template}\n`;
+  const sections = buildRecordIndex(records, manifest);
+  const result = reconcileAcrossSections({ ...check, verdict: 'not_proven' }, { sections, records });
+  return result.verdict === 'ok' ? { ok: true } : { ok: false, reason: result?.reason ?? 'the row would not prove this obligation' };
 }
 
 /**
@@ -216,6 +228,7 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
 
   const subjects = (Array.isArray(blockers) ? blockers : [])
     .filter(blocker => blocker && typeof blocker === 'object' && blocker.rule === 'evidence');
+  const lint = lintRecords(recordsText);
 
   // Records whose bytes are not the ones the manifest pins cannot prove anything: running the
   // matcher over them could report a row as measured that the gate will never read. The
@@ -237,6 +250,7 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
       uncheckable: obligations.length,
       missing: obligations.length,
       templates: [],
+      lint,
     };
   }
 
@@ -276,10 +290,9 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
       behavior_kind: measurement.behavior ?? null,
       expected: blocker.expected,
       observed: blocker.observed,
-      // The gate's checks always carry the agent's own reason, and a check that already says
-      // not_proven is returned unchanged by the matcher — it never invents a reason for a gap it
-      // merely confirms. Carrying the blocker's prose keeps that behaviour honest; a conflict or a
-      // matched row still replaces it with the matcher's own diagnostic.
+      // Carry the agent's own reason into the recheck. The matcher preserves a non-empty model
+      // reason for a gap it merely confirms, and supplies its own concrete reason when none was
+      // given; a conflict or a matched row still replaces it with the measured diagnostic.
       reason: blocker.impact ?? blocker.reason ?? blocker.observed,
       // The gate re-derives every "not proven" from the records; only a contradiction is worth
       // carrying into the recheck, and any other disposition stays a gap to be measured.
@@ -316,15 +329,27 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
       continue;
     }
     missing += 1;
-    obligation.template = recordTemplate({
+    const template = recordTemplate({
       behavior: templateBehavior(result, measurement),
       measurement,
       blocker,
     });
+    const behavior = templateBehavior(result, measurement);
+    const constrainedExternalStatus = behavior === 'external-provider'
+      && ['http_status', 'httpStatus', 'status_code', 'statusCode', 'status'].includes(measurement.field);
+    const supportedType = ['number', 'boolean', 'string', 'array', 'json'].includes(measurement.valueType);
+    // Legacy checks without a declared type, and an external status field the matcher deliberately
+    // constrains to 2xx, cannot be simulated by adding one row. Keep their old template rather
+    // than calling a missing value type a proof.
+    const simulated = supportedType && !constrainedExternalStatus
+      ? templateProves({ template, check, recordsText, manifest })
+      : { ok: true };
+    if (simulated.ok) obligation.template = template;
+    else obligation.templateUnavailable = simulated.reason;
     // The same question asked twice gets one row: a template is keyed by the identity that decides
     // whether the matcher can apply it at all.
     const key = JSON.stringify([measurement.scenario ?? null, measurement.field, measurement.unit ?? null]);
-    if (!templated.has(key)) {
+    if (obligation.template && !templated.has(key)) {
       templated.add(key);
       templates.push({
         scenario: measurement.scenario ?? null,
@@ -344,5 +369,6 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
     uncheckable,
     missing,
     templates,
+    lint,
   };
 }

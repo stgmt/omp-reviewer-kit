@@ -55,8 +55,9 @@ test('Given the injected contract, When an agent reads it before committing, The
   assert.match(text, /`requirements`/);
   assert.doesNotMatch(text, /one exception|tier validates/);
   assert.match(text, /EVIDENCE_STAGED/);
-  assert.match(text, /only `evidence\/\*` first \(before a merge commit\)/);
-  assert.match(text, /staging records with the change certifies nothing/);
+  assert.match(text, /commit evidence to base for external-provider/);
+  assert.match(text, /internal-test.*deployment-execution/);
+  assert.match(text, /staged owner waiver is never accepted/);
   assert.match(text, /journal replay/);
   assert.match(text, /never kill the host process/);
   assert.match(text, /Test coverage blocks per changed behavior/);

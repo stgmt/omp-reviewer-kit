@@ -118,16 +118,17 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
 - `... stage did not finish within <duration> and was stopped` — the review stalled; the change was
   not judged. Check `status [deliveryId]` before resuming; never report a stall as a finding.
 - `review: EVIDENCE_REQUIRED (...)` or `review: EVIDENCE_STAGED (...)` — the review has not
-  started and no model ran. Evidence is read only from the base revision (HEAD), never from the
-  change being committed, so a manifest or records file staged together with code certifies
-  nothing. Follow the printed steps: run the tests or probe, append the measured rows to the
-  records file named in `evidence/manifest.json`, set the manifest `sha256` to the SHA-256 of
-  the exact records bytes, commit ONLY `evidence/manifest.json` and the records file as a
-  separate base commit, then stage the code and use `continue <deliveryId>` for the original delivery. For a merge commit, land that evidence
-  commit on the current branch BEFORE the merge commit, then redo the merge/commit. An
-  owner-approved waiver inside a base manifest (`source: "owner-waived"` with owner, reason,
-  scope and expiry) is the alternative to measured records.
-  This sequence also applies to local tests and deployment scripts.
+  started and no model ran. Evidence is tiered: `external-provider` observations must be in the
+  base revision (HEAD); `internal-test` and `deployment-execution` rows may be staged together
+  with code when the staged manifest and records match by sha256 and scope. Staged
+  external-provider sections and staged owner waivers are refused. Follow the printed steps:
+  run the tests or probe, add or replace the measured rows in the records file named in
+  `evidence/manifest.json`, set the manifest `sha256` to the SHA-256 of the exact records bytes;
+  commit external-provider evidence (or any evidence you want in base) as a separate base commit
+  BEFORE the merge commit, then stage the code and use `continue <deliveryId>`. Internal/deployment
+  evidence may remain staged with the change. An owner-approved waiver inside a base manifest
+  (`source: "owner-waived"` with owner, reason, scope and expiry) is the alternative to measured
+  records.
   Before committing, preview the gate without running a review:
   `node .omp/review-kit/run-review.mjs evidence preview [--paths a.mjs,b.mjs]` — it prints, per
   path, whether the base scope covers it and by which pattern (`*` inside one path segment such
@@ -142,17 +143,32 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
   vs observed. Before spending a round, run the model-free dry run:
   `node .omp/review-kit/run-review.mjs evidence check --delivery <deliveryId>` — it reads the
   working-tree records and manifest, reports `proven | not_proven | conflict | uncheckable` per
-  obligation, and prints the exact JSON row to add (typed per `value_type`). Fill the templates,
-  then commit only the evidence files first (before a merge commit) and repeat the original
-  commit. An obligation raised late, after this delivery already reviewed identical test bytes,
+  obligation, and prints the exact JSON row to add (typed per `value_type`, including `array`
+  and `json`; an exact array is compared structurally, never as a joined string). It also prints
+  row-lint findings: top-level `outcome` must be `PASS`/`FAIL`, asserted values such as `ok` and
+  `error` belong under `assertions`, and a conflicting duplicate row must be replaced or removed,
+  not appended. A template is printed only when the dry run can actually prove the obligation
+  with that row; if another measured field is still missing, it reports that instead of offering
+  a misleading row. Fill the templates,
+  then commit external-provider evidence to base before a merge commit; staged internal-test or
+  deployment-execution rows can stay with the change. An obligation raised late, after this delivery already reviewed identical test bytes,
   is advisory (`late`): listed in the answer and in `plan`, never blocking.
-  Staging the updated records together with the change cannot work — the review reads HEAD.
+  Staging internal-test/deployment-execution records together with the change is accepted when
+  the staged manifest and records hash/scope are valid; external-provider records still come
+  only from HEAD. The report names base, staged or mixed provenance.
   Records sections are matched by stable id, and a section may declare its behaviour kind with a
   `Behavior: internal-test|external-provider|deployment-execution` line. An `internal-test`
   section is measured by the test run itself: it never needs an external provider observation,
   and an honest "no external observation exists" admission inside such a section is not a
   conflict. A record explicitly covering a changed path may keep an unchanged test relevant. Only unrelated checks are suppressed by the host and recorded
   as notes (`evidence <id> suppressed: ...`), never as blockers on neighbour commits.
+  A test path or `test.mjs:42` in `unit` is a locator, not a measurement dimension: for
+  `internal-test` the host folds it to the dimensionless sentinel `1`, while real units
+  (`calls`, `rows`, `tokens`) still have to match exactly. One JSONL row may carry many
+  asserted values in its `assertions` object; duplicates with different values are a stale-row
+  error. The host validates that a cited assertion line belongs to the named test and that its
+  text establishes the claimed field/expected value before it can count as proof; a citation
+  into another test is downgraded to a concrete `not_proven` reason.
 
 - An infrastructure BLOCK (`reviewer task exit 1`, `review: stage ... failed: ...` lines,
   `fallback chain ...`) is a provider/model failure, not a finding about your change. The host

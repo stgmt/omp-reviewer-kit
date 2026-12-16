@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { writeJsonAtomic } from '../../infra/atomic-json-file.mjs';
 import { measuredRows, sha256 } from './manifest.mjs';
+import { canonicalMeasurementUnit } from '../../domain/review-assertions.mjs';
 
 const SCHEMA = 'measurement-offsets@1';
 
@@ -106,17 +107,27 @@ export async function createMeasurementIndex(input) {
   const stats = { decodedRows: 0 };
   const decoded = new Map();
   function rowsFor(section, check) {
-    // Unit "1" is the dimensionless sentinel and names no bucket on either side: a sentinel
-    // check scans every bucket, and a located check also scans the sentinel bucket, so rows
-    // written with unit "1" reach the matcher. Two real units stay in distinct buckets.
+    // A test locator (`tests/a.test.mjs:42`) is not a measurement dimension; like the
+    // dimensionless sentinel "1" it must reach the matcher instead of disappearing into a
+    // bucket keyed by line number. Two real dimensions stay in distinct buckets.
     const local = groups.get(section);
-    const ranges = local
-      ? (check.unit === '1'
-        ? [...local.values()].flat()
-        : [...(local.get(bucket(check.scenario, check.unit)) ?? []), ...(local.get(bucket(check.scenario, '1')) ?? [])])
-      : undefined;
+    const canonicalCheck = canonicalMeasurementUnit(check.unit, check.test_path);
+    let ranges;
+    if (local) {
+      ranges = [];
+      for (const [key, bucketRanges] of local) {
+        let scenario;
+        let rawUnit;
+        try { [scenario, rawUnit] = JSON.parse(key); } catch { continue; }
+        if (scenario !== check.scenario) continue;
+        const canonicalRow = canonicalMeasurementUnit(rawUnit, check.test_path);
+        if (canonicalRow === canonicalCheck || canonicalRow === '1' || canonicalCheck === '1') {
+          ranges.push(...bucketRanges);
+        }
+      }
+    }
     if (local && !ranges.length) return [];
-    const key = ranges ? JSON.stringify([section.id, check.scenario, check.unit]) : section;
+    const key = ranges ? JSON.stringify([section.id, check.scenario, check.test_path ?? null, check.unit ?? null]) : section;
     if (!decoded.has(key)) {
       const rows = ranges
         ? ranges.flatMap(([start, end]) => measuredRows({ observations: section.observations.slice(start, end) }))

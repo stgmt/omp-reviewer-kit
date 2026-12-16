@@ -80,6 +80,9 @@ export function formatEvidencePreview({ repo, changedPaths, env = process.env, p
   } else if (preview.status === 'valid') {
     lines.push('record sections visible to the verifier from HEAD: none (records carry no headings)');
   }
+  for (const issue of Array.isArray(preview.lint) ? preview.lint : []) {
+    lines.push(`records lint ${issue.severity} line ${issue.line} [${issue.code}]: ${issue.message}`);
+  }
   const ok = preview.status === 'valid' || preview.status === 'waived' || preview.status === 'not-applicable';
   const blocked = !ok || preview.uncovered.length > 0 || preview.unsupportedPatterns.length > 0 || records.match === false;
   if (blocked && preview.status === 'valid') {
