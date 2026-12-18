@@ -434,3 +434,44 @@ test('Given a real prepared host preview, When Scout finishes, Then stdout is on
   assert.deepEqual(calls.map(c => c.name), ['ContextScout']);
   assert.doesNotMatch(log, /review: (?:PASS|report )/);
 });
+
+test('Given a clone of a disputed finding in the previous round, When the objection is overturned and the verifier rechecks the clone as still present, Then the clone is settled and the review passes instead of escalating', async t => {
+  const { repo, env, scope, review, stageRunner, cli } = await fixture(t);
+  const task_id = 'startup';
+  const author = { task_id, delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  const defect = { title: 'missing registration', file_path: 'app.js', line_start: 1,
+    expected_behavior: 'wire handler', observed_behavior: 'handler never registered', impact: 'service unavailable' };
+  stageRunner.answer = { confirmed_findings: [{ ...defect, candidate_id: 'a', trigger_scenario: 'boot server' }] };
+  const first = await review({ preparedContext: { scope, context: author, id: 'one', contextDigest: 'a' } });
+  assert.equal(first.verdict.pass, false);
+  const original = first.response.blockers[0];
+  (await prepareResponse({ repo, env, runId: 'round-1', response: first.response, reportPath: 'r1.md' })).publish();
+  // A later round confirms the same defect afresh: a clone under a new id.
+  stageRunner.answer = { confirmed_findings: [{ ...defect, candidate_id: 'b', trigger_scenario: 'boot the server' }] };
+  const second = await review({ preparedContext: { scope, context: { ...author, previous_run_id: 'round-1' }, id: 'two', contextDigest: 'b' } });
+  assert.equal(second.verdict.pass, false);
+  const clone = second.response.blockers.find(item => item.id !== original.id);
+  assert.ok(clone, 'the re-confirmed defect carries a clone id');
+  const previousResponse = { ...second.response, blockers: [original, clone], noProgress: 1, stopAutomatic: true };
+  (await prepareResponse({ repo, env, runId: 'round-2', response: previousResponse, reportPath: 'r2.md' })).publish();
+  const deliveryId = newDeliveryId();
+  await deliveryStore(repo, env).save({ id: deliveryId, state: 'NEEDS_FIX', runId: 'round-2' });
+  const evidence = [{ path: 'app.js', line: 1, quote: 'register(app)' }];
+  const dispute = cli(['dispute', deliveryId, original.id, '--evidence', '-'], {
+    observation: 'The current entry invokes register', counterfact: 'Omitting registration would break the boot contract', evidence });
+  assert.equal(dispute.state, 'RECEIVED');
+  const answer = { objection_id: dispute.receipt.id, objection_hash: dispute.receipt.hash, status: 'overturned',
+    checked_fact: 'Execution of the exported startup callback always calls register(app).',
+    reason: 'No condition skips this invocation, disproving the claimed absent call.', evidence };
+  stageRunner.answer = {
+    prior_checks: [{ finding_id: clone.id, status: 'still_present', evidence: 'app.js:1 register(app)' }],
+    objection_answers: [answer],
+  };
+  const settled = await review({ preparedContext: { scope, context: { ...author, previous_run_id: 'round-2' }, id: 'three', contextDigest: 'c' } });
+  assert.equal(settled.verdict.pass, true, settled.verdict.reasons.join('; '));
+  assert.doesNotMatch(settled.verdict.reasons.join(' '), /OBJECTION_UPHELD/u);
+  assert.deepEqual(settled.response.blockers, []);
+  assert.deepEqual(settled.response.history.map(row => row.id).sort(), [clone.id, original.id].sort());
+  assert.ok(settled.response.history.every(row => row.status === 'fixed'), JSON.stringify(settled.response.history));
+  assert.equal(settled.response.stopAutomatic, false);
+});

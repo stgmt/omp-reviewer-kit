@@ -603,6 +603,36 @@ export function lintRecords(recordsText) {
   return issues;
 }
 
+const FOLLOWING_SNAPSHOT_DISCLOSURE = /measured\s+test\s+source\s+snapshot|following\s+code\s+change/iu;
+
+/**
+ * Whether measured records disclose a following-change test snapshot: PASS rows
+ * that measure tests landing in the next code commit, with that test source
+ * reproduced in the records themselves («Measured test source snapshot
+ * (following code change)…»). Such rows are not claims about HEAD — the tests
+ * cannot be in `Covers` of the evidence-only change that carries them — and
+ * they stay available, by exact equality, to the reconciler of the following
+ * code commit. A disclosure without a PASS row, or without any reproduced
+ * source, proves nothing and returns null.
+ *
+ * @param {string} recordsText
+ * @returns {{ testPaths: string[], sections: string[] } | null}
+ */
+export function disclosedFollowingSnapshot(recordsText) {
+  const records = typeof recordsText === 'string' ? recordsText : '';
+  if (!records || !FOLLOWING_SNAPSHOT_DISCLOSURE.test(records)) return null;
+  const hasPassRow = /"outcome"\s*:\s*"PASS"/u.test(records) || /^outcome\s*=\s*PASS\b/mu.test(records);
+  if (!hasPassRow) return null;
+  const sections = parseRecordSections(records);
+  const testPaths = [...new Set(sections.flatMap(section => [
+    ...(section.covers ?? []), ...(section.test_path ? [section.test_path] : []),
+  ]))].sort();
+  const reproduced = testPaths.some(file => records.indexOf(file) !== records.lastIndexOf(file))
+    || /```/u.test(records);
+  if (!testPaths.length || !reproduced) return null;
+  return { testPaths, sections: sections.map(section => section.id) };
+}
+
 /**
  * The record index for one base evidence set: the sections parsed from the records, enriched by
  * the manifest's own table of contents when it declares one (`manifest.sections: [{id, behavior,

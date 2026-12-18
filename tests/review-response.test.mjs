@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reviewResponse, appendDecisionReport } from '../src/domain/review-response.mjs';
+import { reviewResponse, appendDecisionReport, overturnedFindings, sameFindingEssence } from '../src/domain/review-response.mjs';
 
 const finding = {
   candidate_id: 'g7', file_path: 'settings.go', line_start: 4, title: 'setting ignored', symbol: 'readSettings',
@@ -77,6 +77,41 @@ test('Given a reasoned rejection or affirmation, When the source is missing from
   assert.equal(response.blockers[0].status, 'disputed');
   assert.deepEqual(response.blockers.map(b => b.id), [finding.id]);
   assert.deepEqual(response.blockers[0].paths, ['settings.go']);
+});
+
+test('Given a clone of a disputed finding confirmed in an earlier round, When the objection is overturned, Then the clone is settled instead of still present and the loop does not escalate', () => {
+  const first = reviewResponse(input);
+  const original = first.blockers[0];
+  // The clone: same path, line, symbol and problem, reworded trigger, so a new id.
+  const clone = reviewResponse({ ...input, confirmed: [{ rule: 'finding', item: { ...finding, candidate_id: 'g19', trigger_scenario: 'load saved sales setting' } }] }).blockers[0];
+  assert.notEqual(clone.id, original.id);
+  assert.equal(sameFindingEssence(original, clone), true);
+  const previous = { ...first, blockers: [original, clone], pendingRechecks: [], noProgress: 1, round: 2 };
+  const objections = [{ id: 'O-clone', hash: 'test', findingId: original.id, finding: original }];
+  const answers = [{ objection_id: 'O-clone', status: 'overturned' }];
+  assert.deepEqual(overturnedFindings(objections, answers).map(row => row.objectionId), ['O-clone']);
+  const pass = { pass: true, verdict: 'PASS', verdictClass: 'PASS', reasons: [] };
+  const rechecks = [{ finding_id: clone.id, status: 'still_present', evidence: 'settings.go:4 reads plan_ids' }];
+  const settled = reviewResponse({ ...input, verdict: pass, confirmed: [], previous, treeOid: 'tree-b', objections, answers, rechecks });
+  assert.deepEqual(settled.blockers, [], 'neither the original nor its clone is carried as a blocker');
+  assert.deepEqual(settled.history.map(row => row.status), ['fixed', 'fixed']);
+  assert.deepEqual(settled.pendingRechecks, []);
+  assert.equal(settled.noProgress, 0);
+  assert.equal(settled.stopAutomatic, false);
+  assert.deepEqual(settled.actions.filter(action => action === 'ESCALATE'), []);
+  // Without the overturned answer the same recheck keeps the clone still present.
+  const open = reviewResponse({ ...input, verdict: pass, confirmed: [], previous, treeOid: 'tree-b', objections, answers: [], rechecks });
+  assert.equal(open.blockers.find(item => item.id === clone.id)?.status, 'still_present');
+  assert.equal(open.history.find(row => row.id === clone.id)?.status, 'still_present');
+});
+
+test('Given findings at another path, line or problem, When essence is compared, Then a nearby defect is not the same finding', () => {
+  const base = reviewResponse(input).blockers[0];
+  assert.equal(sameFindingEssence(base, { ...base, line: 99 }), false);
+  assert.equal(sameFindingEssence(base, { ...base, paths: ['other.go'] }), false);
+  assert.equal(sameFindingEssence(base, { ...base, observed: 'unrelated completely different failure mode in billing totals', expected: 'totals must reconcile nightly', trigger: 'run the nightly billing job', impact: 'invoices disagree' }), false);
+  assert.equal(sameFindingEssence(base, null), false);
+  assert.equal(sameFindingEssence(null, base), false);
 });
 
 test('Given zero observations and maintenance counterevidence, When the response is rendered, Then values, triage and cited facts all survive', () => {

@@ -8,7 +8,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { coveragePlan } from '../domain/coverage-plan.mjs';
 import { previousResponse } from '../infra/review-session.mjs';
 import { planFixRound, attributeFindings } from './fix-round.mjs';
-import { reviewResponse, appendDecisionReport } from '../domain/review-response.mjs';
+import { reviewResponse, appendDecisionReport, overturnedFindings, sameFindingEssence } from '../domain/review-response.mjs';
 import { readObjections, evaluateObjections } from '../application/review-objections.mjs';
 import { stageCounts } from '../domain/review-run-summary.mjs';
 import { removeSnapshot, materializeStagedSnapshot, snapshotLineCounts } from './snapshot.mjs';
@@ -16,7 +16,7 @@ import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolv
 import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierPlanned, verifierTask } from './stage-tasks.mjs';
 import {
   composeTieredEvidence, filterEvidenceChecks, loadBaseEvidence, loadStagedEvidence as readStagedEvidence,
-  materializeEvidence, normalizeBehaviorKind, validateEvidenceCitations,
+  disclosedFollowingSnapshot, materializeEvidence, normalizeBehaviorKind, validateEvidenceCitations,
 } from './evidence/manifest.mjs';
 import { openAssertions, rememberAssertions, requireAssertions } from './evidence/round.mjs';
 import { validateAssertionAnchor } from './evidence/assertion-anchor.mjs';
@@ -212,6 +212,13 @@ export async function runNativeReview({
     const admission = evidenceAdmission(changedPaths, baseEvidence, preparedContext?.context?.evidence_ids, stagedEvidence);
     const { evidenceOnly, stagedRefused } = admission;
     if (admission.problems.length) throw new Error(admission.problems.map(p => p.reason).join('; '));
+    // An evidence-only change may disclose a following-change test snapshot in
+    // its records (PASS rows for tests landing in the next code commit, with
+    // the source reproduced). Those rows are not claims about HEAD, so the
+    // bootstrap review must not raise a Covers/HEAD mismatch for them; the
+    // assignment says so and the host suppresses such a finding below.
+    const disclosedSnapshot = evidenceOnly && stagedEvidence?.status === 'valid'
+      ? disclosedFollowingSnapshot(stagedEvidence.records) : null;
     const effectiveEvidence = composeTieredEvidence({ base: baseEvidence, staged: stagedEvidence, headOid: snapshot.headOid });
     const evidenceIdentity = effectiveEvidence
       ? `${effectiveEvidence.provenance ?? 'base'}:${effectiveEvidence.status}:${effectiveEvidence.sha256 ?? ''}:${JSON.stringify(effectiveEvidence.manifest ?? null)}:${stagedEvidence.status}:${stagedEvidence.sha256 ?? ''}`
@@ -507,7 +514,8 @@ export async function runNativeReview({
       onProgress(`review: evidence ${evidenceResult.status} (${Array.isArray(evidenceResult.checks) ? evidenceResult.checks.length : 0} check(s))`);
       assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
     } else if (evidenceOnly) {
-      evidenceResult = { status: 'not-applicable', checks: [], reason: 'this change adds the evidence; the base revision cannot carry it' };
+      evidenceResult = { status: 'not-applicable', checks: [], reason: 'this change adds the evidence; the base revision cannot carry it',
+        ...(disclosedSnapshot ? { disclosedSnapshot } : {}) };
       onProgress('review: evidence bootstrap (the change adds only the evidence)');
       assignmentInput.evidence = evidenceResult;
     } else if (effectiveEvidence?.status === 'waived') {
@@ -542,9 +550,59 @@ export async function runNativeReview({
       return { staged: true, preview: true, ok, stages: summarizeStages(stages), coveragePlan: checklist, scout: ok ? scout.data : null, reused, receipts, notChecked: ['hunters', 'verification', 'synthesis'] };
     }
     const verifier = stageEvidenceById.get(VERIFIER_STAGE);
-    const verified = verifier && stageCompleted(verifier) ? verifier.data : null;
+    let verified = verifier && stageCompleted(verifier) ? verifier.data : null;
+    const suppressedSnapshotFindings = [];
+    if (disclosedSnapshot && verifier && verified) {
+      const probe = item => {
+        const file = String(item?.file_path ?? '').replaceAll('\\', '/');
+        if (!file.startsWith('evidence/')) return false;
+        const prose = [item.title, item.observed_behavior, item.expected_behavior, item.reason,
+          item.impact, item.meaning, item.behavior, item.trigger_scenario]
+          .filter(value => typeof value === 'string').join(' ');
+        if (!/test/iu.test(prose)) return false;
+        return disclosedSnapshot.testPaths.some(file2 => prose.includes(file2))
+          || /(?:covers|HEAD|snapshot)/iu.test(prose);
+      };
+      const suppressedIds = new Set();
+      const confirmedFindings = (Array.isArray(verified.confirmed_findings) ? verified.confirmed_findings : [])
+        .filter(item => {
+          if (!probe(item)) return true;
+          if (item?.candidate_id) suppressedIds.add(String(item.candidate_id));
+          suppressedSnapshotFindings.push(item);
+          return false;
+        });
+      const decisions = (Array.isArray(verified.decisions) ? verified.decisions : [])
+        .filter(item => {
+          const confirming = ['confirmed', 'still_present'].includes(String(item?.disposition ?? ''));
+          if (!confirming || !(probe(item) || suppressedIds.has(String(item?.candidate_id ?? '')))) return true;
+          return false;
+        });
+      if (suppressedSnapshotFindings.length || decisions.length !== (verified.decisions?.length ?? 0)) {
+        verified = { ...verified, confirmed_findings: confirmedFindings, decisions };
+        const filteredStage = { ...verifier, data: verified };
+        stageEvidenceById.set(VERIFIER_STAGE, filteredStage);
+        const at = stages.indexOf(verifier);
+        if (at >= 0) stages[at] = filteredStage;
+        onProgress(`review: evidence bootstrap: ${suppressedSnapshotFindings.length} Covers/HEAD mismatch finding(s) on disclosed following-change snapshot rows suppressed`);
+      }
+    }
     const reviewed = await evaluateObjections({ scope, env, objections, decisions: verified?.objection_answers ?? [] });
-    const priorChecks = await checkedHistory(verified?.prior_checks, previous, scope, env);
+    // An overturned objection settles every clone of the disputed finding, not
+    // only the id it named: a still_present recheck against a same-essence
+    // clone re-opens a withdrawn defect and blocks a PASS the verifier earned.
+    const settledObjections = overturnedFindings(objections, reviewed.answers);
+    const settledPriorIds = new Set(settledObjections.map(row => row.finding?.id).filter(Boolean));
+    const priorById = new Map((previous?.blockers ?? []).map(item => [item.id, item]));
+    const isSettledPrior = item => {
+      const prior = priorById.get(item?.finding_id);
+      return Boolean(prior && (settledPriorIds.has(prior.id)
+        || settledObjections.some(row => sameFindingEssence(row.finding, prior))));
+    };
+    const checkedPrior = await checkedHistory(verified?.prior_checks, previous, scope, env);
+    const priorChecks = checkedPrior.filter(item => !(item?.status === 'still_present' && isSettledPrior(item)));
+    if (priorChecks.length !== checkedPrior.length) {
+      onProgress(`review: ${checkedPrior.length - priorChecks.length} prior finding(s) settled by an overturned objection; not still present`);
+    }
     for (const item of priorChecks) {
       if (item?.status === 'still_present' && previous?.blockers.some(prior => prior.rule === 'finding' && prior.id === item.finding_id)) {
         reviewed.reasons.push('OBJECTION_UPHELD: prior finding still present: ' + item.finding_id);
@@ -689,7 +747,8 @@ export async function runNativeReview({
       fixRound, attribution,
       verdict, confirmed: verdict.confirmed, evidence: evidenceResult, taskId: preparedContext?.context?.task_id,
       treeOid: snapshot.treeOid, headOid: snapshot.headOid, previous, rechecks: priorChecks, decisions,
-      objections, answers: reviewed.answers, notChecked: unreviewedPaths.map(file => 'Scout: ' + file),
+      objections, answers: reviewed.answers, notChecked: [...unreviewedPaths.map(file => 'Scout: ' + file),
+        ...suppressedSnapshotFindings.map(item => `evidence bootstrap: disclosed following-change snapshot finding suppressed for ${item.file_path ?? 'evidence/'} (${item.title ?? item.observed_behavior ?? 'Covers/HEAD mismatch'})`)],
     });
     response.fixRoundScope = fixScope
       ? { mode: 'fix', paths: fixScope.paths, bytes: fixScope.bytes, requiresFullReview: verdict.blockKind === 'full-review-required' }

@@ -69,6 +69,11 @@ function evidenceLine(evidence) {
     `Evidence reconciliation (source ${manifest.source ?? 'unknown'}, provenance ${evidence.provenance ?? 'base'}, sha256 ${String(manifest.sha256 ?? '').slice(0, 12)}, status ${evidence.status ?? 'unknown'}):`,
   ];
   if (evidence.reason) lines.push(`- Reason: ${sanitizePromptToken(evidence.reason)}`);
+  if (evidence.disclosedSnapshot) {
+    lines.push(`- Disclosed following-change test snapshot: these records disclose that their PASS rows measure tests landing in the following code commit, and reproduce that test source. A row naming a test absent from HEAD or from \`Covers\` in this evidence-only change is disclosed, not a false claim about HEAD; do not raise a Covers/HEAD mismatch finding for it. The rows stay available to the next code commit's reconciler equality.`);
+    const disclosedPaths = (evidence.disclosedSnapshot.testPaths ?? []).join(', ');
+    if (disclosedPaths) lines.push(`- Disclosed test paths: ${sanitizePromptToken(disclosedPaths)}`);
+  }
   for (const check of checks) {
     const behavior = check.behavior_kind ? `; behavior ${sanitizePromptToken(check.behavior_kind)}` : '';
     const recordId = check.record_id ? `; record_id ${sanitizePromptToken(check.record_id)}` : '';

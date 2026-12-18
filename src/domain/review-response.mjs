@@ -8,6 +8,53 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const text = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
 const canonical = value => text(value).replace(/(\.[a-z0-9]+):\d+(?:-\d+)?\b/giu, '$1');
 
+// Two blockers are one defect when they name the same path and line and their
+// normalized problem text agrees. A clone confirmed in a later round carries a
+// fresh candidate id (and fresh wording), so identity by id alone misses it:
+// an overturned objection against the original must settle the clone too, or
+// the host keeps the delivery blocked on a finding the verifier already
+// withdrew. The match stays narrow — same rule, shared path, same line, and
+// either a majority of shared problem tokens or the same symbol anchor with a
+// substantial shared vocabulary.
+const essenceTokens = value => new Set(String(value ?? '').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+
+export function sameFindingEssence(a, b) {
+  if (!a || typeof a !== 'object' || !b || typeof b !== 'object') return false;
+  if (a.rule && b.rule && a.rule !== b.rule) return false;
+  const pathsOf = item => new Set((Array.isArray(item.paths) ? item.paths : [])
+    .map(file => String(file).replaceAll('\\', '/')));
+  const pathsA = pathsOf(a);
+  const pathsB = pathsOf(b);
+  if (![...pathsA].some(file => pathsB.has(file))) return false;
+  const lineA = Number.isInteger(a.line) ? a.line : null;
+  const lineB = Number.isInteger(b.line) ? b.line : null;
+  if (lineA !== null && lineB !== null && lineA !== lineB) return false;
+  const textOf = item => [item.symbol, item.observed, item.expected, item.trigger, item.impact]
+    .filter(value => typeof value === 'string').join(' ');
+  const tokensA = essenceTokens(textOf(a));
+  const tokensB = essenceTokens(textOf(b));
+  if (!tokensA.size || !tokensB.size) return false;
+  let shared = 0;
+  for (const token of tokensA) if (tokensB.has(token)) shared += 1;
+  const jaccard = shared / (tokensA.size + tokensB.size - shared);
+  if (jaccard >= 0.5) return true;
+  const symbol = typeof a.symbol === 'string' ? a.symbol.trim() : '';
+  return symbol.length >= 3 && symbol === (typeof b.symbol === 'string' ? b.symbol.trim() : '')
+    && shared >= 2 && jaccard >= 0.3;
+}
+
+// The findings an objection answer settled. `overturned` (the verifier withdrew
+// the defect) and `fixed` (the verifier agrees the defect is gone) both close
+// the argument; `upheld` and `unsettled` keep it open.
+export function overturnedFindings(objections = [], answers = []) {
+  const settled = new Set((Array.isArray(answers) ? answers : [])
+    .filter(answer => ['overturned', 'fixed'].includes(answer?.status))
+    .map(answer => answer?.objection_id));
+  return (Array.isArray(objections) ? objections : [])
+    .filter(row => row?.finding && settled.has(row.id))
+    .map(row => ({ objectionId: row.id, finding: row.finding }));
+}
+
 function describe({ rule, item, paths = [], source }) {
   const policy = RULES[rule];
   const locations = [...new Set([item.file_path, item.test_path, ...paths].filter(Boolean))].sort();
@@ -69,7 +116,7 @@ export function openAssertions(previous) {
 }
 
 // A linked round is explicit. Absence, including a clean but narrower diff, does not establish a fix.
-function compareRound({ previous, rechecks, findings, objections, assertions }) {
+function compareRound({ previous, rechecks, findings, objections, assertions, settled = [] }) {
   const history = [];
   const prior = new Map([...(previous?.pendingRechecks ?? []), ...(previous?.blockers ?? [])].map(item => [item.id, item]));
   const now = new Map(findings.map(item => [item.id, item]));
@@ -84,15 +131,27 @@ function compareRound({ previous, rechecks, findings, objections, assertions }) 
       decisions.set(id, { status: 'fixed', evidence: `${proof.baseSha}:${proof.recordId}` });
     }
   }
+  const settledHit = item => settled.find(row => sameFindingEssence(row.finding, item)) ?? null;
   for (const item of now.values()) {
     item.status = prior.has(item.id) ? 'still_present' : item.status ?? 'new';
     if (!prior.has(item.id) && prior.has(item.relatedId)) item.status = 'introduced_by_fix';
     if (objections.some(o => o.findingId === item.id)) item.status = 'disputed';
+    // A clone of an overturned finding is settled by the same answer, even
+    // though its id was never disputed directly.
+    else if (settledHit(item)) item.status = 'disputed';
   }
   for (const id of prior.keys()) {
     const checked = decisions.get(id);
-    const status = now.get(id)?.status ?? (['fixed', 'pre_existing'].includes(checked?.status) ? checked.status : 'not_rechecked');
-    history.push({ id, status, evidence: checked?.evidence ?? null });
+    let status = now.get(id)?.status ?? (['fixed', 'pre_existing'].includes(checked?.status) ? checked.status : 'not_rechecked');
+    let evidence = checked?.evidence ?? null;
+    if (status === 'not_rechecked') {
+      const hit = settledHit(prior.get(id));
+      if (hit) {
+        status = 'fixed';
+        evidence = evidence ?? `objection ${hit.objectionId} settled this finding`;
+      }
+    }
+    history.push({ id, status, evidence });
   }
   const progress = history.some(item => item.status === 'fixed' || item.status === 'pre_existing');
   const noProgress = prior.size && !progress ? (previous.noProgress ?? 0) + (now.size ? 1 : 0) : 0;
@@ -103,7 +162,12 @@ function compareRound({ previous, rechecks, findings, objections, assertions }) 
 export function reviewResponse({ verdict, confirmed = [], evidence, taskId = null, treeOid, headOid, previous = null,
   rechecks = [], decisions = [], objections = [], answers = [], notChecked = [], fixRound, attribution = new Map() }) {
   const findings = confirmed.map(entry => ({ ...describe(entry), ...attribution.get(entry) }));
+  const settled = overturnedFindings(objections, answers);
   for (const prior of previous?.blockers ?? []) {
+    // A prior finding settled by an overturned objection (itself or a clone of
+    // it) is history, not a carried blocker: a still_present recheck against
+    // its clone must not resurrect it.
+    if (settled.some(row => sameFindingEssence(row.finding, prior))) continue;
     if (prior.rule === 'finding' && !findings.some(item => item.id === prior.id) && rechecks.some(item => item?.finding_id === prior.id && item.status === 'still_present')) findings.push({ ...prior });
   }
   for (const objection of objections) {
@@ -140,7 +204,7 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
   if (!verdict.pass && !findings.length && !unresolved.length) {
     unresolved.push(describe({ rule: 'procedural', item: { reason: verdict.reasons.join('; ') } }));
   }
-  const round = compareRound({ previous, rechecks, findings, objections, assertions });
+  const round = compareRound({ previous, rechecks, findings, objections, assertions, settled });
   if (round.pendingRechecks.length) {
     const pending = new Set(round.pendingRechecks.map(item => item.id));
     assertions.pending = openAssertions(previous).filter(item => pending.has(item.id));

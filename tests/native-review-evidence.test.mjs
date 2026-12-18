@@ -82,6 +82,46 @@ async function bootstrapRepo() {
   return repo;
 }
 
+async function bootstrapRepoWithRecords(records) {
+  const repo = await mkdtemp(path.join(tmpdir(), 'native-review-bootstrap-records-'));
+  git(repo, ['init', '-q']);
+  git(repo, ['config', 'user.email', 'test@example.invalid']);
+  git(repo, ['config', 'user.name', 'native review evidence test']);
+  git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
+  await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
+  git(repo, ['add', 'base.mjs']);
+  git(repo, ['commit', '-q', '-m', 'base']);
+  const manifest = { schema: 'review-evidence@1', scope: ['**'], records: 'records.md', sha256: sha256(records), source: 'human' };
+  await mkdir(path.join(repo, 'evidence'), { recursive: true });
+  await writeFile(path.join(repo, 'evidence', 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  await writeFile(path.join(repo, 'evidence', 'records.md'), records);
+  git(repo, ['add', 'evidence/manifest.json', 'evidence/records.md']);
+  return repo;
+}
+
+// The content-risk shape of the bootstrap paradox: PASS rows whose tests land
+// in the following code commit, confirmed by the verifier against HEAD.
+function disclosedSnapshotRunner(calls) {
+  const candidate = {
+    candidate_id: 'c1', lane: 'content-risk', file_path: 'evidence/records.md', line_start: 1,
+    title: 'PASS rows claim a test absent from HEAD and Covers',
+    observed_behavior: 'records claim tests/forecast.test.mjs PASS but that test is not in HEAD and not in the Covers snapshot',
+    expected_behavior: 'Covers must match the HEAD snapshot',
+    trigger_scenario: 'evidence-only bootstrap commit', impact: 'a false claim about HEAD tests',
+  };
+  return {
+    async run(agent, name) {
+      calls.push(name);
+      if (name === 'Evidence') throw new Error('the evidence-only bootstrap must not run the evidence stage');
+      if (name === 'ContextScout') return { evidence: completed('review-context-scout', { test_harness: 'present', changed_paths: ['evidence/manifest.json', 'evidence/records.md'], relevant_consumers: [] }) };
+      if (name.startsWith('RiskHunter')) return { evidence: completed('review-risk-hunter', { lane: 'content-risk', candidates: [candidate], coverage_gaps: [] }) };
+      if (name === 'FindingVerifier') return { evidence: completed('review-finding-verifier', { lane: 'content-risk', confirmed_findings: [candidate], decisions: [{ ...candidate, disposition: 'confirmed' }] }) };
+      if (name === 'Synthesis') return { result: reviewerWithYield(PASS_REPORT), evidence: completed('reviewer-kit', {}) };
+      return { evidence: completed(agent, {}) };
+    },
+  };
+}
+
 async function stagedRepoWithBrokenEvidence() {
   const repo = await stagedRepo();
   const records = 'records\n';
@@ -430,6 +470,51 @@ test('Given no base evidence, When an evidence-only bootstrap is reviewed, Then 
     assert.equal(result.verdict.pass, true, result.verdict.reasons.join('; '));
     assert.doesNotMatch(result.verdict.reasons.join(' '), /evidence files are staged/);
     assert.equal(calls.includes('Evidence'), false, 'the bootstrap must not run the evidence stage');
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given disclosed following-change snapshot rows, When the verifier confirms a Covers mismatch, Then the bootstrap passes and the suppression is recorded', async () => {
+  const records = [
+    '## Forecast',
+    'Behavior: internal-test',
+    'Covers: tests/forecast.test.mjs',
+    'Measured test source snapshot (following code change): the rows below measure tests/forecast.test.mjs as it lands in the next code commit.',
+    '```js',
+    "test('cold forecast', () => assert.equal(forecast(), 0));",
+    '```',
+    '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}',
+  ].join('\n');
+  const repo = await bootstrapRepoWithRecords(records);
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  const calls = [];
+  try {
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: disclosedSnapshotRunner(calls) });
+    assert.equal(result.verdict.pass, true, result.verdict.reasons.join('; '));
+    assert.deepEqual(result.response.blockers, []);
+    assert.ok(result.response.notChecked.some(note => /disclosed following-change snapshot finding suppressed/u.test(note)), result.response.notChecked.join(' | '));
+    assert.ok(calls.includes('FindingVerifier'), 'the verifier still ran; only its Covers-mismatch finding was suppressed');
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('Given PASS rows without the snapshot disclosure, When the verifier confirms the same Covers mismatch, Then the bootstrap still blocks', async () => {
+  const records = [
+    '## Forecast',
+    'Behavior: internal-test',
+    'Covers: tests/forecast.test.mjs',
+    '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}',
+  ].join('\n');
+  const repo = await bootstrapRepoWithRecords(records);
+  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+  try {
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: disclosedSnapshotRunner([]) });
+    assert.equal(result.verdict.pass, false);
+    assert.match(result.verdict.reasons.join(' '), /verifier confirmed 1 finding/);
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(parent, { recursive: true, force: true });

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-18
+### Fixed
+- **Overturned findings settle their clones.** A dispute won against a finding now settles later-round clones of the same defect (same rule, path, line and normalized problem text), so a withdrawn finding cannot hold the delivery at ESCALATE. Regression tests in review-response.test.mjs and native-round.test.mjs.
+- **Disclosed following-change evidence snapshots are respected.** An evidence-only commit whose records disclose that PASS rows measure tests landing in the next code commit (with the source reproduced) is no longer blocked as a false claim about HEAD; the rows remain available to the next commit's reconciler. Undisclosed rows still fail closed. Tests in evidence-manifest.test.mjs and native-review-evidence.test.mjs.
+- **Release that ships the close command.** Source 0.47.0/0.48.0 already implemented abandoning stuck deliveries; the installed 0.43.0 copy lacked it. Release 0.49.0 packages that command together with these fixes.
+
 ## [0.48.0] - 2026-12-15
 ### Added
 - **Codex delivery target.** `node scripts/deliver.mjs` now also updates the Codex Git marketplace plugin: it adds the marketplace when absent, runs `codex plugin marketplace upgrade omp-reviewer-kit` (which refreshes the snapshot and force-reinstalls the plugin at the new version), installs the plugin when missing, verifies the installed version, and switches `auto_update = true` on in the marketplace's `[marketplaces.omp-reviewer-kit]` config section so Codex refreshes it on its own thereafter. A missing Codex is skipped; a broken one fails delivery instead of being reported as skipped. User-facing install is two commands (`codex plugin marketplace add stgmt/omp-reviewer-kit`, `codex plugin add omp-reviewer-kit@omp-reviewer-kit`) plus the documented `auto_update` line.

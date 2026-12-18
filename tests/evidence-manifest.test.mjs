@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import {
   buildRecordIndex,
+  disclosedFollowingSnapshot,
   filterEvidenceChecks,
   isSupportedScopePattern,
   loadBaseEvidence,
@@ -951,4 +952,31 @@ test('Given two structured sections measuring one identity differently, When rec
     assert.match(settled.reason, /ambiguous measurement/u);
     assert.equal(settled.behavior_kind, 'internal-test', 'the behavior resolved from the section declaration travels with the answer');
   }
+});
+
+test('Given records disclosing a measured test source snapshot from the following code change, When detected, Then the disclosed paths are named for the bootstrap review', () => {
+  const records = [
+    '## Forecast',
+    'Behavior: internal-test',
+    'Covers: tests/forecast.test.mjs',
+    'Measured test source snapshot (following code change): the rows below measure tests/forecast.test.mjs as it lands in the next code commit.',
+    '```js',
+    "test('cold forecast', () => assert.equal(forecast(), 0));",
+    '```',
+    '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}',
+  ].join('\n');
+  const disclosed = disclosedFollowingSnapshot(records);
+  assert.deepEqual(disclosed?.testPaths, ['tests/forecast.test.mjs']);
+  assert.deepEqual(disclosed?.sections, ['E-forecast-1']);
+  // The same rows without the disclosure claim a test HEAD does not have.
+  assert.equal(disclosedFollowingSnapshot(records.replace('Measured test source snapshot (following code change): the rows below measure tests/forecast.test.mjs as it lands in the next code commit.', 'Measured rows.')), null);
+  // A disclosure with no PASS row, or with no reproduced source, proves nothing.
+  assert.equal(disclosedFollowingSnapshot(records.replace('"outcome":"PASS"', '"outcome":"FAIL"')), null);
+  assert.equal(disclosedFollowingSnapshot([
+    '## Forecast', 'Behavior: internal-test', 'Covers: tests/forecast.test.mjs',
+    'Measured test source snapshot (following code change).',
+    '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}',
+  ].join('\n')), null);
+  assert.equal(disclosedFollowingSnapshot(''), null);
+  assert.equal(disclosedFollowingSnapshot(null), null);
 });
