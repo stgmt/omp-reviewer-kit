@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { chmod, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -111,7 +112,8 @@ test('Doctor distinguishes a missing merge gate from a stale runner and flags re
   assert.equal(check('Pre-commit hook').status, 'WARN');
   assert.match(check('Pre-commit hook').message, /pre-merge-commit hook is missing; automatic repair/u);
   assert.equal(check('Effective pre-merge-commit hook').status, 'FAIL');
-  assert.equal(check('Effective pre-merge-commit hook').message, `${gate} is missing; run /reviewer-kit:setup`);
+    assert.equal(check('Effective pre-merge-commit hook').message,
+      `${path.join(realpathSync.native(repo), '.githooks/pre-merge-commit')} is missing; run /reviewer-kit:setup`);
   assert.equal(check('Registered repositories').status, 'WARN');
   assert.ok(check('Registered repositories').message.includes(repo));
   assert.equal(report.ok, false);
