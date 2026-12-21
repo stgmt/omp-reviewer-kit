@@ -450,7 +450,7 @@
         "Given a session in a stale repository, When the session starts, Then it is repaired, registered, and the other registered repositories are healed"
       ],
       "ancestors": [],
-      "mutantHash": "115f653c00653fce4c141ab8a461e65259222ea3a46b599ce12c906ed9fe8b53",
+      "mutantHash": "817e3733aefb03f2357833c2c86207bc8ede74d399a1ffafdbc2fc7aa8f1c7e9",
       "testHash": "d5d6ecde5e9b26796d60404621b4bd67567e5f7a5d5111c69da82518172cdf35"
     },
     "target-refresh-no-register": {
@@ -514,7 +514,7 @@
       ],
       "ancestors": [],
       "mutantHash": "14b2c41861038f2aeaa885f084408049ea763b9bf9f2ba5f94969bc57a76b3bc",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "hook-digest-untrimmed": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -523,7 +523,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ff0ce7acc1fbe57e166d57da8e8bfce9eddb518ae8c3e3af4ba42d489e954753",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "hook-ownership-ignores-digest": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -532,7 +532,7 @@
       ],
       "ancestors": [],
       "mutantHash": "527aa634093ff05224cbd823e3f361775cc159574c337d38d71cbdb7c050aad8",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "hook-newer-not-strict": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -541,7 +541,7 @@
       ],
       "ancestors": [],
       "mutantHash": "a5e4a647880ba1051ec84f74f2ee4067769ec74b0b91c3072d6304a85f680066",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "hook-newer-check-dropped": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -550,7 +550,7 @@
       ],
       "ancestors": [],
       "mutantHash": "52ac66a94a5ff7606b1c60e83f4cd01c9e203012fa09c60896f3f0e316fb89cd",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "installer-hook-newer-ignored": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -559,7 +559,7 @@
       ],
       "ancestors": [],
       "mutantHash": "80c626efc6745d6ee2031002fd6791d1fcc460e2932eab8d1b4a6552a26a5a33",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "installer-hook-newer-overwritten": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -568,7 +568,7 @@
       ],
       "ancestors": [],
       "mutantHash": "4b07d4968cddfaff24fdb1147415dce32fa6932da8b18d356fc266173060f2f5",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "installer-legacy-hook-unrecognised": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -577,7 +577,7 @@
       ],
       "ancestors": [],
       "mutantHash": "61e83c72adaa14bab34ac9ed9a0a15f25cc4736352181be9033c3ec411f31a86",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "installer-hook-newer-not-current": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -586,7 +586,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8a70859ccc9e85ae3004044553ea369bf100e53e67c99131d3e7e3d34108bcb1",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "check-layout-hook-marker-unchecked": {
       "testFile": "tests/check-layout.test.mjs",
@@ -604,7 +604,7 @@
       ],
       "ancestors": [],
       "mutantHash": "45ad338f35328e3248f7c41947f3a400598a412f399cf989e9f6a1b971c84e77",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "stub-missing-plugin-passes": {
       "testFile": "tests/runner-stub.test.mjs",
@@ -965,7 +965,7 @@
       ],
       "ancestors": [],
       "mutantHash": "cd784561f3f9a1f6ce87a4a83390c7f79d798367c61f737c79aa0b86158dd67e",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "setup-writes-worker-checkouts": {
       "testFile": "tests/extension.test.mjs",
@@ -996,7 +996,7 @@
       ],
       "ancestors": [],
       "mutantHash": "3f61658f47c9af109a62b4005a37eda35f0f9f8bbcf187f0166b5b5899fc94ea",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "setup-error-message-unspaced": {
       "testFile": "tests/extension.test.mjs",
@@ -1016,7 +1016,7 @@
       ],
       "ancestors": [],
       "mutantHash": "90fb0cc28aa5bfab635f6bf0e69f10c994fb0d7019913ba21c0eea7e241480ea",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "target-heal-ignores-auto-sync-switch": {
       "testFile": "tests/target-switches.test.mjs",
@@ -1034,7 +1034,7 @@
       ],
       "ancestors": [],
       "mutantHash": "31f8e80b5037b53bad5008e149a1b7ef8623921a17b9950dc952efea0334a326",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "target-heal-keeps-dead-entries": {
       "testFile": "tests/target-heal.test.mjs",
@@ -1043,16 +1043,16 @@
       ],
       "ancestors": [],
       "mutantHash": "81bd2b1873b2932928683985db4986dff5d9efb97d93d1bcb4791850b8e952bd",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "target-heal-touches-non-stale": {
       "testFile": "tests/target-heal.test.mjs",
       "tests": [
-        "Given a registered repository whose runner is newer than the plugin, Then it is never rolled back"
+        "Given registered repositories that never installed the hook, lost their git directory, or are the current one, Then healing leaves them alone"
       ],
       "ancestors": [],
-      "mutantHash": "21226fd86ac8a70506b04744ac1c3b638e5ae9c68e6e8e08e630b69d63e2497f",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "mutantHash": "ea5a0c3a578025d1839136cb0dc3dbed24b6e7f42eb09726181ae3e246bb3736",
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "target-heal-ignores-budget": {
       "testFile": "tests/target-switches.test.mjs",
@@ -1070,7 +1070,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8e0666b200d720462039533f60c5383daa85a0bb90a36800aad0bc64bf6ffa51",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "target-refresh-ignores-auto-sync-switch": {
       "testFile": "tests/target-switches.test.mjs",
@@ -1078,7 +1078,7 @@
         "Given OMP_REVIEW_KIT_AUTO_SYNC=0 or an exhausted budget, Then nothing is healed"
       ],
       "ancestors": [],
-      "mutantHash": "c9de10e1d94511d9faf58c8fa6f6b289549a71bfcc1b6c0829db0f2e6a0c16e6",
+      "mutantHash": "218c06798c9c0055cc886ac53e91eaf3afd606dd3359422d5f1f6a47b23a924e",
       "testHash": "70dc85fa02cd6b22ce3fa9acef6081043fa5ba74b93805c2ccae210048bcaa15"
     },
     "target-doctor-stale-count-ignored": {
@@ -1169,7 +1169,7 @@
       ],
       "ancestors": [],
       "mutantHash": "76c4ebff5fd232ff7fbcb800e85f6a86acb3cff7cd03b83ac132db4733817caa",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "installer-foreign-hooks-never-conflict": {
       "testFile": "tests/target-heal.test.mjs",
@@ -1178,7 +1178,7 @@
       ],
       "ancestors": [],
       "mutantHash": "6ef4af5d787c4075019614dfa25bc0adebee2a1174f588c099e3affa0da9bf8e",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "run-tests-exit-forced-zero": {
       "testFile": "tests/run-tests-wrapper.test.mjs",
@@ -1250,7 +1250,7 @@
       ],
       "ancestors": [],
       "mutantHash": "5b682a36e484adeb1b139529e125821b2793d1fd9b1c9ab52bbfaa3280fdae17",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "doctor-hook-not-executable-message-swapped": {
       "testFile": "tests/target-heal.test.mjs",
@@ -1259,7 +1259,7 @@
       ],
       "ancestors": [],
       "mutantHash": "e04bb54c48b346c956d2436854a058bfc9edfb202fc24fb83a134f0904153071",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "status-report-line-basename-only": {
       "testFile": "tests/extension.test.mjs",
@@ -1321,7 +1321,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "d1bd8ebd5e5d9bd1420588d63bb79cced315e1e40562240c7d6780b8a992dc14",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "guard-never-repairs": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1332,7 +1332,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "1fb2f110529fc768134a71b3c28bf2d6db8ac00b112c28ef82f0f4107e4e74dd",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "guard-ignores-auto-sync-switch": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1343,7 +1343,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "562ebdc9fffbe43e392af2ceb66690070b40b905307b70df8c25455d9e23b820",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "guard-repair-not-flagged": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1354,7 +1354,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "7c923d00a6e28b36e7d5626786c250a942b3278d130070b6b0bafa9b40822dc8",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "guard-checks-unadopted-repositories": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1365,7 +1365,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "fa89a6364fae2d4538ad5ec09060b7ae44e595eebb2d07ea47144da168a718a5",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "guard-switch-ignored": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1376,7 +1376,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "4f4260b0d43db1511d48dc988afb00f655eb526d5b62ffb16a7f90887275632d",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "guard-failure-blocks-commit": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -1398,7 +1398,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "1829ef6f1d1795d272e3a3d77aec10d7825f26b02b2a263493a83a4cc278d9a1",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "effective-hook-shim-ignored": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1409,7 +1409,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "0978f692f0ab3bb9e4110e56eefe4e324039f36eecaecc38af31f9cc01ebb499",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "effective-hook-chain-ignored": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -1431,7 +1431,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "82ffed81b4e0fa6a8386e32739b1bb0897c042f966e07cbf3b2054ed3e9fcddc",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "effective-hook-chain-entry-unchecked": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -1453,7 +1453,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "90f22f916a5aaf0ea1b4276b592c276040abafaad6a9b74e135973636baaa54e",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "kit-expected-without-hook": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1464,7 +1464,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "eaa20b71e3cd1e04f78feabef0b34a7f6d9a7524e5f28adb26e15f6c1d784a64",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "kit-expected-any-hook": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1475,7 +1475,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "667dfd92d0c9a7babbc271bea237606f8fea9c1463f1ed996aa0b161977d4275",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "shim-not-kept-in-active-repository": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -1497,7 +1497,7 @@
         "Feature: the commit-time guard"
       ],
       "mutantHash": "bab4799576af824bb73a416987d823c01c10715d6ddde8be039cd6fd349be323",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "shim-overwrites-foreign-hook": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1508,7 +1508,7 @@
         "Feature: the hook shim in git's default hooks directory"
       ],
       "mutantHash": "78f0a021e519a05575f0043500e42257409fb1ce6a3f13cd897deb70204de751",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "shim-newer-format-replaced": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -1541,7 +1541,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "369d4cd8c1a116e2d8a457542d3f6e2f5dbcd94700f14699c6d48db9d8c85fba",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "foreign-hooks-count-samples": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1552,7 +1552,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "64992169edde78dbea464f377cbd0e895fc890ef33b340700a5a836d08250bf3",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "hookspath-repair-disabled": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1563,7 +1563,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "c8f6488c53cbf3371887fde3fdef806a59c33951045f742cd75021b23f851d49",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "hookspath-repair-ignores-foreign-hooks": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1574,7 +1574,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "1a5a21455c192961aac8bfeb5eece2d53ece44a9371a8863b24e002921dd0517",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "hookspath-repair-unreported": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1585,7 +1585,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "cb9c8321d4cfa523c50fd5dc985beb23066dd4f5735e8d44ebfa11c841220ce7",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "hookspath-per-worktree-value-kept": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1596,7 +1596,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "3f4961b3259ed80f18455ee1aeb69c3ad82727adebc7e08a8dd952ad84950668",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "hookspath-repairable-state-not-stale": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1607,7 +1607,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "0c43c68490a7e35c513a1a9cc13fe14361c5b448913d267c0922755b6e8040fa",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "hookspath-repairable-ignores-foreign-hooks-uninstalled": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1618,7 +1618,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "83256a10c3de3baa5753978f14124d759262981d840c7ecbd77ec7d806f30c96",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "hookspath-repairable-blocked-by-own-hook-siblings": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1629,7 +1629,7 @@
         "Feature: a stray core.hooksPath on git's default hooks directory is repaired"
       ],
       "mutantHash": "b85da01e011232d99c608334227bf141186cba6c1ea9a8ca8cb6385dc1d14e8b",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "parse-config-origin-keeps-file-prefix": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1640,7 +1640,7 @@
         "Feature: the hook shim in git's default hooks directory"
       ],
       "mutantHash": "5a35fa427ea97a34601abecc0eefb3f8ead8ad38c7a8d9d66d6d0d7326ab51ba",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "parse-config-origin-keeps-quotes": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1651,7 +1651,7 @@
         "Feature: the hook shim in git's default hooks directory"
       ],
       "mutantHash": "b4700681782b24290894cf031f0e477516c07ccca567575a2e1db3b913a978a4",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "doctor-effective-hook-unreviewed-ok": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1662,7 +1662,7 @@
         "Feature: doctor and sync report the hook git really runs"
       ],
       "mutantHash": "bdd1601665cc05d6eb41596b7428acda723b87ae8f4aac0328feb0d2ebacb672",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "doctor-unreviewed-registered-ignored": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1673,7 +1673,7 @@
         "Feature: doctor and sync report the hook git really runs"
       ],
       "mutantHash": "62ce4c8e2bcb308d5c056c6abc825a8688ecee75acc9aa244156bea7bf766cf1",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "status-effective-hook-dropped": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -1695,7 +1695,7 @@
         "Feature: doctor and sync report the hook git really runs"
       ],
       "mutantHash": "bc1a9840cb8145c3dcaf7209d481045e43b01dae04a3f8464faaaa6bf8e81b3e",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "sync-unreviewed-counted-synced": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -1717,7 +1717,7 @@
         "Feature: the hook shim in git's default hooks directory"
       ],
       "mutantHash": "6b61cb0f9ede061798ec012b3bf873bd0110622ea68f7fd251a167bad325b587",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "shim-same-format-counts-newer": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1728,7 +1728,7 @@
         "Feature: the hook shim in git's default hooks directory"
       ],
       "mutantHash": "be1cab5199463d9bef3f76882e06ff7ace5116f4b56066fc22793005de5c21a0",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "shim-delegate-removed": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1739,7 +1739,7 @@
         "Feature: a worktree whose shared core.hooksPath was overwritten still runs the review"
       ],
       "mutantHash": "b735865db0e5c2a7e976b58dd73adf9c0b87c33a0f4183c3f55bb91d325e72ab",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "shim-without-hook-blocks": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1750,7 +1750,7 @@
         "Feature: the hook shim in git's default hooks directory"
       ],
       "mutantHash": "48863b9b62f0b337404ac123c5b9cae204600954621f39f4fa6f0b4597493e74",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "commit-command-no-verify-reviewed": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1761,7 +1761,7 @@
         "Feature: git commit detection"
       ],
       "mutantHash": "0f6465f13c646c552fe541fa9e9ae2e82295e5370ef3d0d6f21bbcb3cd2107e6",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "commit-command-message-value-parsed": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1772,7 +1772,7 @@
         "Feature: git commit detection"
       ],
       "mutantHash": "7da6a785c6596082cd1b5639937e286176cf5b37249c570016f0a1b09af4df6d",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "extension-guard-block-dropped": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1783,7 +1783,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "b58bb3816fac069a7e483f7e95144b7448250fde7c8da4d094287d0c08cab108",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "extension-guard-repair-silent": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1794,7 +1794,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "f05b5c9e5facf7a95cd959503f60e12546c6e3fd5f8f4307fe0195fb1df359f5",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "extension-guard-any-tool": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1805,7 +1805,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "7de105759cdde85f07a4bd4b26dd77e431a19a8a6cdf96e36abd6fa9bbc62e18",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "extension-guard-any-command": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1816,7 +1816,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "715762c362dd69375ded95ef920032b2f3929b422ccf26fa1c23556e54666cb0",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "extension-status-hook-line-always-ok": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -1838,7 +1838,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "1cf1a3425ba730530cb25dba916b32625ea94b7cd2acb2b1be2236fc1abbbe57",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "claude-guard-repair-silent": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1849,7 +1849,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "d9bb3739f9398dac334c5d227abfc66ed65e0c93815e669aff41242b3c647365",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "claude-guard-any-command": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1860,7 +1860,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "435406b91b0de172fe7ddf04eb346e6b6c9d79bfeebaecf25116c8b3ce880815",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "claude-guard-prefilter-dropped": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1871,7 +1871,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "f08ff56b1ecec2f56a239de1a93225720e8efa843aaf6ba327cbcbd9e83b9ea4",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "claude-guard-failure-denies": {
       "testFile": "tests/hook-guard.test.mjs",
@@ -1882,7 +1882,7 @@
         "Feature: the extension and the Claude shell stop an unreviewed commit"
       ],
       "mutantHash": "42d94e7193ad51a2ce0caed2df3742208891c677ee56111aef9e7bf7cd2cdbf9",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "claude-session-unreviewed-not-reported": {
       "testFile": "tests/hook-guard-edges.test.mjs",
@@ -2488,7 +2488,7 @@
         "Given only the vendored kit hook is staged and byte-identical to the installed copy, When materialized, Then nothing is reviewed"
       ],
       "ancestors": [],
-      "mutantHash": "51b875c9f3c18db6b8544c8637f785723f9405f135c6a3f439e9821436267069",
+      "mutantHash": "144214f28ab71a34b5f43ad18c29f2090ad99aa6ddbf20594206bcc4a0263a44",
       "testHash": "4ffa61f05cdf2596cf2a99832fde834a3fc8116707f89d9226f1d2717e5709b9"
     },
     "native-snapshot-vendored-exempt-not-recorded": {
@@ -2534,7 +2534,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c657e69316e1b5665a684aa7337bc231c4d1fda319fb9654d83d94cebb9c4de6",
-      "testHash": "e51a01b19fb87da69963015c8d7a3f880046a6bcc79b8ec8c2d9024764734df9"
+      "testHash": "be840defc592fe680f720c94a8288973ae17f343223472d40e5d91fb0951bb5f"
     },
     "commit-context-invented-line-accepted": {
       "testFile": "tests/native-context-review.test.mjs",
@@ -2543,7 +2543,7 @@
       ],
       "ancestors": [],
       "mutantHash": "746a0888b23326fad8871b789d78f247f8e7a7712b7dc5b8984e0d6be3849d19",
-      "testHash": "e51a01b19fb87da69963015c8d7a3f880046a6bcc79b8ec8c2d9024764734df9"
+      "testHash": "be840defc592fe680f720c94a8288973ae17f343223472d40e5d91fb0951bb5f"
     },
     "commit-context-relative-git-path-lost": {
       "testFile": "tests/native-context-review.test.mjs",
@@ -2552,7 +2552,7 @@
       ],
       "ancestors": [],
       "mutantHash": "536f693e9143c825a6ad155ab4ca81135e5ed0115306639ebde72b9553f5ee96",
-      "testHash": "e51a01b19fb87da69963015c8d7a3f880046a6bcc79b8ec8c2d9024764734df9"
+      "testHash": "be840defc592fe680f720c94a8288973ae17f343223472d40e5d91fb0951bb5f"
     },
     "commit-context-source-recovery-uses-installed-runner": {
       "testFile": "tests/e2e-native-hook.test.mjs",
@@ -2724,7 +2724,7 @@
         "Feature: git commit detection"
       ],
       "mutantHash": "c169093335c42c42aefdcd8438e8f0731587312c67ff57b9a870ea45ffdc5305",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "native-verdict-gap-blocking-ignored": {
       "testFile": "tests/native-verdict.test.mjs",
@@ -2777,7 +2777,7 @@
         "Given a confirmed gap while the scout reports no test harness, When evaluated, Then the PASS stands"
       ],
       "ancestors": [],
-      "mutantHash": "bbb2d59286e40c443a6b649765fb8411f5adf112878028ebe7fe86e7e230c879",
+      "mutantHash": "3333f09235b9634a36210bc9f7ac2634f7620af990a258f1ccadba0109bec323",
       "testHash": "eb2b0e5a120d2b351303e190d38d9cdc8900cf9309e311952ce9970889410bae"
     },
     "run-record-duration-seconds-dropped": {
@@ -2787,7 +2787,7 @@
       ],
       "ancestors": [],
       "mutantHash": "9978c912b3a77fb8e46ec008b5ed0dd567d520ecabf126cd3d6f14fff216b0d7",
-      "testHash": "1d8360496c0f4f18beacc88ff6d5c2dae6a4704dab618186cb4c414e3ffc31fa"
+      "testHash": "6641191ea220e7cee1328e9ca8a4c43ba8b79d443343d459253129e9ea141bb7"
     },
     "run-record-block-recorded-passed": {
       "testFile": "tests/review-run-summary.test.mjs",
@@ -2796,7 +2796,7 @@
       ],
       "ancestors": [],
       "mutantHash": "84e7e361af85fb84d67e7b7be5ef96477784b56c366b7b56b3fb05d4aefa5341",
-      "testHash": "1d8360496c0f4f18beacc88ff6d5c2dae6a4704dab618186cb4c414e3ffc31fa"
+      "testHash": "6641191ea220e7cee1328e9ca8a4c43ba8b79d443343d459253129e9ea141bb7"
     },
     "run-record-array-counts-lost": {
       "testFile": "tests/review-run-summary.test.mjs",
@@ -2805,7 +2805,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8504fce87aaee86af7676f0b7e4ff0cc98b75cc7fdcc060bd722ac4ba797c77d",
-      "testHash": "1d8360496c0f4f18beacc88ff6d5c2dae6a4704dab618186cb4c414e3ffc31fa"
+      "testHash": "6641191ea220e7cee1328e9ca8a4c43ba8b79d443343d459253129e9ea141bb7"
     },
     "run-record-legacy-schema-accepted": {
       "testFile": "tests/review-run-store.test.mjs",
@@ -2814,7 +2814,7 @@
       ],
       "ancestors": [],
       "mutantHash": "7440241873cd275980e56468d4249de125a9bc02a3f8047b1c96c93173e96e94",
-      "testHash": "1da32f2a2ab93b4ca322f932df58d9d2855bf7deffc837acec6227639508e1c4"
+      "testHash": "632abec30d3dddacc243de9f53a4d0ccc8777e0eca6f454a95d58c537cd8fd10"
     },
     "run-record-eperm-means-dead": {
       "testFile": "tests/review-run-store.test.mjs",
@@ -2823,7 +2823,7 @@
       ],
       "ancestors": [],
       "mutantHash": "ff1517993c1a3b29758f106c957a2195f2082f4ef987a164f17ed9cdcb41bc47",
-      "testHash": "1da32f2a2ab93b4ca322f932df58d9d2855bf7deffc837acec6227639508e1c4"
+      "testHash": "632abec30d3dddacc243de9f53a4d0ccc8777e0eca6f454a95d58c537cd8fd10"
     },
     "run-record-failure-recorded-passed": {
       "testFile": "tests/review-telemetry.test.mjs",
@@ -2832,7 +2832,7 @@
       ],
       "ancestors": [],
       "mutantHash": "9e3729c06bdd42a33a5697e06d70d62d3a803c5e4f9c101fac1726598f3aefb0",
-      "testHash": "6aacafb2c82b391aee4ff147cde764ebc017e28bcc17c74a7dad2b88d28e6a66"
+      "testHash": "92b9e397133d880fcfda70451b9491a2861c4184aed87986ca72970362ee26bf"
     },
     "run-record-not-fail-open": {
       "testFile": "tests/native-host.test.mjs",
@@ -2993,7 +2993,7 @@
         "Given the directory is not a Git repository, When the native host runs, Then it blocks with exit 1 and names the host error"
       ],
       "ancestors": [],
-      "mutantHash": "258449369cf595d6384b07bd8ce93c8d39b607efdbe429a61a45f9b8dbeceb91",
+      "mutantHash": "b90fdafd90b36cdf20f986d8402eff5efffe34c67d57473e06eea4e7f17b8709",
       "testHash": "60610f8a9260763abe40ff3f4a94ab0cec84da02744ca2e395897708f006e638"
     },
     "maintainability-call-site-object-literal-ignored": {
@@ -3129,7 +3129,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2b36d361103b2bb1640da763f90dc73f579847c585d6045c412c6fdb4e78f8ce",
-      "testHash": "1d8360496c0f4f18beacc88ff6d5c2dae6a4704dab618186cb4c414e3ffc31fa"
+      "testHash": "6641191ea220e7cee1328e9ca8a4c43ba8b79d443343d459253129e9ea141bb7"
     },
     "layout-required-report-envelope-missing": {
       "testFile": "tests/layout-required.test.mjs",
@@ -3273,7 +3273,7 @@
       ],
       "ancestors": [],
       "mutantHash": "15587ecfad0640ce76c104344e8edf9b8d5f16a74ffd5d7c272ce40df1a15f93",
-      "testHash": "2689ce8a544d86ffda47ada52c400a9bdfab6c41a5c0cc94c355ca601bdf050a"
+      "testHash": "489fb8e353abbf7471868dab8a89d8b663b14137243cf9aa525566910b036b91"
     },
     "write-target-swaps-the-path": {
       "testFile": "tests/hook-ownership.test.mjs",
@@ -3282,7 +3282,7 @@
       ],
       "ancestors": [],
       "mutantHash": "a1b3760ddc1b6057e092d726f59d963ef4dbb7f6e6c3c552679b4403286c9bb9",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "layout-required-repo-identity-missing": {
       "testFile": "tests/layout-required.test.mjs",
@@ -4029,7 +4029,7 @@
       ],
       "ancestors": [],
       "mutantHash": "291256b6ce8f95d5ca13a04a844b3b155058b8c64478e35d3a738907958d0f0e",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "deliver-cli-always-zero": {
       "testFile": "tests/deliver.test.mjs",
@@ -4047,7 +4047,7 @@
       ],
       "ancestors": [],
       "mutantHash": "813950fe04ff0bc275ba8d922784168d4c0894e1211ff2adc93ec04a3f92e6d5",
-      "testHash": "122cf326aa9270021595d00d88fecf89de14c110cb458959c4c6a7c881124aff"
+      "testHash": "0f615c2dda71b057623b69976099f12c32a07e8bb595b1ae56af76d21f4d33f4"
     },
     "host-manifest-claude-source-root": {
       "testFile": "tests/host-manifests.test.mjs",
@@ -4606,7 +4606,7 @@
         "Given a re-verification that answers none of the claims, When the review runs, Then silence does not become a rejection"
       ],
       "ancestors": [],
-      "mutantHash": "8a326e407ab8b4a5ab74bbd032a5e25daeda545e5afdf1a7cdd56b329d43e178",
+      "mutantHash": "5b4d0c585d45d8dd81b71d381374acb9d79935deb7a692513696854c793e5e23",
       "testHash": "fd989fea054d448d5dfa7b4eec364eaf5adda16b2370c965ee0cd695a77365a9"
     },
     "verifier-duplicates-dropped": {
@@ -4792,20 +4792,11 @@
     "journal-verifier-id-space-not-stamped": {
       "testFile": "tests/native-review-journal.test.mjs",
       "tests": [
-        "Given a journaled verifier that names a reuse lead, When a resumed review recomputes an empty list, Then the stored decision still blocks"
+        "Given a journaled verifier that names a reuse lead, When scan inputs change, Then only the original set reuses its decision"
       ],
       "ancestors": [],
       "mutantHash": "83ddb7f12bf29ae2e00caeb630152f3f522e58ecb50123f9a4beb502b6dfcede",
-      "testHash": "68461a78e9841fe37d891433d76d68c64accbff57e8dc446857fb11f30f0bad6"
-    },
-    "verdict-reuse-ids-not-forwarded": {
-      "testFile": "tests/native-review.test.mjs",
-      "tests": [
-        "Given journaling off and a verifier that confirms a reuse lead, When the review runs, Then the PASS is refused"
-      ],
-      "ancestors": [],
-      "mutantHash": "b9b49e52666136c2783c169bd69a237a4a4c3e4bd5a9ed7e70ea484bd62e971f",
-      "testHash": "fd989fea054d448d5dfa7b4eec364eaf5adda16b2370c965ee0cd695a77365a9"
+      "testHash": "87ed4f78379b2d7c5c19ce20b468083292e8d59970549cc26699de510e8c5d05"
     },
     "maintainability-precision-foreign-ignored": {
       "testFile": "tests/maintainability-grouping.test.mjs",
@@ -4983,7 +4974,7 @@
         "Feature: the hook shim in git's default hooks directory"
       ],
       "mutantHash": "5df920d2a445ea9f5f5d9c90040ffb6514cdcfb1b190b0d6a6de55fd5882e02d",
-      "testHash": "02537216f0a8c360941d405f1f52dc94184e08cc658cabee391241b811e30de3"
+      "testHash": "747ddef796f3d8783a6f129288544dc79c6bc8799747cd4bbffa91cea988bdd8"
     },
     "chain-any-interpreter-accepted": {
       "testFile": "tests/hook-chain-install.test.mjs",
@@ -5121,7 +5112,7 @@
       ],
       "ancestors": [],
       "mutantHash": "43dce368fabf618d4fd61594f53d8e9568b8812b557edd74ce8a7bcff465acb0",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "review-key-evidence-dropped": {
       "testFile": "tests/review-journal.test.mjs",
@@ -5139,7 +5130,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c3433f44b072dd9c9fe113fd1825a4b31012b8bf94063da0e5ad5e18bc564f27",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "native-review-evidence-citations-dropped": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5148,7 +5139,7 @@
       ],
       "ancestors": [],
       "mutantHash": "74478e6e6071fc274e3f830b714fa1472fe8695656b8c245e97d435804c60ae3",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "evidence-task-records-hash": {
       "testFile": "tests/evidence-verdict.test.mjs",
@@ -5166,7 +5157,7 @@
       ],
       "ancestors": [],
       "mutantHash": "c7173c493e3212beecc1d1ca52595261076174a666683b5f9b81585caf812033",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "native-review-evidence-identity-dropped": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5174,8 +5165,8 @@
         "Given two base evidence sets and one tree, When the review runs, Then the journal key follows the evidence"
       ],
       "ancestors": [],
-      "mutantHash": "eb962e0fee6a5bc022e9892cdb5dcbb60e810852f85326cfd1ebed762577822e",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "mutantHash": "4517b5e8571f2eea0d7b502c67aac61960ae5265e29c54602ea0c0be4a512407",
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "manifest-invalid-json-null": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5184,7 +5175,7 @@
       ],
       "ancestors": [],
       "mutantHash": "f7c5cb29afebc253d56e552e2665fc5967f297491304b094c7733b4ada0005c3",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "manifest-schema-null": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5193,7 +5184,7 @@
       ],
       "ancestors": [],
       "mutantHash": "758404184e6d00199bb59df591b4e35e80ff78030f5d46b0c389330b3e2224f5",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "manifest-records-missing-null": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5202,7 +5193,7 @@
       ],
       "ancestors": [],
       "mutantHash": "f03153cd249d5ccf9ca6d48685e13d7e1f880c4bf71c03d5beb790d35292a94d",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "manifest-empty-records-trusted": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5211,7 +5202,7 @@
       ],
       "ancestors": [],
       "mutantHash": "201940f6695e0f184074bb3edf12c54fc509f5db99d7e20a9c95f1ff0cc9b4d8",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "evidence-reasons-ok-blocked": {
       "testFile": "tests/evidence-verdict.test.mjs",
@@ -5229,7 +5220,7 @@
       ],
       "ancestors": [],
       "mutantHash": "684a70c7072cdafd2fb2eea5cae16bc671330298a78f92a92373899165bcf788",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "manifest-evidence-git-env-dropped": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5237,8 +5228,8 @@
         "the base-evidence reads honor the caller environment, not process.env"
       ],
       "ancestors": [],
-      "mutantHash": "63b601827aff135ad6f609b562b40ca98b2cd23d8f65a95e589c52d1f7614253",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "mutantHash": "5060a8ddcf76f643fa6e11377e9f24cac1321a30764896c7cc6433324761ffa3",
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "native-review-evidence-missing-mislabeled": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5247,7 +5238,7 @@
       ],
       "ancestors": [],
       "mutantHash": "5d79cfa8601557ca6a988606d536e637c23a7ee5564d70c86060625ce746bd1f",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "native-review-evidence-unborn-head-mislabeled": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5256,7 +5247,7 @@
       ],
       "ancestors": [],
       "mutantHash": "f6a4520ca5d5220b7dc3df80be0088396185bb35fb1bb82f042655426ec64387",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "evidence-citation-missing-test-accepted": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5265,7 +5256,7 @@
       ],
       "ancestors": [],
       "mutantHash": "15e53552d044ac88bbd456acf4561c284aecb3fe6ff76c947b04e6032db5042a",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "evidence-citation-symlink-escape-accepted": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5274,7 +5265,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2131f0b31450c47b6fd9f5fdd3deffe39c9524f85d634403d4d5e5a41eaa1b0f",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "evidence-index-schema-wrong": {
       "testFile": "tests/evidence-manifest.test.mjs",
@@ -5283,7 +5274,7 @@
       ],
       "ancestors": [],
       "mutantHash": "15ba0e686f78513299cab780a5097352f2d38971dd3ae2d8e3e18279b23f43c3",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "evidence-preview-route-unreachable": {
       "testFile": "tests/evidence-preview.test.mjs",
@@ -5310,7 +5301,7 @@
       ],
       "ancestors": [],
       "mutantHash": "e8fe93fb84ce14c7a126c8db3f285f5adc30a052fc2718ca6dea234a24b81f7d",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "evidence-cache-absent-path-dropped": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5319,7 +5310,7 @@
       ],
       "ancestors": [],
       "mutantHash": "6de4f8340bbd45fbfb12547f8ad7ab73bbd64430e2be333f853c36b6a97a152a",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "evidence-cache-binary-lossy-encoding": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5328,7 +5319,7 @@
       ],
       "ancestors": [],
       "mutantHash": "8e12c6d43b904ee20411f6f21787058090a7c4ce93a5fff43ea3ebeb89c4fbc2",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "evidence-cache-identity-dropped-at-callsite": {
       "testFile": "tests/native-review-evidence.test.mjs",
@@ -5337,7 +5328,7 @@
       ],
       "ancestors": [],
       "mutantHash": "a969c613028cc2116101e857900bd6c078cd03606312a2ba345850860466a62b",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "policy-digest-omits-rules": {
       "testFile": "tests/review-instructions.test.mjs",
@@ -5355,7 +5346,7 @@
       ],
       "ancestors": [],
       "mutantHash": "1323e5bd465f99e32e13ab3268727dc3de4af838f9d0b9fb3872db4bd7003b6e",
-      "testHash": "be157bff54a0b6bdebe148d9946544a7cbbb0d1668a6949154ec38f653b8f713"
+      "testHash": "499e4a5f9757b25d5d7e69f7769ed4c12d9491c556e2f55b5c75f4d24f9c3531"
     },
     "resumed-verifier-ignores-new-leads": {
       "testFile": "tests/stage-pipeline.test.mjs",
@@ -5373,7 +5364,7 @@
       ],
       "ancestors": [],
       "mutantHash": "2a50ee9c0f60bfda2e60d91710f4228578f171691be50174890311191af31777",
-      "testHash": "42a2815cab5a9ca75155f38a8a9010e882dd172aed023438a88593790783a946"
+      "testHash": "dd4a4a452d0c02bf451f08a31698e016bc6c5bd85c5d9e9ef3efde6bc1b18367"
     },
     "preview-issues-a-verdict": {
       "testFile": "tests/native-round.test.mjs",
@@ -5382,7 +5373,7 @@
       ],
       "ancestors": [],
       "mutantHash": "7303a34bf1421c9afbdffd6f23258c6a322488d01080cbec67a52a836b012607",
-      "testHash": "42a2815cab5a9ca75155f38a8a9010e882dd172aed023438a88593790783a946"
+      "testHash": "dd4a4a452d0c02bf451f08a31698e016bc6c5bd85c5d9e9ef3efde6bc1b18367"
     },
     "context-validate-exit-inverted": {
       "testFile": "tests/launcher-preflight.test.mjs",
@@ -5391,7 +5382,7 @@
       ],
       "ancestors": [],
       "mutantHash": "db9694266b9b06b094946a14367b0420ca8c98573d0fe05097ec44b9b019ff7e",
-      "testHash": "eb7b626c4b0b5e6712b88c2dfebcb8c647db2866008897b97f1052987bfd7883"
+      "testHash": "c036dc0034ce544d01a69b1c31a18dfd580b893069426b965a38467c85e3f0fe"
     },
     "preflight-route-unreachable": {
       "testFile": "tests/launcher-preflight.test.mjs",
@@ -5400,7 +5391,7 @@
       ],
       "ancestors": [],
       "mutantHash": "18bae7d7f63631ca6ad8013a1a8bcc1dbcd9e6f791fa306ce5fc86f46df41af5",
-      "testHash": "eb7b626c4b0b5e6712b88c2dfebcb8c647db2866008897b97f1052987bfd7883"
+      "testHash": "c036dc0034ce544d01a69b1c31a18dfd580b893069426b965a38467c85e3f0fe"
     },
     "ancestor-hint-dropped": {
       "testFile": "tests/native-launcher.test.mjs",
@@ -5436,7 +5427,7 @@
       ],
       "ancestors": [],
       "mutantHash": "b2f2d404047638f45928807a4e23ade376c734ec9ace1afe208284980dc282a4",
-      "testHash": "d54012e85de2bd6fa640832e5f6ded3cacbe9b3ed622cc254b39fbaed51fb3e5"
+      "testHash": "63993f645ed346604850be92d69567e61548007a7bee941a51f81f9960150176"
     },
     "mixed-evidence-accepted": {
       "testFile": "tests/launcher-preflight.test.mjs",
@@ -5445,7 +5436,7 @@
       ],
       "ancestors": [],
       "mutantHash": "227da075bbab3cfd9f7643506429e103377bf3043a73c49f411c0bef76a7a5ed",
-      "testHash": "eb7b626c4b0b5e6712b88c2dfebcb8c647db2866008897b97f1052987bfd7883"
+      "testHash": "c036dc0034ce544d01a69b1c31a18dfd580b893069426b965a38467c85e3f0fe"
     }
   }
 }
