@@ -85,6 +85,10 @@ test('Given a blocked tree and a small correction, When the linked round runs, T
   };
   const fix = await review({ preparedContext: { scope: fixedScope, context: { ...author, previous_run_id: 'round-1' }, id: 'two', contextDigest: 'b' } });
   stageRunner.run = originalRun;
+  assert.equal(fix.fixRoundEligibility.eligible, true);
+  assert.equal(fix.fixRoundEligibility.reason, null);
+  assert.equal(fix.fixRoundEligibility.deltaPaths, 2);
+  assert.ok(fix.fixRoundEligibility.deltaBytes > 0);
   assert.equal(fix.response.fixRoundScope?.mode, 'fix', JSON.stringify(fix.response.fixRoundScope));
   assert.deepEqual(fix.response.fixRoundScope.paths, ['app.js', spoof].sort(), 'the fix round sees only the correction, not the whole staged change');
   assert.equal(fix.verdict.pass, false, 'a fix round can never pass');
@@ -153,6 +157,7 @@ test('Given a previous reviewed tree Git no longer has, When the linked correcti
   stageRunner.answer = {};
   const second = await review({ preparedContext: { scope: fixedScope, context: { ...author, previous_run_id: 'round-1' }, id: 'two', contextDigest: 'b' } });
   assert.equal(second.response.fixRoundScope ?? null, null, 'an unreadable previous tree cannot be a fix round');
+  assert.deepEqual(second.fixRoundEligibility, { eligible: false, reason: 'empty-delta', deltaPaths: null, deltaBytes: null });
   assert.equal(second.verdict.pass, true, second.verdict.reasons.join('; '));
 });
 
@@ -243,8 +248,101 @@ test('Given an unsolicited objection answer, When the procedural failure resumes
   assert.deepEqual(calls.slice(start).map(c => c.name), ['FindingVerifier', 'Synthesis']);
 });
 
+test('Given a rephrased prior, when a checked objection contradicts history, then no phantom twin or procedural PASS survives', async t => {
+  const { repo, env, scope, review, stageRunner, cli, git } = await fixture(t);
+  const author = { task_id: 'startup', delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  const round = (id, previous_run_id) => review({ preparedContext: { scope, id, contextDigest: id, context: { ...author, previous_run_id } } });
+  const original = { title: 'missing registration', file_path: 'app.js', line_start: 1, trigger_scenario: 'boot server', observed_behavior: 'unregistered' };
+  stageRunner.answer = { confirmed_findings: [original] };
+  const first = await round('first');
+  const finding_id = first.response.blockers[0].id;
+  const publish = async (runId, response) => (await prepareResponse({ repo, env, runId, response, reportPath: null })).publish();
+  await publish('first', first.response);
+  const prior_checks = [{ finding_id, status: 'still_present', evidence: 'app.js:1 call remains' }];
+  stageRunner.answer = { prior_checks, decisions: [{ candidate_id: finding_id, disposition: 'still_present' }],
+    confirmed_findings: [{ ...original, candidate_id: finding_id, title: 'handler still missing', observed_behavior: 'new observation' }] };
+  const second = await round('second', 'first');
+  assert.deepEqual(second.response.blockers.map(b => [b.id, b.observed]), [[finding_id, 'new observation']]);
+  await publish('second', second.response);
+  const deliveryId = newDeliveryId();
+  await deliveryStore(repo, env).save({ ...scope, ref: git('symbolic-ref', 'HEAD').toString().trim(), context: author,
+    id: deliveryId, state: 'NEEDS_FIX', runId: 'second' });
+  const evidence = [{ path: 'app.js', line: 1, quote: 'register(app)' }];
+  const { receipt } = cli(['dispute', deliveryId, finding_id, '--evidence', '-'], {
+    observation: 'The current entry invokes register', counterfact: 'Omitting registration would break the boot contract', evidence });
+  const objection_answers = [{ objection_id: receipt.id, objection_hash: receipt.hash, status: 'overturned',
+    checked_fact: 'Execution of the exported startup callback always calls register(app).', reason: 'No condition skips this invocation, disproving the claimed absent call.', evidence }];
+  stageRunner.answer = { prior_checks, objection_answers };
+  const conflict = await round('third', 'second');
+  assert.equal(conflict.verdict.pass, false);
+  assert.match(conflict.verdict.reasons.join(), /OBJECTION_CONFLICT/);
+  assert.deepEqual(conflict.response.blockers, []);
+  assert.equal(conflict.response.noProgress, second.response.noProgress);
+  stageRunner.answer = { objection_answers, confirmed_findings: [{ ...original, title: 'duplicate handlers', observed_behavior: 'called twice' }] };
+  const independent = await round('third', 'second');
+  assert.equal(independent.verdict.pass, false);
+  assert.deepEqual(independent.response.blockers.map(b => b.observed), ['called twice']);
+  assert.equal(independent.response.history[0].status, 'overturned');
+  stageRunner.answer = { objection_answers };
+  const settled = await round('fourth', 'second');
+  assert.equal(settled.verdict.pass, true);
+  assert.equal(settled.response.history[0].status, 'overturned');
+  assert.deepEqual(settled.response.pendingRechecks, []);
+  assert.equal((await round('fourth', 'second')).journal.hit, true);
+});
+
+test('Given a clone of a disputed finding, When a live recheck contradicts an overturn, Then require a consistent answer before passing both addresses', async t => {
+  const { repo, env, scope, review, stageRunner, cli, git } = await fixture(t);
+  const author = { task_id: 'startup', delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
+  const round = (id, previous_run_id) => review({ preparedContext: { scope, id, contextDigest: id, context: { ...author, previous_run_id } } });
+  const publish = async (runId, response) => (await prepareResponse({ repo, env, runId, response, reportPath: null })).publish();
+  const defect = { title: 'missing registration', file_path: 'app.js', line_start: 1, trigger_scenario: 'boot server',
+    expected_behavior: 'wire handler', observed_behavior: 'handler never registered', impact: 'service unavailable' };
+  const a = { ...defect, candidate_id: 'a', priority: 'P2' };
+  stageRunner.answer = { confirmed_findings: [a] };
+  const first = await round('round-1');
+  assert.equal(first.verdict.pass, false);
+  const original = first.response.blockers[0];
+  await publish('round-1', first.response);
+  // Priority changes the occurrence address without changing the defect or its trigger.
+  stageRunner.answer = { confirmed_findings: [a, { ...defect, candidate_id: 'b', priority: 'P1' }] };
+  const second = await round('round-2', 'round-1');
+  assert.equal(second.verdict.pass, false);
+  const clone = second.response.blockers.find(item => item.id !== original.id);
+  assert.ok(clone);
+  assert.equal(second.response.blockers.length, 2);
+  assert.equal(second.response.noProgress, 1);
+  await publish('round-2', second.response);
+  const deliveryId = newDeliveryId();
+  await deliveryStore(repo, env).save({ ...scope, ref: git('symbolic-ref', 'HEAD').toString().trim(), context: author,
+    id: deliveryId, state: 'NEEDS_FIX', runId: 'round-2' });
+  const evidence = [{ path: 'app.js', line: 1, quote: 'register(app)' }];
+  const dispute = cli(['dispute', deliveryId, original.id, '--evidence', '-'], {
+    observation: 'The current entry invokes register', counterfact: 'Omitting registration would break the boot contract', evidence });
+  assert.equal(dispute.state, 'RECEIVED');
+  const objection_answers = [{ objection_id: dispute.receipt.id, objection_hash: dispute.receipt.hash, status: 'overturned',
+    checked_fact: 'Execution of the exported startup callback always calls register(app).',
+    reason: 'No condition skips this invocation, disproving the claimed absent call.', evidence }];
+  stageRunner.answer = { objection_answers, prior_checks: [{ finding_id: clone.id, status: 'still_present', evidence: 'app.js:1 register(app)' }] };
+  const conflict = await round('third', 'round-2');
+  assert.equal(conflict.verdict.pass, false);
+  assert.match(conflict.verdict.reasons.join(), /OBJECTION_CONFLICT/);
+  assert.doesNotMatch(conflict.verdict.reasons.join(), /OBJECTION_UPHELD/);
+  assert.deepEqual(conflict.response.pendingRechecks.map(row => row.id), [clone.id]);
+  assert.deepEqual(conflict.response.actions, ['RESUME']);
+  stageRunner.answer = { objection_answers };
+  const settled = await round('fourth', 'round-2');
+  assert.equal(settled.verdict.pass, true, settled.verdict.reasons.join());
+  assert.doesNotMatch(settled.verdict.reasons.join(), /OBJECTION_UPHELD/);
+  assert.deepEqual(settled.response.blockers, []);
+  assert.deepEqual(settled.response.history.map(row => row.id).sort(), [clone.id, original.id].sort());
+  assert.ok(settled.response.history.every(row => row.status === 'overturned' && row.evidence === dispute.receipt.hash));
+  assert.equal(settled.response.stopAutomatic, false);
+  assert.equal((await round('fourth', 'round-2')).journal.hit, true);
+});
+
 test('Given a disputed BLOCK, When the verifier ignores it and synthesis passes, Then the decision is refused and only the answered retry may proceed', async t => {
-  const { repo, env, review, calls, cli, stageRunner } = await fixture(t);
+  const { repo, env, review, calls, cli, stageRunner, git, scope } = await fixture(t);
   stageRunner.answer = { confirmed_findings: [{ candidate_id: 'a', title: 'missing registration', file_path: 'app.js', trigger_scenario: 'boot server', expected_behavior: 'wire handler', observed_behavior: 'handler never registered', impact: 'service unavailable' }] };
   const first = await review();
   assert.equal(first.verdict.pass, false);
@@ -255,7 +353,8 @@ test('Given a disputed BLOCK, When the verifier ignores it and synthesis passes,
   assert.equal(cli(['result', runId]).blockers[0].id, blocker.id);
   const evidence = [{ path: 'app.js', line: 1, quote: 'register(app)' }];
   const deliveryId = newDeliveryId();
-  await deliveryStore(repo, env).save({ id: deliveryId, state: 'NEEDS_FIX', runId });
+  await deliveryStore(repo, env).save({ ...scope, ref: git('symbolic-ref', 'HEAD').toString().trim(), context: { task_id: first.response.taskId },
+    id: deliveryId, state: 'NEEDS_FIX', runId });
   const dispute = cli(['dispute', deliveryId, blocker.id, '--evidence', '-'], { observation: 'The current entry invokes register', counterfact: 'Omitting registration would break the boot contract', evidence });
   assert.equal(dispute.state, 'RECEIVED');
   assert.equal(dispute.deliveryId, deliveryId);
@@ -347,6 +446,10 @@ test('Given a prior finding, When a verifier cites an absent line, Then a claime
   assert.equal(second.verdict.pass, false);
   assert.equal(second.response.history[0].status, 'not_rechecked');
   assert.equal(second.response.blockers[0].status, 'introduced_by_fix');
+  stageRunner.answer = { prior_checks: [{ finding_id, status: 'overturned', evidence: 'app.js:1 trust me' }] };
+  const forged = await review({ preparedContext: { scope, context, id: 'three', contextDigest: 'forged' } });
+  assert.equal(forged.response.history[0].status, 'not_rechecked');
+  assert.equal(forged.response.pendingRechecks[0].id, finding_id);
 });
 
 test('Given an executor failure before synthesis, When the author requests the result, Then a procedural response explains what did not run', async t => {
@@ -433,45 +536,4 @@ test('Given a real prepared host preview, When Scout finishes, Then stdout is on
   assert.deepEqual(result.scout.reviewed_paths, ['app.js']);
   assert.deepEqual(calls.map(c => c.name), ['ContextScout']);
   assert.doesNotMatch(log, /review: (?:PASS|report )/);
-});
-
-test('Given a clone of a disputed finding in the previous round, When the objection is overturned and the verifier rechecks the clone as still present, Then the clone is settled and the review passes instead of escalating', async t => {
-  const { repo, env, scope, review, stageRunner, cli } = await fixture(t);
-  const task_id = 'startup';
-  const author = { task_id, delivery: 'partial', intent: { status: 'unknown', reason: 'unspecified' } };
-  const defect = { title: 'missing registration', file_path: 'app.js', line_start: 1,
-    expected_behavior: 'wire handler', observed_behavior: 'handler never registered', impact: 'service unavailable' };
-  stageRunner.answer = { confirmed_findings: [{ ...defect, candidate_id: 'a', trigger_scenario: 'boot server' }] };
-  const first = await review({ preparedContext: { scope, context: author, id: 'one', contextDigest: 'a' } });
-  assert.equal(first.verdict.pass, false);
-  const original = first.response.blockers[0];
-  (await prepareResponse({ repo, env, runId: 'round-1', response: first.response, reportPath: 'r1.md' })).publish();
-  // A later round confirms the same defect afresh: a clone under a new id.
-  stageRunner.answer = { confirmed_findings: [{ ...defect, candidate_id: 'b', trigger_scenario: 'boot the server' }] };
-  const second = await review({ preparedContext: { scope, context: { ...author, previous_run_id: 'round-1' }, id: 'two', contextDigest: 'b' } });
-  assert.equal(second.verdict.pass, false);
-  const clone = second.response.blockers.find(item => item.id !== original.id);
-  assert.ok(clone, 'the re-confirmed defect carries a clone id');
-  const previousResponse = { ...second.response, blockers: [original, clone], noProgress: 1, stopAutomatic: true };
-  (await prepareResponse({ repo, env, runId: 'round-2', response: previousResponse, reportPath: 'r2.md' })).publish();
-  const deliveryId = newDeliveryId();
-  await deliveryStore(repo, env).save({ id: deliveryId, state: 'NEEDS_FIX', runId: 'round-2' });
-  const evidence = [{ path: 'app.js', line: 1, quote: 'register(app)' }];
-  const dispute = cli(['dispute', deliveryId, original.id, '--evidence', '-'], {
-    observation: 'The current entry invokes register', counterfact: 'Omitting registration would break the boot contract', evidence });
-  assert.equal(dispute.state, 'RECEIVED');
-  const answer = { objection_id: dispute.receipt.id, objection_hash: dispute.receipt.hash, status: 'overturned',
-    checked_fact: 'Execution of the exported startup callback always calls register(app).',
-    reason: 'No condition skips this invocation, disproving the claimed absent call.', evidence };
-  stageRunner.answer = {
-    prior_checks: [{ finding_id: clone.id, status: 'still_present', evidence: 'app.js:1 register(app)' }],
-    objection_answers: [answer],
-  };
-  const settled = await review({ preparedContext: { scope, context: { ...author, previous_run_id: 'round-2' }, id: 'three', contextDigest: 'c' } });
-  assert.equal(settled.verdict.pass, true, settled.verdict.reasons.join('; '));
-  assert.doesNotMatch(settled.verdict.reasons.join(' '), /OBJECTION_UPHELD/u);
-  assert.deepEqual(settled.response.blockers, []);
-  assert.deepEqual(settled.response.history.map(row => row.id).sort(), [clone.id, original.id].sort());
-  assert.ok(settled.response.history.every(row => row.status === 'fixed'), JSON.stringify(settled.response.history));
-  assert.equal(settled.response.stopAutomatic, false);
 });

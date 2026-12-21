@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reviewResponse, appendDecisionReport, overturnedFindings, sameFindingEssence } from '../src/domain/review-response.mjs';
+import { reviewResponse, appendDecisionReport } from '../src/domain/review-response.mjs';
+import { settleFindings, settlementAnswers } from '../src/domain/finding-settlement.mjs';
+
+test('Given a merge snapshot, When the response is built, Then mergeHead is carried only for merges', () => {
+  const merged = reviewResponse({ ...input, mergeHead: 'a'.repeat(40) });
+  assert.equal(merged.mergeHead, 'a'.repeat(40));
+  assert.equal(Object.hasOwn(reviewResponse(input), 'mergeHead'), false);
+});
 
 const finding = {
   candidate_id: 'g7', file_path: 'settings.go', line_start: 4, title: 'setting ignored', symbol: 'readSettings',
@@ -79,39 +86,66 @@ test('Given a reasoned rejection or affirmation, When the source is missing from
   assert.deepEqual(response.blockers[0].paths, ['settings.go']);
 });
 
-test('Given a clone of a disputed finding confirmed in an earlier round, When the objection is overturned, Then the clone is settled instead of still present and the loop does not escalate', () => {
+test('Given a linked finding occurrence, When a later objection overturns it, Then its legacy cause key still settles the identical duplicate', () => {
   const first = reviewResponse(input);
   const original = first.blockers[0];
-  // The clone: same path, line, symbol and problem, reworded trigger, so a new id.
-  const clone = reviewResponse({ ...input, confirmed: [{ rule: 'finding', item: { ...finding, candidate_id: 'g19', trigger_scenario: 'load saved sales setting' } }] }).blockers[0];
-  assert.notEqual(clone.id, original.id);
-  assert.equal(sameFindingEssence(original, clone), true);
-  const previous = { ...first, blockers: [original, clone], pendingRechecks: [], noProgress: 1, round: 2 };
-  const objections = [{ id: 'O-clone', hash: 'test', findingId: original.id, finding: original }];
-  const answers = [{ objection_id: 'O-clone', status: 'overturned' }];
-  assert.deepEqual(overturnedFindings(objections, answers).map(row => row.objectionId), ['O-clone']);
-  const pass = { pass: true, verdict: 'PASS', verdictClass: 'PASS', reasons: [] };
-  const rechecks = [{ finding_id: clone.id, status: 'still_present', evidence: 'settings.go:4 reads plan_ids' }];
-  const settled = reviewResponse({ ...input, verdict: pass, confirmed: [], previous, treeOid: 'tree-b', objections, answers, rechecks });
-  assert.deepEqual(settled.blockers, [], 'neither the original nor its clone is carried as a blocker');
-  assert.deepEqual(settled.history.map(row => row.status), ['fixed', 'fixed']);
-  assert.deepEqual(settled.pendingRechecks, []);
-  assert.equal(settled.noProgress, 0);
-  assert.equal(settled.stopAutomatic, false);
-  assert.deepEqual(settled.actions.filter(action => action === 'ESCALATE'), []);
-  // Without the overturned answer the same recheck keeps the clone still present.
-  const open = reviewResponse({ ...input, verdict: pass, confirmed: [], previous, treeOid: 'tree-b', objections, answers: [], rechecks });
-  assert.equal(open.blockers.find(item => item.id === clone.id)?.status, 'still_present');
-  assert.equal(open.history.find(row => row.id === clone.id)?.status, 'still_present');
+  assert.notEqual(original.id, original.legacyId);
+  const linked = reviewResponse({ ...input, previous: first, treeOid: 'tree-b', links: new Map([[finding, original.id]]) });
+  const row = linked.blockers[0];
+  assert.equal(row.id, original.id);
+  assert.equal(row.legacyId, original.legacyId, 'a linked occurrence keeps the cause key used by settlement');
+  const snapshot = { repoIdentity: 'settings', treeOid: 'a'.repeat(40), headOid: 'b'.repeat(40) };
+  const duplicate = { ...row, id: 'F-duplicate', legacyId: original.legacyId };
+  const objection = { ...snapshot, id: 'O-one', hash: 'c'.repeat(64), findingId: row.id, finding: { ...original } };
+  const answers = settlementAnswers({
+    previous: { ...snapshot, blockers: [row, duplicate] },
+    objections: [objection],
+    validated: [{ findingId: row.id, status: 'overturned', receipt: objection.hash }],
+  });
+  assert.deepEqual(answers.map(answer => answer.findingId), [row.id, 'F-duplicate']);
 });
 
-test('Given findings at another path, line or problem, When essence is compared, Then a nearby defect is not the same finding', () => {
-  const base = reviewResponse(input).blockers[0];
-  assert.equal(sameFindingEssence(base, { ...base, line: 99 }), false);
-  assert.equal(sameFindingEssence(base, { ...base, paths: ['other.go'] }), false);
-  assert.equal(sameFindingEssence(base, { ...base, observed: 'unrelated completely different failure mode in billing totals', expected: 'totals must reconcile nightly', trigger: 'run the nightly billing job', impact: 'invoices disagree' }), false);
-  assert.equal(sameFindingEssence(base, null), false);
-  assert.equal(sameFindingEssence(null, base), false);
+function disputedPair(first, other, { checks = [], validated = true } = {}) {
+  const [original, clone] = [first, other].map(item => reviewResponse({ ...input, confirmed: [{ rule: 'finding', item }] }).blockers[0]);
+  assert.notEqual(clone.id, original.id);
+  const snapshot = { repoIdentity: 'settings', treeOid: 'a'.repeat(40), headOid: 'b'.repeat(40) };
+  const previous = { ...snapshot, blockers: [original, clone], pendingRechecks: [], noProgress: 1, round: 2 };
+  const objections = [{ ...snapshot, id: 'O-clone', hash: 'c'.repeat(64), findingId: original.id, finding: original }];
+  const settlement = settleFindings({ previous, questions: { objections },
+    validated: validated ? [{ findingId: original.id, status: 'overturned', receipt: objections[0].hash }] : [],
+    checks: checks.map(check => ({ ...check, finding_id: clone.id })) });
+  const pass = !settlement.reasons.length;
+  const response = reviewResponse({ ...snapshot, previous, objections, rechecks: settlement.rechecks,
+    verdict: { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons: settlement.reasons } });
+  return { original, clone, response };
+}
+
+const liveCopy = { status: 'still_present', evidence: 'settings.go:4 reads plan_ids' };
+
+test('Given findings at another path, line or problem, When the original is overturned, Then the nearby defect remains live', () => {
+  const from = { ...finding, title: 'edge.from ignored', observed_behavior: 'reads edge.from without validation' };
+  for (const change of [{ title: 'edge.to ignored' }, { observed_behavior: 'reads edge.to without validation' },
+    { line_start: 99 }, { file_path: 'other.go' }, { trigger_scenario: 'load saved sales setting' },
+    { observed_behavior: 'billing totals do not reconcile', expected_behavior: 'totals must reconcile nightly',
+      trigger_scenario: 'run the nightly billing job', impact: 'invoices disagree' }]) {
+    const { clone, response } = disputedPair(from, { ...from, ...change }, { checks: [liveCopy] });
+    assert.deepEqual(response.blockers.map(row => row.id), [clone.id], JSON.stringify(change));
+    assert.deepEqual(response.history.map(row => row.status), ['overturned', 'still_present']);
+  }
+});
+
+test('Given distinct addresses for one defect, When a checked objection settles it, Then both histories close without escalation', () => {
+  const copy = { ...finding, candidate_id: 'g19', priority: 'P1' };
+  const { response } = disputedPair(finding, copy);
+  assert.deepEqual(response.blockers, []);
+  assert.deepEqual(response.history.map(row => row.status), ['overturned', 'overturned']);
+  assert.deepEqual(response.pendingRechecks, []);
+  assert.equal(response.noProgress, 0);
+  assert.equal(response.stopAutomatic, false);
+  assert.equal(response.actions.includes('ESCALATE'), false);
+  const { clone, response: open } = disputedPair(finding, copy, { validated: false, checks: [liveCopy] });
+  assert.equal(open.blockers.find(item => item.id === clone.id)?.status, 'still_present');
+  assert.equal(open.history.find(row => row.id === clone.id)?.status, 'still_present');
 });
 
 test('Given zero observations and maintenance counterevidence, When the response is rendered, Then values, triage and cited facts all survive', () => {

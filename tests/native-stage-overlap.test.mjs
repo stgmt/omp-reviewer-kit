@@ -9,6 +9,89 @@ import { createStageRunner } from '../src/native/task-engine.mjs';
 import { runStagePipeline } from '../src/native/stage-pipeline.mjs';
 import { createStubEngine } from './support/stage-fixtures.mjs';
 
+test('Given identical inputs, when a warm scan adds a mandatory group, then a cold PASS cannot waive its inspection', async t => {
+  const repo = await mkdtemp(path.join(tmpdir(), 'kit-cold-scan-'));
+  const journal = await mkdtemp(path.join(tmpdir(), 'kit-warm-journal-'));
+  for (const dir of [repo, journal]) t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const env = { ...process.env, OMP_REVIEW_KIT_JOURNAL_DIR: journal, OMP_REVIEW_KIT_MAINTAINABILITY: 'block',
+    OMP_REVIEW_KIT_COMPAT: 'off', OMP_REVIEW_KIT_CONTRACT: 'off', OMP_REVIEW_KIT_REUSE: 'off', OMP_REVIEW_KIT_LANES: 'correctness' };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[key];
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env });
+  git('init', '-q');
+  await writeFile(path.join(repo, 'dispatch.mjs'), ['first', 'second', 'third', 'fourth'].map((name, i) =>
+    `export function ${name}(account, order, receipt, token) { return order + receipt + ${i}; }\n`).join(''));
+  git('add', 'dispatch.mjs');
+  const calls = [];
+  const stageRunner = { async run(agent, name) {
+    calls.push(name);
+    if (name === 'Synthesis') return { result: { exitCode: 0, extractedToolData: { yield: [{ status: 'success', data: 'REVIEW_RESULT=PASS' }] } } };
+    const data = name === 'ContextScout' ? { test_harness: 'present' }
+      : name === 'Maintainability' ? { candidates: [{ candidate_id: 'dispatch', decision: 'confirmed', priority: 'P2',
+        forwarding_only: false, stated_cost: 'All four fee formulas must change together', file_path: 'dispatch.mjs', line_start: 1 }] }
+        : { lane: 'correctness', candidates: [] };
+    return { evidence: { agent, data, structuredStatus: 'valid', exitCode: 0, aborted: false } };
+  } };
+  let time = Date.now();
+  const inspect = tick => runNativeReview({ repo, parentDir: tmpdir(), kitRoot: process.cwd(), env, stageRunner, now: () => time += tick });
+  const cold = await inspect(10000);
+  assert.ok(!calls.includes('Maintainability'));
+  assert.equal(cold.verdict.pass, true, cold.verdict.reasons.join());
+  calls.length = 0;
+  const warm = await inspect(1);
+  assert.notEqual(warm.journal.key, cold.journal.key);
+  assert.equal(warm.journal.hit, false);
+  assert.ok(calls.includes('Maintainability'));
+  assert.equal(warm.verdict.pass, false, 'newly confirmed cost cannot be waived by the cold PASS');
+  assert.match(warm.verdict.reasons.join(), /confirmed 1 maintainability/);
+  calls.length = 0;
+  assert.equal((await inspect(2)).journal.hit, true);
+  assert.deepEqual(calls, []);
+});
+
+test('Given cancellation after bind, when either native slot starts a task, then neither reaches TaskTool', async () => {
+  const stub = createStubEngine({ execute: async () => assert.fail('cancelled call reached the provider') });
+  let checks = 0;
+  const runner = await createStageRunner({ cwd: process.cwd(), kitRoot: process.cwd(), loadEngine: async () => stub.engine,
+    beforeStage: async () => { checks++; throw new Error('CANCEL_REQUESTED'); } });
+  for (const slot of [runner, await runner.parallelSlot()]) await assert.rejects(slot.run('reviewer-kit', 'Synthesis', 'task'), /CANCEL_REQUESTED/);
+  assert.equal(checks, 2);
+  assert.equal(stub.abortSignals.length, 0);
+});
+
+test('Given cancellation during two silent native calls, when the delivery check fails, then abort both without retry or journal writes', async () => {
+  const calls = [], writes = [];
+  const stub = createStubEngine({ execute: async (_, { name }) => {
+    calls.push(name);
+    return new Promise(() => {}); // no progress and no response even to abort
+  } });
+  const beforeStage = async () => {};
+  let probes = 0;
+  beforeStage.checkActive = async () => {
+    probes++;
+    if (calls.length === 2) throw new Error('CANCEL_REQUESTED');
+  };
+  const runner = await createStageRunner({ cwd: process.cwd(), kitRoot: process.cwd(), loadEngine: async () => stub.engine,
+    beforeStage, stageTimeoutMs: 6000 });
+  const steps = ['one', 'two', 'next'].map(id => ({ id, agent: id, name: id, task: id, dependsOn: id === 'next' ? ['one'] : [] }));
+  const journal = { key: 'root', read: () => null, write: id => writes.push(id) };
+  await assert.rejects(runStagePipeline({ runner, steps, journal }), /CANCEL_REQUESTED/);
+  assert.equal(probes, 1);
+  assert.deepEqual(calls, ['one', 'two']);
+  assert.deepEqual(stub.abortSignals.map(signal => signal.aborted), [true, true]);
+  for (const signal of stub.abortSignals) assert.equal(signal.reason.message, 'CANCEL_REQUESTED');
+  assert.deepEqual(writes, []);
+});
+
+test('Given cancellation during synthesis with no batch signal, when TaskTool is silent, then stop waiting without a timeout verdict', async () => {
+  const stub = createStubEngine({ execute: async () => new Promise(() => {}) });
+  const beforeStage = async () => {};
+  beforeStage.checkActive = async () => { throw new Error('CANCEL_REQUESTED'); };
+  const runner = await createStageRunner({ cwd: process.cwd(), kitRoot: process.cwd(), loadEngine: async () => stub.engine,
+    beforeStage, stageTimeoutMs: 6000 });
+  await assert.rejects(runner.run('reviewer-kit', 'Synthesis', 'task'), /CANCEL_REQUESTED/);
+  assert.deepEqual(stub.abortSignals.map(signal => signal.aborted), [true]);
+});
+
 test('Given a fatal 429 in one slot, When the sibling is in flight, Then cancel it without retry, journal pollution or dispatching a dependent', async () => {
   const writes = [];
   let reject;

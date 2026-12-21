@@ -10,6 +10,8 @@
 
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { canonicalFieldPath, canonicalMeasurementUnit } from '../domain/review-assertions.mjs';
+import { validateAssertionAnchor } from '../native/evidence/assertion-anchor.mjs';
 
 import {
   EVIDENCE_DIR,
@@ -22,6 +24,31 @@ import {
 } from '../native/evidence/manifest.mjs';
 
 const MANIFEST_NAME = 'manifest.json';
+
+// Only prose bullets beside structured measurements are explanatory. Keep
+// declarations, quoted source, fences, headings and observation bytes exact.
+function withoutExplanations(evidence) {
+  const rows = new Set(evidence.sections.flatMap(section => section.observations.map(item => item.line)));
+  let afterRow = false, fence = null;
+  return evidence.records.split(/\r?\n/u).filter((line, index) => {
+    const marker = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (marker && !fence) fence = marker;
+    else if (marker && fence && marker.startsWith(fence) && line.trim() === marker) fence = null;
+    if (afterRow && !fence && !/[`{}=<>]/u.test(line)
+      && !/^[-*] тип поведения\s*:/iu.test(line)
+      && (/^[-*] \p{L}[\p{L}.-]*\s+\p{L}/u.test(line) || /^(?:[-*] )?(?:note|explanation|пояснение):\s+\p{L}/iu.test(line))) return false;
+    afterRow = !fence && rows.has(index + 1);
+    return true;
+  }).join('\n');
+}
+
+export function explanationOnly(before, after) {
+  if (before.status !== 'valid' || after.status !== 'valid' || before.sha256 === after.sha256) return false;
+  if (JSON.stringify({ ...before.manifest, sha256: after.sha256 }) !== JSON.stringify(after.manifest)) return false;
+  if (before.records.replaceAll('\r\n', '\n') === after.records.replaceAll('\r\n', '\n')) return false;
+  return withoutExplanations(before) === withoutExplanations(after);
+}
+
 // The one reason a blocker can be unprovable from its own text: the review did not say what to
 // measure, so no record can settle it and no row template can be written.
 const NO_IDENTITY = 'obligation carries no measurement identity';
@@ -89,7 +116,7 @@ function templateBehavior(result, measurement) {
 }
 
 /**
- * One JSONL row, on one line, ready to be pasted into a records section. The shape is the one the
+ * Hypothetical JSONL for shape simulation only, never a measurement. The shape is the one the
  * matcher reads: internal-test needs the test name, a PASS outcome and typed assertion values;
  * deployment-execution needs the executed flag, the fake's name and the effect; external-provider
  * needs a live observation with a 2xx status and the field at the row's top level.
@@ -120,8 +147,7 @@ function recordTemplate({ behavior, measurement, blocker }) {
       effect: { [field]: expected },
     });
   }
-  // A provider identity is not part of the measurement identity the review reports, so the row
-  // keeps the placeholder the author fills in. The measured field is always written from the
+  // Older reviews may lack the provider identity. The measured field is always written from the
   // obligation: `http_status` is a real measured field the matcher reads, so a row that pinned it
   // to 200 would assert a value nobody measured and hide the one the check asks for.
   const wire = {
@@ -254,8 +280,49 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
     };
   }
 
-  const sections = buildRecordIndex(recordsText, manifest);
+  return { ...checkRows({ subjects, sections: buildRecordIndex(recordsText, manifest), recordsText, records, manifest, lint }),
+    manifestDigest: sha256(JSON.stringify(manifest)) };
+}
+
+// Reuse the host's composed section identities. Re-parsing concatenated Markdown
+// can change the section numbers and drop bindings from the original manifests.
+export function checkAdmittedEvidence({ evidence, blockers, sources }) {
+  const { records, manifest, sections, provenance } = evidence;
+  return checkRows({ subjects: blockers, sections, recordsText: records, manifest, sources,
+    records: { sha256: evidence.sha256 }, lint: lintRecords(records), provenance });
+}
+
+// Only a named local test identifies a run here. In particular a service name
+// alone cannot establish that two observations belong to one provider request.
+// Simulate the shape separately from the evidence; return question IDs only.
+function compatibleGroups(candidates) {
+  const runs = new Map();
+  for (const { check, measurement } of candidates) {
+    if (check.behavior_kind !== 'internal-test' || !check.test_name || !check.record_id) continue;
+    const key = JSON.stringify([check.test_path, check.test_name, check.record_id, check.scenario,
+      canonicalMeasurementUnit(check.unit, check.test_path), measurement.provider, measurement.runId]);
+    if (!runs.has(key)) runs.set(key, []);
+    runs.get(key).push(check);
+  }
+  const groups = [];
+  for (const checks of runs.values()) {
+    if (checks.length < 2) continue;
+    const { scenario, unit, test_name } = checks[0];
+    const fields = checks.map(c => [canonicalFieldPath(c.field), typedExpected(c.expected, c.value_type)]);
+    if (new Set(fields.map(([field]) => field)).size !== fields.length) continue;
+    const shape = { scenario, unit, test_name, outcome: 'PASS', assertions: Object.fromEntries(fields) };
+    const records = `## Shape\nBehavior: internal-test\n${JSON.stringify(shape)}\n`;
+    const sections = buildRecordIndex(records, {});
+    if (checks.every(c => reconcileAcrossSections({ ...c, record_id: sections[0].id }, { sections, records }).verdict === 'ok')) {
+      groups.push(checks.map(c => c.id));
+    }
+  }
+  return groups;
+}
+
+function checkRows({ subjects, sections, recordsText, records, manifest, lint, sources, provenance }) {
   const obligations = [];
+  const candidates = [];
   const templates = [];
   const templated = new Set();
   let proven = 0;
@@ -288,21 +355,43 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
       value_type: measurement.valueType ?? null,
       test_name: measurement.testName ?? null,
       behavior_kind: measurement.behavior ?? null,
+      ...(measurement.provider ? { provider: measurement.provider } : {}),
       expected: blocker.expected,
       observed: blocker.observed,
       // Carry the agent's own reason into the recheck. The matcher preserves a non-empty model
       // reason for a gap it merely confirms, and supplies its own concrete reason when none was
       // given; a conflict or a matched row still replaces it with the measured diagnostic.
-      reason: blocker.impact ?? blocker.reason ?? blocker.observed,
+      reason: sources ? '' : blocker.impact ?? blocker.reason ?? blocker.observed,
       // The gate re-derives every "not proven" from the records; only a contradiction is worth
       // carrying into the recheck, and any other disposition stays a gap to be measured.
-      verdict: blocker.disposition === 'conflict' ? 'conflict' : 'not_proven',
+      verdict: !sources && blocker.disposition === 'conflict' ? 'conflict' : 'not_proven',
       test_path: Array.isArray(blocker.paths) ? blocker.paths[0] : undefined,
       test_line: blocker.line,
       // Without these the matcher cannot know a check asks for more than one
       // field and would call a single matching row a proof.
       ...(Array.isArray(measurement.missingFields) ? { missing_fields: measurement.missingFields } : {}),
     };
+    if (sources) {
+      // The host gate validates an assertion anchor only for an internal-test
+      // obligation. External-provider and deployment-execution citations are
+      // reconciled against their measured records, not required to be assertions.
+      const internal = normalizeBehaviorKind(check.behavior_kind) === 'internal-test';
+      const source = sources.get(check.test_path);
+      const anchor = internal
+        ? source && validateAssertionAnchor({ source, testPath: check.test_path, testLine: check.test_line,
+          scenario: check.scenario, valueType: check.value_type,
+          testName: check.test_name, field: check.field, expected: check.expected })
+        : { ok: true };
+      const missingIdentity = (check.behavior_kind === 'external-provider' && !check.provider)
+        || (check.behavior_kind === 'internal-test' && !check.test_name);
+      if (!anchor?.ok || missingIdentity) {
+        missing += 1;
+        uncheckable += 1;
+        obligations.push({ id, status: 'uncheckable', section: null,
+          reason: missingIdentity ? NO_IDENTITY : anchor?.reason ?? 'staged assertion unavailable' });
+        continue;
+      }
+    }
     let result;
     try {
       result = reconcileAcrossSections(check, { sections, records: recordsText });
@@ -322,6 +411,8 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
       status,
       reason: typeof result?.reason === 'string' ? result.reason : null,
       section: result?.record_id ?? null,
+      ...(sources ? { observed: status === 'not_proven' ? null : result.observed,
+        source: provenance === 'mixed' ? (result.behavior_kind === 'external-provider' ? 'base' : 'staged') : provenance } : {}),
     };
     if (status === 'proven') {
       proven += 1;
@@ -329,6 +420,11 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
       continue;
     }
     missing += 1;
+    if (sources) {
+      if (status === 'not_proven') candidates.push({ check, measurement });
+      obligations.push(obligation);
+      continue;
+    }
     const template = recordTemplate({
       behavior: templateBehavior(result, measurement),
       measurement,
@@ -348,7 +444,7 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
     else obligation.templateUnavailable = simulated.reason;
     // The same question asked twice gets one row: a template is keyed by the identity that decides
     // whether the matcher can apply it at all.
-    const key = JSON.stringify([measurement.scenario ?? null, measurement.field, measurement.unit ?? null]);
+    const key = JSON.stringify([behavior, check.test_path, check.value_type, check.record_id, template]);
     if (obligation.template && !templated.has(key)) {
       templated.add(key);
       templates.push({
@@ -363,6 +459,7 @@ export async function checkEvidence({ repo, env = process.env, blockers = [], re
 
   return {
     ok: missing === 0,
+    ...(sources ? { groups: compatibleGroups(candidates) } : {}),
     records,
     obligations,
     proven,

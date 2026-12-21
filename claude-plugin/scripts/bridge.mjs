@@ -279,7 +279,8 @@ export async function readHookInput(stdin = process.stdin, timeoutMs = STDIN_TIM
 export async function guard({ input = {}, cwd, env = process.env, out = console.log, load = loadGuard } = {}) {
   const command = input?.tool_input?.command;
   // Cheap filter first: most Bash calls are not commits and must not pay for loading the plugin.
-  if (typeof command !== 'string' || !/\bgit(?:\.exe)?\b/i.test(command) || !/\bcommit\b/i.test(command)) return EXIT.ok;
+  if (typeof command !== 'string' || !/\bgit(?:\.exe)?\b/i.test(command)
+      || !/\bcommit\b/i.test(command) && !/\b(?:merge|pull)\b/i.test(command)) return EXIT.ok;
   try {
     const plugin = findPlugin(env, ompCommandOf(env), () => ({ status: 1, stdout: '', stderr: '' }));
     const loaded = plugin ? await load(plugin) : null;

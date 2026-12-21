@@ -8,7 +8,8 @@ import path from 'node:path';
 import { classifyChangedPaths, reviewProfileFor, riskLanesFor } from '../domain/file-class.mjs';
 import { sanitizePromptToken } from '../domain/prompt-token.mjs';
 import { isTestPath } from '../domain/suspicion-map.mjs';
-import { captureStagedIdentity, runStagedGit } from '../infra/git-index-identity.mjs';
+import { captureStagedIdentity, isGitOid, runStagedGit } from '../infra/git-index-identity.mjs';
+import { StagedTree } from '../infra/staged-tree.mjs';
 import { loadCanonicalVendoredFiles } from '../infra/vendored-kit-files.mjs';
 import { isGeneratedPath } from './maintainability/group.mjs';
 
@@ -27,8 +28,8 @@ function rejectReserved(file) {
 }
 
 /** Recorded tree modes and the reserved path check, including paths unchanged by this commit. */
-async function stagedModes({ repo, treeOid }, env) {
-  const out = await runStagedGit(repo, env, ['ls-tree', '-r', '-t', '-z', treeOid]);
+async function stagedModes(tree) {
+  const out = await tree.run(['ls-tree', '-r', '-t', '-z', tree.treeOid]);
   const modes = new Map();
   for (const record of out.toString('utf8').split('\0')) {
     const tab = record.indexOf('\t');
@@ -49,13 +50,13 @@ async function stagedModes({ repo, treeOid }, env) {
  * @param {NodeJS.ProcessEnv} env
  * @returns {Promise<string[]>}
  */
-async function vendoredExemptions({ repo, treeOid }, env) {
-  const canonical = await loadCanonicalVendoredFiles({ env });
+async function vendoredExemptions(tree) {
+  const canonical = await loadCanonicalVendoredFiles({ env: tree.env });
   const exempt = [];
   for (const [target, content] of canonical) {
     let staged;
     try {
-      staged = (await runStagedGit(repo, env, ['show', `${treeOid}:${target}`])).toString('utf8');
+      staged = (await tree.run(['show', `${tree.treeOid}:${target}`])).toString('utf8');
     } catch {
       continue;
     }
@@ -66,7 +67,7 @@ async function vendoredExemptions({ repo, treeOid }, env) {
 
 /**
  * @typedef {{
- *   repo: string, headOid: string|null, baseTreeOid: string, treeOid: string,
+ *   repo: string, headOid: string|null, mergeHead?: string, baseTreeOid: string, treeOid: string,
  *   paths: readonly string[], excludedPaths: readonly string[],
  * }} StagedScope
  */
@@ -82,10 +83,44 @@ function frozenAttributes(env, treeOid) {
   return { ...env, GIT_ATTR_SOURCE: treeOid };
 }
 
+// Git keeps MERGE_HEAD in the individual worktree. Only an absent file means
+// an ordinary commit. A tag supplied to merge is peeled to the actual parent.
+async function mergeField(identity, env) {
+  const file = (await runStagedGit(identity.repo, env, ['rev-parse', '--git-path', 'MERGE_HEAD'])).toString().trimEnd();
+  let contents;
+  try {
+    contents = await readFile(path.resolve(identity.repo, file), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+  const rows = contents.replace(/\r?\n$/u, '').split(/\r?\n/u);
+  if (rows.length !== 1) throw new Error('UNSUPPORTED_MERGE: merge one branch at a time');
+  const [oid] = rows;
+  if (!identity.headOid || !isGitOid(oid) || oid.length !== identity.headOid.length) throw new Error('Invalid MERGE_HEAD');
+  const parent = (await runStagedGit(identity.repo, env, ['rev-parse', '--verify', `${oid}^{commit}`])).toString().trim();
+  if (!isGitOid(parent)) throw new Error('Git returned an invalid object ID');
+  if (parent === identity.headOid) throw new Error('Invalid MERGE_HEAD: same as HEAD');
+  if ((await runStagedGit(identity.repo, env, ['ls-files', '--unmerged', '-z'])).length) {
+    throw new Error('UNRESOLVED_CONFLICTS: resolve and stage all conflicts before committing the merge');
+  }
+  return { mergeHead: parent };
+}
+
+/** The staged identity plus the ordered merge parent, when a merge is in progress. */
+export async function captureMergeIdentity({ repo, env = process.env }) {
+  const headOid = await runStagedGit(repo, env, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    .then(out => out.toString().trim(), () => null);
+  const probe = { repo, headOid };
+  const field = await mergeField(probe, env);
+  const identity = await captureStagedIdentity({ repo, env });
+  return Object.freeze({ ...identity, ...field });
+}
+
 /** @returns {Promise<StagedScope>} */
 export async function captureStagedScope({ repo, env = process.env }) {
-  const identity = await captureStagedIdentity({ repo, env });
-  const excludedPaths = Object.freeze(await vendoredExemptions(identity, env));
+  const identity = await captureMergeIdentity({ repo, env });
+  const excludedPaths = Object.freeze(await vendoredExemptions(StagedTree.from({ repo: identity.repo, env, treeOid: identity.treeOid })));
   const names = await runStagedGit(identity.repo, frozenAttributes(env, identity.treeOid), [
     'diff', '--name-only', '--no-renames', '-z', ...diffArgs({ ...identity, excludedPaths }),
   ]);
@@ -234,6 +269,7 @@ export async function materializeStagedSnapshot({ repo, parentDir, env = process
       treeOid: scope.treeOid,
       baseTreeOid: scope.baseTreeOid,
       headOid: scope.headOid,
+      ...(scope.mergeHead ? { mergeHead: scope.mergeHead } : {}),
       diffHash,
       profile,
       lanes,
@@ -250,7 +286,8 @@ export async function materializeStagedSnapshot({ repo, parentDir, env = process
 }
 
 export async function stagedClasses(scope, env) {
-  return classifyChangedPaths(scope.paths, isTestPath, await stagedModes(scope, env));
+  return classifyChangedPaths(scope.paths, isTestPath,
+    await stagedModes(StagedTree.from({ repo: scope.repo, env, treeOid: scope.treeOid })));
 }
 
 /** Compare mirrors in the base and index with identical canonical ordering. */

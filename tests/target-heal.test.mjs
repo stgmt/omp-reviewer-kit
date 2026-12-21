@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -78,6 +79,8 @@ test('Given registered repositories that never installed the hook, lost their gi
     assert.deepEqual(summary.healed, []);
     assert.deepEqual(summary.pruned, [path.resolve(gone)]);
     assert.equal(summary.checked, 1, 'only the repository without a hook was inspected and left alone');
+    assert.equal(existsSync(path.join(bare, '.githooks', 'pre-commit')), false, 'a repository that never installed the hook is not set up by healing');
+    assert.equal(existsSync(path.join(bare, '.githooks', 'pre-merge-commit')), false);
     assert.equal(await readFile(ws.runnerOf(current), 'utf8'), STALE_RUNNER, 'the current repository is the caller\'s business');
     assert.deepEqual(await ws.registry.list(), [path.resolve(bare), path.resolve(current)]);
   } finally {
@@ -104,6 +107,30 @@ test('Given a repository with a foreign pre-commit hook, Then healing never touc
   } finally {
     await ws.cleanup();
   }
+});
+
+test('A concurrent repair between inspection and setup is not credited to this healing pass', async t => {
+  const ws = await workspace();
+  t.after(ws.cleanup);
+  const first = await ws.makeRepo('first');
+  const second = await ws.makeRepo('second');
+  for (const repo of [first, second]) {
+    await ws.registry.add(repo);
+    await ws.makeStale(repo);
+  }
+  const results = new Map();
+  const healing = new (class extends PluginInstallerService {
+    async setup(repo) {
+      if (repo === second) await ws.installer.setup(repo);
+      const result = await super.setup(repo);
+      results.set(repo, result.state);
+      return result;
+    }
+  })({ targetRegistry: ws.registry });
+  const summary = await healing.healTargets({ budgetMs: Infinity });
+  assert.equal(results.get(first), 'updated');
+  assert.equal(results.get(second), 'active');
+  assert.deepEqual(summary, { checked: 2, healed: [first], failed: [], pruned: [] });
 });
 
 test('Given a repair that reports failure or throws, Then the repository is listed as failed, not healed', async () => {

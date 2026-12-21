@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { isMainModule } from '../src/infra/main-module.mjs';
 import { isHookNewer } from '../src/domain/hook-template.mjs';
 import { compareRunnerVersions, pluginVersion, runnerVersionString } from '../src/domain/runner-version.mjs';
-import { PluginInstallerService } from '../src/application/installer-service.mjs';
+import { guardedHook, PluginInstallerService } from '../src/application/installer-service.mjs';
 import { isSkippedTarget } from '../src/domain/target-policy.mjs';
 import { FileTargetRegistry } from '../src/infra/target-registry.mjs';
 
@@ -50,15 +50,16 @@ export async function syncTarget(repo, { apply = false, source = root } = {}) {
   }
   // Copies being current says nothing about whether git runs them: core.hooksPath can point elsewhere.
   const installer = new PluginInstallerService();
-  let hook = await installer.assessHook(repo).catch(() => null);
-  // --apply repairs a stray core.hooksPath the way a session start does (setup), never anything else.
+  const assess = async () => guardedHook(await installer.assessHook(repo));
+  let hook = await assess();
+  // Use the installer for both entry points; it owns foreign-hook conflict checks.
   if (apply && hook?.kitExpected && !hook.effective) {
     await installer.setup(repo).catch(() => undefined);
-    hook = await installer.assessHook(repo).catch(() => hook);
+    hook = await assess();
   }
   const unreviewed = Boolean(hook?.kitExpected && !hook.effective);
   const copied = files.every((f) => f.state === 'ok' || f.state === 'updated' || f.state === 'newer');
-  return { repo, status: copied && !unreviewed ? 'synced' : 'drift', files, hook: hook ? { kind: hook.kind, effective: hook.effective, kitExpected: hook.kitExpected, hooksPath: hook.hooksPath } : null };
+  return { repo, status: copied && !unreviewed ? 'synced' : 'drift', files, hook: hook ? { name: path.basename(hook.hookPath), kind: hook.kind, effective: hook.effective, kitExpected: hook.kitExpected, hooksPath: hook.hooksPath } : null };
 }
 
 export async function loadTargets(argv, configPath) {
@@ -83,7 +84,7 @@ async function main() {
     const result = await syncTarget(repo, { apply });
     if (result.status === 'drift' || result.status === 'not-a-repo') drift += 1;
     const detail = result.files.map((f) => `${path.basename(f.file)}:${f.state}(${f.have ?? '-'}→${f.want})`).join(' ')
-      + (result.hook?.kitExpected && !result.hook.effective ? ` NOT-REVIEWED(git runs a ${result.hook.kind} pre-commit, core.hooksPath ${result.hook.hooksPath ?? 'unset'}; run /reviewer-kit:setup there)` : '');
+      + (result.hook?.kitExpected && !result.hook.effective ? ` NOT-REVIEWED(git runs a ${result.hook.kind} ${result.hook.name}, core.hooksPath ${result.hook.hooksPath ?? 'unset'}; run /reviewer-kit:setup there)` : '');
     console.log(`${result.status.padEnd(10)} ${repo} ${detail}`);
   }
   if (!apply && drift) console.log('\nRun with --apply to copy files, then commit each repository through its own review hook.');

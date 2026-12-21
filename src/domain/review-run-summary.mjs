@@ -10,6 +10,44 @@ export const RUN_STATES = ['running', ...TERMINAL_RUN_STATES];
 const MAX_COUNT_KEYS = 16;
 const ACTIONS = new Set(['FIX_CODE', 'ADD_TEST', 'ADD_EVIDENCE', 'SUBMIT_CONTEXT', 'DISPUTE', 'SPLIT_CHANGE', 'WAIT', 'RESUME', 'ESCALATE']);
 const countOrNull = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+export const hashOrNull = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value) ? value : null;
+
+const AUTHOR_REASONS = new Set([
+  'RESPONSE_MISSING', 'RESPONSE_UNREADABLE', 'BUN_UNAVAILABLE', 'RUNTIME_UNAVAILABLE',
+  'UNVERIFIED_COMMIT', 'GIT_REJECTED_AFTER_PASS', 'NO_REVIEW_RESPONSE', 'HEAD_CHANGED', 'INDEX_LOCK_WITHOUT_OWNER',
+  'HOOK_REQUIRED', 'NO_REVIEWABLE_CHANGES', 'NO_DELIVERY', 'PREVIOUS_VERSION_DELIVERY', 'DELIVERY_COMMITTED',
+  'DELIVERY_CLOSED', 'NO_SUCH_DELIVERY', 'AMBIGUOUS_DELIVERY', 'OPEN_DELIVERY', 'NO_COMPATIBLE_DELIVERY',
+  'AUTHORIZATION_REQUIRED', 'INVALID_CONTEXT', 'REVIEW_SCOPE_CHANGED', 'review-unit-too-large', 'STALE_OPERATION',
+  'DELIVERY_CHANGED', 'CANCELLED', 'CANCELLATION_REQUESTED', 'REVIEW_STALLED', 'REVIEW_INCOMPLETE',
+  'PENDING_DISPUTE', 'OBJECTION_CONFLICT',
+]);
+export const authorReason = value => value == null ? null : AUTHOR_REASONS.has(value) ? value : 'unknown';
+
+const JOURNAL_STATES = new Set(['hit', 'miss', 'off', 'unavailable', 'bypassed', 'rejected']);
+const STAGE_REASONS = new Set([
+  'failed', 'missing', 'waived',
+  'condition-false', 'verdict-journal', 'fix-round', 'evidence-only', 'not-applicable', 'stage-journal',
+  'evidence-cache', 'cache-miss', 'whole-run', 'synthesis', 'unconfirmed-claims', 'journal-off',
+  'journal-unavailable', 'no-readable-entry', 'schema-mismatch', 'identity-mismatch', 'invalid-entry',
+  'inputs-changed', 'agent-mismatch', 'incomplete-entry',
+]);
+const STAGE_ISSUES = new Set([
+  'timeout', 'yield-failed', 'invalid-marker', 'missing-result', 'aborted', 'exit-failed',
+  'incomplete', 'invalid-result', 'lane-mismatch', 'exit-unknown',
+]);
+
+// Count the host's observations only. Never copy input digests, stage ids or objection material.
+function executionCodes(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return {
+    journal: JOURNAL_STATES.has(value.journal) ? value.journal : null,
+    stages: Array.isArray(value.stages) ? value.stages.slice(0, 128).map(stage => ({
+      status: ['fresh', 'reused', 'not-started', 'not-planned'].includes(stage?.status) ? stage.status : 'unknown',
+      reason: STAGE_REASONS.has(stage?.reason) ? stage.reason : 'unknown',
+      issues: [...new Set(stringList(stage?.issues).filter(code => STAGE_ISSUES.has(code)))],
+    })) : [],
+  };
+}
 
 // A dependency contains source paths and symbols. Only counters and enumerated
 // reason codes cross the observation boundary, including on legacy record reads.
@@ -20,6 +58,59 @@ const INVALIDATIONS = new Set([
   'source_changed', 'consumer_changed', 'search_changed', 'negative_search_changed',
   'too_many_matches', 'dependency_scan_incomplete',
 ]);
+
+/**
+ * The block kinds a verdict can name, plus the fix-round jail value. The same words are the
+ * cause kinds of one verdict, so one set owns both fields: anything outside it is dropped at
+ * the record boundary instead of persisting a sentence a later reader cannot aggregate.
+ */
+export const BLOCK_KIND_SET = new Set([
+  'infrastructure', 'stage-missing', 'stage-invalid', 'evidence', 'finding', 'coverage',
+  'maintainability', 'full-review-required',
+]);
+
+/** The classes a provider error can be reduced to without persisting the error text itself. */
+export const FALLBACK_ERROR_CLASSES = new Set(['usage-limit', 'rate-limit', 'authentication', 'provider', 'unknown']);
+
+/**
+ * The class of one provider error, from its text only. The raw message can carry request ids
+ * and URLs, so the record keeps the class and never the sentence.
+ *
+ * @param {unknown} text
+ * @returns {'usage-limit'|'rate-limit'|'authentication'|'provider'|'unknown'|null}
+ */
+export function classifyFallbackError(text) {
+  if (typeof text !== 'string' || text.trim().length === 0) return null;
+  const flat = text.toLowerCase();
+  if (/usage limit|quota/.test(flat)) return 'usage-limit';
+  if (/429|rate.?limit|too many requests/.test(flat)) return 'rate-limit';
+  if (/401|403|unauthor|forbidden|authentication|invalid [^\n]{0,24}key/.test(flat)) return 'authentication';
+  if (/5\d\d|provider|timeout|timed out|connection|unavailable/.test(flat)) return 'provider';
+  return 'unknown';
+}
+
+/** Reasons `fixRoundEligibility` can refuse a delta round, kept as codes so a round can be aggregated. */
+const FIX_ELIGIBILITY_REASONS = new Set([
+  'preview', 'disabled', 'no-block', 'no-tree', 'evidence-open', 'unresolved', 'evidence-gate',
+  'empty-delta', 'evidence-path', 'tests-changed', 'outside-staged', 'too-many-paths', 'too-large',
+]);
+
+/**
+ * The eligibility observation of one round reduced to counted fields, or null when no delta
+ * question was asked. An unlisted reason reads `unknown`, never the writer's sentence.
+ *
+ * @param {object|null|undefined} value
+ * @returns {{ eligible: boolean|null, reason: string|null, deltaPaths: number|null, deltaBytes: number|null }|null}
+ */
+export function fixEligibilityCounts(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return {
+    eligible: typeof value.eligible === 'boolean' ? value.eligible : null,
+    reason: value.reason == null ? null : (FIX_ELIGIBILITY_REASONS.has(value.reason) ? value.reason : 'unknown'),
+    deltaPaths: countOrNull(value.deltaPaths),
+    deltaBytes: countOrNull(value.deltaBytes),
+  };
+}
 
 export function fixRoundCounts(value) {
   if (!['full', 'differential'].includes(value?.mode)) return null;
@@ -174,8 +265,20 @@ export function normalizeRunRecord(record) {
     state,
     verdict: textOrNull(source.verdict),
     verdictClass: ['PASS', 'FINDINGS', 'EVIDENCE_GAP', 'PROCEDURAL'].includes(source.verdictClass) ? source.verdictClass : null,
-    taskHash: typeof source.taskHash === 'string' && /^[a-f0-9]{64}$/.test(source.taskHash) ? source.taskHash : null,
-    previousRunHash: typeof source.previousRunHash === 'string' && /^[a-f0-9]{64}$/.test(source.previousRunHash) ? source.previousRunHash : null,
+    // Additive within schema v2 (round-economics T0-lite): the dominant block kind and the
+    // cause kinds of the verdict, as codes only. Older records read null/[] here.
+    blockKind: BLOCK_KIND_SET.has(source.blockKind) ? source.blockKind : null,
+    causeKinds: [...new Set(stringList(source.causeKinds).filter(kind => BLOCK_KIND_SET.has(kind)))].slice(0, 16),
+    fixEligibility: fixEligibilityCounts(source.fixEligibility),
+    taskHash: hashOrNull(source.taskHash),
+    previousRunHash: hashOrNull(source.previousRunHash),
+    deliveryHash: hashOrNull(source.deliveryHash),
+    attemptHash: hashOrNull(source.attemptHash),
+    runHash: hashOrNull(source.runHash),
+    interruption: ['runner-gone', 'signal'].includes(source.interruption) ? source.interruption : null,
+    reviewMode: ['full', 'fix'].includes(source.reviewMode) ? source.reviewMode : null,
+    requiresFullReview: source.reviewMode === 'fix' && typeof source.requiresFullReview === 'boolean' ? source.requiresFullReview : null,
+    execution: executionCodes(source.execution),
     round: countOrNull(source.round),
     followUp: typeof source.followUp === 'boolean' ? source.followUp : null,
     noProgress: countOrNull(source.noProgress),
@@ -208,6 +311,8 @@ export function normalizeRunRecord(record) {
       role: textOrNull(reviewer.role),
       model: textOrNull(reviewer.model),
       fallbackApplied: reviewer.fallbackApplied === true,
+      fallbackChainLength: finiteOrNull(reviewer.fallbackChainLength),
+      fallbackErrorClass: FALLBACK_ERROR_CLASSES.has(reviewer.fallbackErrorClass) ? reviewer.fallbackErrorClass : null,
       ...agentTiming(reviewer, source.journalHit === true),
       tokens: finiteOrNull(reviewer.tokens),
       requests: finiteOrNull(reviewer.requests),

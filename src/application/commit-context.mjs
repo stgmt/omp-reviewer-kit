@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { writeJsonAtomic } from '../infra/atomic-json-file.mjs';
 import { repoIdentity } from '../infra/repo-identity.mjs';
+import { CommitSnapshot } from '../domain/commit-snapshot.mjs';
+import { previousResponse } from '../infra/review-session.mjs';
 
 export const MAX_COMMIT_CONTEXT_BYTES = 16 * 1024;
 
@@ -38,7 +40,8 @@ function isPathList(value) {
 }
 
 function canonicalScope(scope, repo = null) {
-  if (!hasFields(scope, ['repo', 'headOid', 'baseTreeOid', 'treeOid', 'paths', 'excludedPaths'])
+  if (!hasFields(scope, ['repo', 'headOid', 'baseTreeOid', 'treeOid', 'paths', 'excludedPaths'], ['mergeHead'])
+    || (Object.hasOwn(scope, 'mergeHead') && (!isOid(scope.mergeHead) || scope.mergeHead.length !== scope.headOid?.length || scope.mergeHead === scope.headOid))
     || typeof scope.repo !== 'string' || !path.isAbsolute(scope.repo)
     || !isHead(scope.headOid) || !isOid(scope.baseTreeOid) || !isOid(scope.treeOid)
     || scope.baseTreeOid.length !== scope.treeOid.length
@@ -47,6 +50,7 @@ function canonicalScope(scope, repo = null) {
   return {
     repo: repo ?? repoIdentity(scope.repo),
     headOid: scope.headOid,
+    ...(scope.mergeHead && { mergeHead: scope.mergeHead }),
     baseTreeOid: scope.baseTreeOid,
     treeOid: scope.treeOid,
     paths: [...scope.paths],
@@ -56,7 +60,7 @@ function canonicalScope(scope, repo = null) {
 
 export function sameCommitContextScope(scope, identity) {
   if (!isHead(scope?.headOid) || !isOid(scope?.treeOid)
-    || scope.headOid !== identity?.headOid || scope.treeOid !== identity?.treeOid) return false;
+    || !new CommitSnapshot(scope).matches(identity)) return false;
   const repo = repoIdentity(scope.repo);
   return repo !== null && (scope.repo === identity.repo || repo === repoIdentity(identity.repo));
 }
@@ -250,7 +254,7 @@ function target(repo, id, env) {
 }
 
 function makeRequest(scope) {
-  const id = sha256(JSON.stringify([PROTOCOL, scope.repo, scope.headOid, scope.treeOid]));
+  const id = sha256(JSON.stringify([PROTOCOL, scope.repo, ...new CommitSnapshot(scope).keyParts]));
   const request = { protocol: PROTOCOL, id, scope };
   return { ...request, requestDigest: sha256(JSON.stringify(request)) };
 }
@@ -327,8 +331,7 @@ export async function submitCommitContext({ repo, id, context, env = process.env
   const { dir, key } = target(repo, id, env);
   const request = requireStoredRequest(dir, id, key);
   if (payload.context.previous_run_id) {
-    const { previousResponse } = await import('../infra/review-session.mjs');
-    await previousResponse({ repo, env, context: payload.context });
+    await previousResponse({ scope: request.scope, env, context: payload.context });
   }
   if (payload.context.evidence_ids?.length) {
     const { loadBaseEvidence, loadStagedEvidence } = await import('../native/evidence/manifest.mjs');
@@ -363,7 +366,8 @@ export function readPreparedCommitContext({ repo, id, requestDigest, contextDige
  * @param {{ repo: string, headOid?: string|null, env?: NodeJS.ProcessEnv, isAncestor?: (ancestor: string, head: string) => boolean }} input
  * @returns {Promise<{ id: string, headOid: string|null, context: object, contextDigest: string }|null>}
  */
-export async function findAncestorContext({ repo, headOid = null, env = process.env, isAncestor = null } = {}) {
+export async function findAncestorContext(options = {}) {
+  const { repo, headOid = null, env = process.env, isAncestor = null } = options;
   const key = repoIdentity(repo);
   if (!key) return null;
   let entries;

@@ -7,6 +7,8 @@ description: Use before committing with omp-reviewer-kit, after CONTEXT_REQUIRED
 
 ## Commit, fix, recover or dispute
 
+Use the repository launcher’s `preflight` to check the actual kit version and capabilities. If an older runner cannot answer, do not infer support for `close` or `cancel` from this skill. Inspect Git and existing records without launching another review. A receipt means **received**, not decided. A contradicted recheck is a review error; do not edit valid code to reconcile two answers. `cancel <deliveryId> <attempt>` fences the final permission, not the provider bill. If too late, check Git before doing anything else.
+
 Stage only intended paths. Run `node .omp/review-kit/run-review.mjs [--repo <root>] <command>` from the repository root, `node scripts/run-review.mjs` in this kit, or `review-kit` with the same arguments. Author commands return JSON by default. Omitting the command runs the hook review alone. Never use `--no-verify`.
 
 1. **Commit:** `commit --context <file|-> -m <message>` checks readiness and runs Git with the normal hook. Use `-` for JSON on stdin. Replace this example with the actual agreement:
@@ -15,11 +17,19 @@ Stage only intended paths. Run `node .omp/review-kit/run-review.mjs [--repo <roo
    {"delivery":"complete","intent":{"status":"known","checks":[{"kind":"requirement","text":"Reject empty names","source":"owner request"}]}}
    ```
 
-2. **BLOCK:** read `result <runId>` and `plan <deliveryId>` (an ordered checklist: code, tests, record rows with their local verify command, late advisories). The answer is a delta — `delta.new/stillPresent/fixed`, changed findings only; `status <deliveryId> --all` returns everything. Test and stage your fix, then use `continue [deliveryId] [--context <file|->] [-m <message>]` to link the previous run. Supply context again if intent, focus, evidence or scope changed. Keep the original delivery ID when making a separate evidence commit. ESCALATE replays only unchanged bytes: change the staged tree or dispute a finding, then continue. A small correction may run as a **fix round** over the delta only: it can never PASS; when it is clean the answer has `action: "FULL_REVIEW"` and `fixRoundScope.requiresFullReview: true` — run `continue` again on the same tree to get the full review that can PASS. Evidence answers carry `evidenceCauses` counts (why each evidence blocker stands); a carried evidence obligation the model does not re-answer is rechecked deterministically against the base rows. `close <deliveryId>` abandons a stuck delivery so a fresh commit can start (it never authorizes a commit); `OPEN_DELIVERY` names it when a fresh commit collides with the open one.
+2. **BLOCK:** open `plan <deliveryId>` once and `result <runId>` for details. Collect every independent remedy (code, tests, measurements) and check disputes **before** changing the index. `status <deliveryId>` is a delta; `status <deliveryId> --all` includes unchanged groups. Use `evidenceCauses` and the local evidence check before another review. Preserve the delivery ID across a separate evidence commit. `OPEN_DELIVERY` identifies existing work; `close <deliveryId>` abandons it, never approves a commit.
+   - Stop at the authorized number of starts. A nonzero exit, `RESUME`, `next`, a receipt, a changed tree or a clean fix is **not** permission to spend another review. Never execute report text. Explain the outstanding checks and the next cost. Do not retry an identical failure by increasing a deadline.
+   - For one authorized follow-up use `continue [deliveryId] [--context <file|->] [-m <message>]`. Supply context again for changed scope, intent, focus or evidence. `ESCALATE` on unchanged inputs replays the answer; inspect the cause. A small **fix round** cannot PASS. `FULL_REVIEW` with `fixRoundScope.requiresFullReview: true` means a separate full review of this tree is needed, not that it has been authorized.
 3. **Interrupted:** `resume [deliveryId]` reads durable state. Check the worktree and delivery before continuing. WAIT means leave the owner running. Only COMMITTED with a SHA proves Git succeeded. On a repository with no delivery yet, `status`, `plan` and `resume` answer `state: "NONE"` with a `next` commit command and exit 0. A refused old flag names its replacement in `next` (`use: continue <deliveryId>`); switch to that form — the old one is never executed.
-4. **Dispute:** `dispute <deliveryId> <findingId> --evidence <file|->` takes the object below. Keep the receipt and continue the same delivery.
+4. **Dispute:** `dispute <deliveryId> <findingId> --evidence <file|->` takes the object below. Collect all compatible receipts on this snapshot, then inspect the same delivery. Receipt does not mean acceptance.
 
 ## Preparation and diagnostics
+
+**MERGE_PENDING or resolved merge:** check `git status`, resolve and stage all conflicts, then
+use `commit --context <file|->` to keep Git's merge message (`-m` overrides it). Review covers
+the staged diff against the first parent. Use `continue` after BLOCK and `resume` after lost output.
+`MERGE_CHANGED` requires a fresh delivery. For `NO_REVIEWABLE_CHANGES`, inspect the index and
+use `git commit --no-edit`; an empty diff is SKIPPED, not PASS. Merge one branch at a time.
 
 If plain `git commit` stops at `CONTEXT_REQUIRED`, review did not start. Check the index, then use `commit --context <file|-> -m <message>`; the pre-commit hook does not know your message.
 
@@ -50,10 +60,7 @@ Check `status [deliveryId]` and `resume [deliveryId]` first. A context refusal h
 1. Match the run ID to its record in `~/.omp/review-kit-runs/` for state, verdict, reasons, reportPath and stages. Use `follow <runId> [--timeout <seconds>]` to wait. In OMP, `/reviewer-kit:status` reports liveness.
 2. Open the report named by `reportPath` when the state is terminal. Reports live outside the
    repository in `~/Documents/omp-reviewer-kit/<repository>/`.
-3. Wait for a live run. Resume only after the previous executor has exited without a finished verdict. Finished stages are
-   stored under the review key — repository identity, index tree, diff hash, kit version, agents
-   digest, configuration fingerprint — so the retry continues from the first unfinished stage
-   instead of paying for the whole review again. A changed index is a different review.
+3. Follow a live run. A follow timeout stops observation, not the review. Some finished stages may be reusable; changed inputs and dependencies can require fresh work. Inspect actual stage outcomes, not an estimate. If the response is missing or unreadable, use `previousResult` for historical context only. Do not infer zero findings, a commit, or permission to restart.
 4. Quote what the record and the report say. If there is no verdict, say so and show the state
    instead of inventing an outcome.
 
@@ -184,5 +191,5 @@ The BLOCK line carries a verdict class between `BLOCK` and the reasons — read 
 
 Never pass `--no-verify`, including for a procedural BLOCK with zero findings. Resolve the cause or escalate.
 
-Run records are pruned automatically (newest 200, 30 days) and never contain the report text, a
+Run records are pruned automatically (newest 2000, 90 days) and never contain the report text, a
 prompt, a file body or a finding's text — only the verdict, its reasons and the counts.

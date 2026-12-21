@@ -98,6 +98,126 @@ function lineOf(node, edge = 'start') {
   return node?.loc?.[edge]?.line ?? null;
 }
 
+// Only literal constants are admissible. A second binding anywhere is ambiguous;
+// never use the file-wide last-value lookup to resolve a predicate.
+function filterBindings(program) {
+  const bindings = new Map();
+  const bind = pattern => walk(pattern, node => {
+    if (node.type === 'Identifier') bindings.set(node.name, bindings.has(node.name) ? null : node);
+  });
+  walk(program, node => {
+    if (node.id) bind(node.id);
+    if (node.params) bind(node.params);
+    if (node.type === 'CatchClause') bind(node.param);
+    if (node.local) bind(node.local);
+  });
+  return bindings;
+}
+
+function filterValue(node, constants) {
+  if (node?.type === 'StringLiteral' || node?.type === 'BooleanLiteral' || node?.type === 'NumericLiteral') return node.value;
+  if (node?.type === 'Identifier') return constants.get(node.name);
+  if (node?.type !== 'TemplateLiteral') return;
+  let value = '';
+  for (const [i, quasi] of node.quasis.entries()) {
+    if (quasi.value.cooked == null) return;
+    value += quasi.value.cooked;
+    if (i < node.expressions.length) {
+      const part = node.expressions[i];
+      if (part.type !== 'Identifier' || !constants.has(part.name)) return;
+      value += constants.get(part.name);
+    }
+  }
+  return value;
+}
+
+function bindingNames(pattern) {
+  const names = new Set();
+  if (!pattern) return names;
+  if (pattern.type === 'Identifier') names.add(pattern.name);
+  else if (pattern.type === 'ObjectPattern') for (const property of pattern.properties) {
+    for (const name of bindingNames(property.type === 'RestElement' ? property.argument : property.value)) names.add(name);
+  } else if (pattern.type === 'ArrayPattern') for (const element of pattern.elements) {
+    for (const name of bindingNames(element)) names.add(name);
+  } else if (pattern.type === 'AssignmentPattern') for (const name of bindingNames(pattern.left)) names.add(name);
+  else if (pattern.type === 'RestElement') for (const name of bindingNames(pattern.argument)) names.add(name);
+  return names;
+}
+
+// No alias/effect analysis: accept a simple collection read only before its first
+// use in the test, and only when the root is a fresh local const of this callback.
+// Mutable bindings, shared destructuring, callback parameters and module-scoped
+// collections are not proof of fresh measured behavior.
+function untouchedCollection(collection, earlier) {
+  if (!calleeName(collection)) return false;
+  const root = collection.object?.name ?? collection.name;
+  let declared = false, used = false;
+  for (const statement of earlier) {
+    if (statement.type === 'VariableDeclaration') {
+      for (const { id, init } of statement.declarations) {
+        if (bindingNames(id).has(root)) {
+          if (statement.kind !== 'const' || declared || ['Identifier', 'MemberExpression'].includes(init?.type)) return false;
+          declared = true;
+        }
+        walk(init, node => { if (node.type === 'Identifier' && node.name === root) used = true; });
+      }
+    } else walk(statement, node => { if (node.type === 'Identifier' && node.name === root) used = true; });
+  }
+  return declared && !used;
+}
+
+// A nonempty filtered set witnesses each conjunct, not arbitrary fields of
+// its members. Only consecutive statements in one statically named test qualify.
+function filterWitnesses(program, test, bindings) {
+  const name = staticTestName(test.arguments[0]);
+  const callback = test.arguments[1];
+  if (!name || test.arguments.length !== 2 || !['it', 'test', 'specify'].includes(calleeName(test.callee))
+    || !['FunctionExpression', 'ArrowFunctionExpression'].includes(callback.type) || callback.body.type !== 'BlockStatement') return [];
+  if (bindings.has('assert') && !program.body.some(node => node.type === 'ImportDeclaration'
+    && ['node:assert/strict', 'assert/strict'].includes(node.source.value)
+    && node.specifiers.some(spec => spec.local === bindings.get('assert')
+      && ['ImportDefaultSpecifier', 'ImportNamespaceSpecifier'].includes(spec.type)))) return [];
+  const constants = new Map(), witnesses = [];
+  function remember(statement) {
+    if (statement.type !== 'VariableDeclaration' || statement.kind !== 'const') return;
+    for (const { id, init } of statement.declarations) {
+      if (id.type !== 'Identifier' || bindings.get(id.name) !== id) continue;
+      if (['StringLiteral', 'BooleanLiteral', 'NumericLiteral'].includes(init?.type)) constants.set(id.name, init.value);
+    }
+  }
+  for (const statement of program.body) if (statement.end < test.start) remember(statement);
+  const statements = callback.body.body;
+  for (const [i, statement] of statements.entries()) {
+    remember(statement);
+    if (statement.type !== 'VariableDeclaration' || statement.kind !== 'const' || statement.declarations.length !== 1) continue;
+    const [{ id, init }] = statement.declarations;
+    if (id.type !== 'Identifier' || init?.type !== 'CallExpression' || init.callee.type !== 'MemberExpression'
+      || init.callee.computed || init.callee.property.name !== 'filter' || init.arguments.length !== 1
+      || !untouchedCollection(init.callee.object, statements.slice(0, i))) continue;
+    const [predicate] = init.arguments;
+    if (predicate.type !== 'ArrowFunctionExpression' || predicate.async || predicate.params.length !== 1
+      || predicate.params[0].type !== 'Identifier') continue;
+    const receiver = predicate.params[0].name;
+    const count = statements[i + 1]?.expression;
+    if (count?.type !== 'CallExpression' || !['assert.equal', 'assert.strictEqual'].includes(calleeName(count.callee))
+      || calleeName(count.arguments[0]) !== `${id.name}.length` || count.arguments[1]?.type !== 'NumericLiteral'
+      || count.arguments[1].value !== 1 || count.arguments.length !== 2) continue;
+    const fields = new Map();
+    function collect(node) {
+      if (node.type === 'LogicalExpression' && node.operator === '&&') return collect(node.left) && collect(node.right);
+      if (node.type !== 'BinaryExpression' || node.operator !== '===') return false;
+      const field = calleeName(node.left);
+      const value = filterValue(node.right, constants);
+      if (!field?.startsWith(`${receiver}.`) || fields.has(field) || value === undefined) return false;
+      fields.set(field, value);
+      return true;
+    }
+    if (collect(predicate.body)) witnesses.push({ name, fields, startLine: lineOf(statement), endLine: lineOf(statement, 'end'),
+      countStart: lineOf(count), countEnd: lineOf(count, 'end') });
+  }
+  return witnesses;
+}
+
 function javascriptAnalysis(source, file) {
   let parsed;
   const parser = babelParserModule();
@@ -110,6 +230,16 @@ function javascriptAnalysis(source, file) {
   if (!parsed) return { parsed: false, tests: [], assertions: [], constants: new Map() };
   const tests = [];
   const assertions = [];
+  const witnesses = [];
+  const filteredTests = [];
+  const skippedSuites = [];
+  const isSkippedSuite = node => node?.type === 'CallExpression'
+    && (calleeName(node.callee) === 'describe.skip'
+      || (node.callee?.type === 'CallExpression' && calleeName(node.callee.callee) === 'describe.skipIf'));
+  walk(parsed, node => {
+    if (isSkippedSuite(node)) skippedSuites.push({ start: node.start, end: node.end });
+  });
+  let bindings;
   const constants = new Map();
   walk(parsed, node => {
     if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.init) {
@@ -119,6 +249,7 @@ function javascriptAnalysis(source, file) {
       return;
     }
     if (node.type !== 'CallExpression') return;
+    const inSkippedSuite = skippedSuites.some(range => node.start >= range.start && node.end <= range.end);
     const name = calleeName(node.callee);
     if (!name) {
       // `test.each(cases)('name', fn)` / `it.skipIf(cond)('name', fn)` put the
@@ -130,28 +261,36 @@ function javascriptAnalysis(source, file) {
         const pattern = templatePattern(node.arguments?.[0]);
         const startLine = lineOf(node);
         const endLine = lineOf(node, 'end');
-        if (startLine && endLine) for (const testName of testNames) tests.push({ name: testName, startLine, endLine });
-        if (startLine && endLine && pattern) tests.push({ name: null, ...pattern, startLine, endLine });
+        const skipped = inner?.endsWith('.skipIf') || inSkippedSuite;
+        if (startLine && endLine) for (const testName of testNames) tests.push({ name: testName, startLine, endLine, ...(skipped ? { skipped: true } : {}) });
+        if (startLine && endLine && pattern) tests.push({ name: null, ...pattern, startLine, endLine, ...(skipped ? { skipped: true } : {}) });
       }
       return;
     }
     if (TEST_CALLEE.test(name)) {
+      if (source.slice(node.start, node.end).includes('filter')) {
+        filteredTests.push({ startLine: lineOf(node), endLine: lineOf(node, 'end') });
+        witnesses.push(...filterWitnesses(parsed.program, node, bindings ??= filterBindings(parsed.program)));
+      }
       const testNames = staticTestNames(node.arguments?.[0]);
       const pattern = templatePattern(node.arguments?.[0]);
       const startLine = lineOf(node);
       const endLine = lineOf(node, 'end');
+      const skipped = name.endsWith('.skip') || inSkippedSuite;
       if (startLine && endLine) {
-        for (const testName of testNames) tests.push({ name: testName, startLine, endLine });
-        if (pattern) tests.push({ name: null, ...pattern, startLine, endLine });
+        for (const testName of testNames) tests.push({ name: testName, startLine, endLine, ...(skipped ? { skipped: true } : {}) });
+        if (pattern) tests.push({ name: null, ...pattern, startLine, endLine, ...(skipped ? { skipped: true } : {}) });
       }
     }
     if (ASSERTION_CALLEE.test(name)) {
       const startLine = lineOf(node);
       const endLine = lineOf(node, 'end');
-      if (startLine && endLine) assertions.push({ startLine, endLine, name });
+      const length = calleeName(node.arguments[0])?.endsWith('.length') === true;
+      const filtered = length && filteredTests.some(test => test.startLine <= startLine && endLine <= test.endLine);
+      if (startLine && endLine) assertions.push({ startLine, endLine, name, length, filtered });
     }
   });
-  return { parsed: true, tests, assertions, constants };
+  return { parsed: true, tests, assertions, constants, witnesses };
 }
 
 function delimiterEnd(text, startIndex) {
@@ -300,6 +439,7 @@ export function analyzeAssertionFile(source, file) {
     hasTestSyntax,
     tests,
     assertions,
+    witnesses: jsResult?.witnesses ?? [],
     constants: jsResult?.constants?.size ? jsResult.constants : parseConstants(text),
   };
 }
@@ -370,11 +510,34 @@ function enclosingTest(tests, line, testName) {
     .sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine))[0] ?? null;
 }
 
+// Recheck both the cited filter and its count against today's source. Never
+// let the ordinary assertion-call fallback prove a predicate from a count alone.
+function filterSite(analyzed, line, assertion) {
+  const rows = analyzed.witnesses.filter(row => (row.startLine <= line && line <= row.endLine)
+    || (row.countStart <= line && line <= row.countEnd));
+  if (!rows.length && !assertion?.length) return null;
+  return { count: assertion?.length, filtered: assertion?.filtered, witness: rows.length === 1 ? rows[0] : null };
+}
+
+function filterTrust(site, { testName, scenario, field, expected, valueType }) {
+  if (!site) return undefined;
+  const key = canonicalFieldPath(field);
+  if (site.count) {
+    if (key === 'length' || key.endsWith('.length')) return undefined;
+    const qualified = key.includes('.');
+    if (valueType === 'number' && (!site.filtered || !qualified)) return undefined;
+    if (!site.filtered && (!qualified || !valueType)) return undefined;
+  }
+  const value = site.witness?.fields.get(key);
+  return value !== undefined && site.witness.name === testName && scenario === testName
+    && typeof value === valueType && (typeof expected === 'string' || typeof expected === valueType) && String(value) === String(expected);
+}
+
 /**
  * Validate one model-supplied assertion citation against the snapshot source.
  * Failure is a concrete reason, never a silent verification.
  */
-export function validateAssertionAnchor({ source, testPath, testLine, testName, field, expected }) {
+export function validateAssertionAnchor({ source, testPath, testLine, testName, field, expected, scenario, valueType }) {
   const analyzed = analyzeAssertionFile(source, testPath);
   const line = Number.isInteger(testLine) ? testLine : 0;
   const trimmed = analyzed.lines[line - 1]?.trim() ?? '';
@@ -394,10 +557,12 @@ export function validateAssertionAnchor({ source, testPath, testLine, testName, 
     }
   }
   const assertion = smallestAssertion(analyzed.assertions, line);
+  const predicate = filterTrust(filterSite(analyzed, line, assertion), { testName, scenario, field, expected, valueType });
+  if (predicate === false) return { ok: false, reason: `filter predicate at line ${line} does not prove this measurement` };
   let context = assertion
     ? analyzed.lines.slice(assertion.startLine - 1, assertion.endLine).join('\n')
     : '';
-  if (!context) {
+  if (!context && !predicate) {
     // Synthetic single-assertion files and non-JS test files have no parsed call range. Keep
     // them usable, but require the cited line itself to look like an assertion.
     if (analyzed.language === 'javascript' && analyzed.tests.length > 0) {
@@ -435,6 +600,7 @@ export function scanAssertionSites(source, file) {
     const names = [...new Set(containing.filter(test => test.endLine - test.startLine === shortest).map(test => test.name))];
     const test = names.length ? { name: names[0], names } : null;
     const range = smallestAssertion(analyzed.assertions, line);
+    const filter = filterSite(analyzed, line, range);
     const trusted = Boolean(analyzed.parsed)
       && !analyzed.hasTestSyntax
       && (analyzed.tests.length === 0 ? true : test !== null && (analyzed.language !== 'javascript' || range !== null));
@@ -444,13 +610,14 @@ export function scanAssertionSites(source, file) {
       assertion,
       test_name: test?.name ?? null,
       test_names: names,
+      ...(filter ? { filter } : {}),
       trusted,
     });
   }
   return candidates;
 }
 
-export function lookupAssertionCandidate(candidates, site, testName) {
+export function lookupAssertionCandidate(candidates, site, testName, measurement = {}) {
   const sameSite = (Array.isArray(candidates) ? candidates : []).filter(candidate => candidate.site === site);
   if (!sameSite.length) return { candidate: null, reason: 'the cited assertion line is not present in the snapshot' };
   let matching = sameSite;
@@ -464,7 +631,9 @@ export function lookupAssertionCandidate(candidates, site, testName) {
     }
   }
   if (matching.length > 1) return { candidate: null, reason: 'the assertion text is ambiguous in this snapshot' };
-  const candidate = matching[0];
+  const { filter, ...candidate } = matching[0];
+  const predicate = filterTrust(filter, { ...measurement, testName });
+  if (predicate !== undefined) candidate.trusted = predicate;
   if (!candidate.trusted) return { candidate, reason: `line ${candidate.test_line} is not inside an assertion of its test` };
   return { candidate, reason: null };
 }

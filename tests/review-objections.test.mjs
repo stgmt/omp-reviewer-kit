@@ -118,7 +118,8 @@ test('every ID needs exactly one current answer; uphold and unsettled still bloc
   const [first, second] = objections.map(answer);
   const evaluate = decisions => evaluateObjections({ ...fx, objections, decisions });
   const complete = [{ ...second, status: 'fixed' }, first];
-  assert.deepEqual(await evaluate(complete), { answers: complete, reasons: [] });
+  assert.deepEqual(await evaluate(complete), { answers: complete, reasons: [], validated: objections.map(row => ({
+    findingId: row.findingId, status: complete.find(item => item.objection_id === row.id).status, receipt: row.hash })) });
   for (const [extra, expected] of [
     [[], 'MISSING'], [[second, second], 'DUPLICATE'], [[{ ...second, objection_hash: first.objection_hash }], 'STALE'],
     [[{ ...second, status: 'upheld' }], 'UPHELD'], [[{ ...second, status: 'unsettled' }], 'UNSETTLED'],

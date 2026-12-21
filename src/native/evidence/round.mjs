@@ -98,7 +98,10 @@ export async function requireAssertions(evidence, required, scope, dir, base = {
     const target = anchor ?? fact;
     if (!files.has(target.path)) files.set(target.path, await sites(dir, target.path));
     const index = files.get(target.path);
-    const lookup = index?.candidates ? lookupAssertionCandidate(index.candidates, target.site, target.known?.test_name ?? target.test) : { candidate: null, reason: null };
+    const measurement = target.known ?? target;
+    const lookup = index?.candidates ? lookupAssertionCandidate(index.candidates, target.site, measurement.test_name ?? measurement.test, {
+      scenario: measurement.scenario, field: measurement.field, expected: measurement.expected, valueType: measurement.value_type ?? measurement.type,
+    }) : { candidate: null, reason: null };
     const siteExists = Boolean(index?.candidates?.some(candidate => candidate.site === target.site));
     const site = lookup.candidate ?? (target.site && siteExists ? { trusted: false, test_line: line, assertion: '' } : null);
     if (index === undefined || (index && target.site && !site && !siteExists)) continue;

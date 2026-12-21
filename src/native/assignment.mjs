@@ -23,7 +23,7 @@ import { sanitizePromptToken } from '../domain/prompt-token.mjs';
  * }} input
  * @returns {string}
  */
-export function buildAssignment({ context, maintainability = null, reuse = null, contract = null, compat = null, evidence = null, mirrors = null, prior = [] }) {
+export function buildAssignment({ context, fixRoundScope = null, maintainability = null, reuse = null, contract = null, compat = null, evidence = null, mirrors = null, prior = [] }) {
   const { snapshot, repo: repoRoot, profile, lanes } = context;
   const { dir: snapshotDir, diffHash, changedPaths } = snapshot;
   const review = `${snapshotDir}/.review`;
@@ -32,7 +32,8 @@ export function buildAssignment({ context, maintainability = null, reuse = null,
     '',
     `The staged snapshot directory is ${snapshotDir}`,
     'Read and search inside the staged snapshot: it is the reviewed copy of the index and the working directory of every command you run. Never scan the repository root — it is not part of the review and may hold unrelated working trees.',
-    `Diff file (complete staged diff, byte-exact): ${review}/diff.patch`,
+    fixRoundScope ? `FIX ROUND: only the correction delta since the previous tree, never a full approval. Diff file: ${review}/diff.patch`
+      : `Diff file (complete staged diff, byte-exact): ${review}/diff.patch`,
     `Changed-file manifest: ${review}/changed-files.txt`,
     `File-class manifest (deterministic, do not re-classify): ${review}/file-classes.json`,
     `Repository root (Git metadata only, address it as \`git -C <root> …\`; never grep, find or du it): ${repoRoot}`,
@@ -69,10 +70,9 @@ function evidenceLine(evidence) {
     `Evidence reconciliation (source ${manifest.source ?? 'unknown'}, provenance ${evidence.provenance ?? 'base'}, sha256 ${String(manifest.sha256 ?? '').slice(0, 12)}, status ${evidence.status ?? 'unknown'}):`,
   ];
   if (evidence.reason) lines.push(`- Reason: ${sanitizePromptToken(evidence.reason)}`);
-  if (evidence.disclosedSnapshot) {
-    lines.push(`- Disclosed following-change test snapshot: these records disclose that their PASS rows measure tests landing in the following code commit, and reproduce that test source. A row naming a test absent from HEAD or from \`Covers\` in this evidence-only change is disclosed, not a false claim about HEAD; do not raise a Covers/HEAD mismatch finding for it. The rows stay available to the next code commit's reconciler equality.`);
-    const disclosedPaths = (evidence.disclosedSnapshot.testPaths ?? []).join(', ');
-    if (disclosedPaths) lines.push(`- Disclosed test paths: ${sanitizePromptToken(disclosedPaths)}`);
+  if (evidence.followingSource?.length) {
+    lines.push('FOLLOWING_SOURCE: these records identify proposed test definitions, not tests claimed to exist in HEAD. Do not flag absence from HEAD alone. Check each observation independently. matched means only a literal comparison was located, not execution or a passing result.');
+    for (const ref of evidence.followingSource) lines.push(`- records:${ref.line} ${sanitizePromptToken(ref.path)} matched=${ref.matched}`);
   }
   for (const check of checks) {
     const behavior = check.behavior_kind ? `; behavior ${sanitizePromptToken(check.behavior_kind)}` : '';

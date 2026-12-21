@@ -168,11 +168,13 @@ export function compactBlockers(response) {
       if (entry?.stable) label = JSON.stringify([rule, path, status, row.disposition, fact.test, fact.scenario, fact.behavior, fact.subject, fact.provider]);
       else if (!assertions && nonempty(row.trigger)) label = JSON.stringify([rule, path, status, row.disposition, row.trigger]);
     }
-    if (!groups.has(label)) groups.set(label, { id, rule, path, line, status, count: 0, ids: [],
-      problem: String(row.observed ?? '').slice(0, 180), doneWhen: String(row.closingCheck ?? '').slice(0, 180),
+    // Keep the first-row labels for older clients; only items describes every location and check.
+    if (!groups.has(label)) groups.set(label, { id, rule, path, line, status, count: 0, ids: [], items: [],
+      problem: String(row.observed ?? ''), doneWhen: String(row.closingCheck ?? ''),
       ...(rule === 'evidence' ? { scenario: fact?.scenario ?? row.trigger, test: fact?.test, fields: [] } : {}) });
     const group = groups.get(label);
     group.ids.push(id);
+    group.items.push(row);
     group.count++;
     if (group.fields) group.fields.push(fact?.field ?? row.symbol ?? null);
   }

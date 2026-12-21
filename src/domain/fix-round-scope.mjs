@@ -8,6 +8,10 @@ import { isTestPath } from './suspicion-map.mjs';
 export const FIX_ROUND_MAX_PATHS = 8;
 export const FIX_ROUND_MAX_BYTES = 300_000;
 
+export function fixRoundScope({ paths, bytes }) {
+  return { mode: 'fix', paths, bytes };
+}
+
 /**
  * Whether this staged state may run as a fix round instead of a full round.
  *
@@ -60,9 +64,8 @@ export function fixRoundEligibility({
  * @returns {object} the same verdict when it found something, or the full-review block
  */
 export function fixRoundVerdict(verdict) {
-  const reasons = Array.isArray(verdict.reasons) ? verdict.reasons : [];
-  const unexplainedBlock = !verdict.pass && reasons.length === 1
-    && reasons[0] === 'reviewer verdict BLOCK without stage confirmation';
+  const unexplainedBlock = verdict.unsupportedCleanBlock === true && verdict.markerVerdict === 'BLOCK'
+    && verdict.causes?.length === 1 && verdict.causes[0].kind === 'stage-invalid' && !verdict.confirmed?.length;
   if (!verdict.pass && !unexplainedBlock) return verdict;
   return {
     ...verdict,
@@ -70,6 +73,7 @@ export function fixRoundVerdict(verdict) {
     verdict: 'BLOCK',
     verdictClass: 'PROCEDURAL',
     blockKind: 'full-review-required',
+    transition: 'FULL_REVIEW',
     reasons: ['fix round is clean; a full review of the staged tree is required before PASS'],
     causes: [],
     markerVerdict: verdict.markerVerdict ?? null,

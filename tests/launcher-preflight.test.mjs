@@ -171,6 +171,40 @@ test('Given same-commit internal records without a base, When preflight runs, Th
   assert.ok(parsed.actions?.includes('SUBMIT_CONTEXT'));
 });
 
+test('Given an evidence-only change carrying an invalid staged manifest, When preflight runs, Then readiness reports failed evidence instead of ready', async t => {
+  const launcher = await copiedLauncher(t);
+  const repo = mkdtempSync(path.join(tmpdir(), 'launcher-preflight-repo-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  git(repo, 'init', '-q');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  git(repo, 'config', 'user.name', 'test');
+  writeFileSync(path.join(repo, 'base.txt'), 'base\n');
+  git(repo, 'add', 'base.txt');
+  git(repo, 'commit', '-qm', 'base');
+  const records = '# Records\n\n## Замер\n\nBehavior: internal-test\n\n- PASS\n';
+  mkdirSync(path.join(repo, 'evidence'));
+  writeFileSync(path.join(repo, 'evidence', 'records.md'), records);
+  writeFileSync(path.join(repo, 'evidence', 'manifest.json'), JSON.stringify({
+    schema: 'review-evidence@1', scope: ['feature.mjs'], records: 'records.md', sha256: sha256(records), source: 'owner-waived',
+  }));
+  git(repo, 'add', 'evidence/manifest.json', 'evidence/records.md');
+  const env = { OMP_REVIEW_KIT_CONTEXT_DIR: repo + '-ctx' };
+  t.after(() => rmSync(env.OMP_REVIEW_KIT_CONTEXT_DIR, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const prep = JSON.parse(runLauncher(launcher, ['--repo', repo, 'prepare'], { env }).stdout);
+  assert.equal(prep.ok, false);
+  assert.ok(prep.actions.includes('ADD_EVIDENCE'), JSON.stringify(prep.actions));
+  assert.equal((await submitCommitContext({ repo, env, id: prep.request.id, context: validContext })).state, 'ready');
+  const result = runLauncher(launcher, ['--repo', repo, 'preflight'], { env });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.checks.evidence, 'failed');
+  assert.equal(parsed.evidence.staged.status, 'failed');
+  assert.match(parsed.evidence.staged.reason, /staged owner waiver is not accepted/u);
+  assert.ok(parsed.actions.includes('ADD_EVIDENCE'), JSON.stringify(parsed.actions));
+  assert.equal(parsed.actions.includes('SUBMIT_CONTEXT'), false, JSON.stringify(parsed.actions));
+});
+
 test('Given a valid base manifest but evidence staged with code, When preflight runs, Then it predicts the EVIDENCE_STAGED refusal', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo();

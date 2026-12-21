@@ -50,7 +50,10 @@ test('Given a clean or unexplained fix round, When the verdict is read, Then it 
   assert.equal(clean.verdictClass, 'PROCEDURAL');
   assert.equal(clean.markerVerdict, 'PASS');
   const unexplained = fixRoundVerdict({ pass: false, verdict: 'BLOCK', reasons: ['reviewer verdict BLOCK without stage confirmation'], causes: [] });
-  assert.equal(unexplained.blockKind, 'full-review-required');
+  assert.equal(unexplained.blockKind, undefined, 'legacy prose is not proof of a clean fix');
+  const typed = fixRoundVerdict({ pass: false, verdict: 'BLOCK', markerVerdict: 'BLOCK', unsupportedCleanBlock: true,
+    reasons: ['different text'], causes: [{ kind: 'stage-invalid' }], confirmed: [] });
+  assert.equal(typed.blockKind, 'full-review-required');
   const finding = { pass: false, verdict: 'BLOCK', blockKind: 'finding', reasons: ['reviewer verdict BLOCK'], causes: [] };
   assert.equal(fixRoundVerdict(finding), finding);
   const findingWithUnsupported = { pass: false, verdict: 'BLOCK', blockKind: 'finding', reasons: ['reviewer verdict BLOCK', 'report lists 1 confirmed finding(s) that no stage confirmed'], causes: [] };

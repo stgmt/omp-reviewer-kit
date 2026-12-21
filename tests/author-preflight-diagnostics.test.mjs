@@ -1,0 +1,192 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { actualLauncher } from './support/launcher-context-fixture.mjs';
+import { deliveryStore, newDeliveryId } from '../src/infra/author-delivery-store.mjs';
+import { showCommitContexts, submitCommitContext } from '../src/application/commit-context.mjs';
+
+const kit = path.resolve(path.dirname(actualLauncher), '..');
+
+function fixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'author-preflight-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const repo = path.join(root, 'repo');
+  mkdirSync(repo);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GIT_|OMP_REVIEW_KIT_)/i.test(key)));
+  env.OMP_REVIEW_KIT_PLUGIN_DIR = kit;
+  for (const key of ['CONTEXT', 'SESSIONS', 'RUNS', 'REPORTS', 'JOURNAL']) env[`OMP_REVIEW_KIT_${key}_DIR`] = path.join(root, key);
+  const options = { cwd: repo, env, encoding: 'utf8', windowsHide: true };
+  const git = (...args) => execFileSync('git', args, options).trim();
+  git('init', '-q', '-b', 'topic');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.hooksPath', path.join(root, 'no-hooks'));
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'test');
+  function stage(file, bytes) {
+    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    writeFileSync(path.join(repo, file), bytes);
+    git('add', '--', file);
+  }
+  function cli(mode, status, input) {
+    const args = [actualLauncher, mode, ...(input ? ['--context', '-'] : [])];
+    const child = spawnSync(process.execPath, args, { ...options, input });
+    assert.equal(child.status, status, child.stderr + child.stdout);
+    return JSON.parse(child.stdout);
+  }
+  return { root, repo, env, git, stage, cli };
+}
+
+test('preflight reads only the staged bytes, without updating index, objects or review stores', t => {
+  const { root, repo, env, stage, cli } = fixture(t);
+  env.OMP_REVIEW_KIT_LANES = 'security,correctness';
+  stage('.githooks/pre-commit', readFileSync(path.join(kit, 'templates/githooks/pre-commit')));
+  stage('api.js', 'export function read(x) { return JSON.parse(x); }\n');
+  stage('api.test.js', 'assert.ok(read("1"));\n');
+  writeFileSync(path.join(repo, 'api.js'), 'throw Error();\n');
+  const index = path.join(repo, '.git/index');
+  const before = readFileSync(index);
+  const files = readdirSync(root, { recursive: true }).sort();
+  const out = cli('preflight', 1);
+  assert.ok(before.equals(readFileSync(index)), 'must not refresh the real index');
+  assert.deepEqual(readdirSync(root, { recursive: true }).sort(), files);
+  assert.equal(out.request, undefined);
+  assert.equal(out.operation, 'initial');
+  assert.deepEqual(out.parents, []);
+  assert.equal(out.branch, 'refs/heads/topic');
+  assert.deepEqual(out.paths, ['api.js', 'api.test.js']);
+  assert.deepEqual(out.exclusions, [{ path: '.githooks/pre-commit', reason: 'canonical-vendored-file' }]);
+  assert.deepEqual(out.lanes, ['security', 'correctness']);
+  assert.deepEqual(out.risks.tests, ['api.test.js']);
+  assert.deepEqual(out.risks.compatibility, ['api.js']);
+  assert.deepEqual(out.risks.failure, []);
+  assert.equal(out.runtime.kitVersion, JSON.parse(readFileSync(path.join(kit, 'package.json'))).version);
+  assert.equal(out.runtime.node, process.version);
+  assert.equal(out.runtime.capabilities['evidence check'].paid, false);
+  assert.equal(out.runtime.capabilities.cancel.stopsProvider, false);
+  assert.equal(out.runtime.capabilities.close.approves, false);
+  assert.equal(out.runtime.capabilities.continue.automatic, false);
+  assert.deepEqual(out.runtime.capabilities['preview-coverage'], { paid: true, optional: true, verdict: false, mayRun: ['Evidence', 'Scout'] });
+  assert.equal(out.checks.context, 'missing');
+  assert.equal(out.checks.evidence, 'not-applicable');
+  assert.equal(out.checks.modelReview, 'not-checked');
+});
+
+test('preflight reports every independent obstacle including skipped hints and both effective size ceilings', t => {
+  const { env, git, stage, cli } = fixture(t);
+  git('commit', '--allow-empty', '-qm', 'base');
+  for (let i = 0; i < 5; i++) stage(`api${i}.js`, `if (flag${i}) throw Error();\n`);
+  stage('bad.inputs.json', '{');
+  env.OMP_REVIEW_KIT_MAX_UNIT = '1/50';
+  env.OMP_REVIEW_KIT_MAX_DIFF = '2/0.0001';
+  env.OMP_REVIEW_KIT_LANES = 'typo';
+  const out = cli('preflight', 1, '{}');
+  assert.deepEqual(out.parents, [git('rev-parse', 'HEAD')]);
+  assert.deepEqual(out.budget.exceeded, ['paths', 'bytes']);
+  assert.equal(out.unit.enforced, false);
+  assert.equal(out.unit.over, true);
+  assert.equal(out.unit.refused, false);
+  assert.equal(out.coveragePlan.partial, true);
+  assert.equal(out.coveragePlan.omittedChecks, 6);
+  assert.equal(out.coveragePlan.checks.length, 4);
+  assert.equal(out.checks.evidence, 'failed');
+  assert.equal(out.checks.manifests, 'failed');
+  assert.match(out.laneError, /typo/);
+  for (const action of ['ADD_EVIDENCE', 'SPLIT_CHANGE', 'FIX_INPUT_MANIFEST', 'SUBMIT_CONTEXT', 'FIX_LANES']) assert.ok(out.actions.includes(action), action);
+  assert.ok(out.context.problems.some(row => row.field === 'intent'));
+  assert.ok(out.risks.possibleGaps.length);
+  env.OMP_REVIEW_KIT_ENFORCE_UNIT = 'on';
+  env.OMP_REVIEW_KIT_MAX_DIFF = 'off';
+  delete env.OMP_REVIEW_KIT_LANES;
+  const enforced = cli('preflight', 1);
+  assert.equal(enforced.budget.refused, false);
+  assert.equal(enforced.unit.refused, true);
+  assert.ok(enforced.actions.includes('SPLIT_CHANGE'));
+});
+
+test('prepare distinguishes empty and merge-only snapshots and never adopts another parent or submits a draft', async t => {
+  const { env, repo, git, stage, cli } = fixture(t);
+  git('commit', '--allow-empty', '-qm', 'base');
+  const headOid = git('rev-parse', 'HEAD');
+  const treeOid = git('rev-parse', 'HEAD^{tree}');
+  const mergeHead = git('commit-tree', treeOid, '-m', 'other');
+  assert.equal(cli('preflight', 0).state, 'NO_STAGED_CHANGES');
+  const mergeFile = path.join(repo, '.git/MERGE_HEAD');
+  writeFileSync(mergeFile, mergeHead + '\n');
+  const empty = cli('prepare', 0);
+  assert.equal(empty.state, 'NO_REVIEWABLE_CHANGES');
+  assert.equal(empty.request.state, 'skipped');
+  assert.deepEqual(empty.parents, [headOid, mergeHead]);
+  assert.equal(existsSync(env.OMP_REVIEW_KIT_CONTEXT_DIR), false);
+  stage('feature.js', 'export const n = 1;\n');
+  const prior = cli('prepare', 1);
+  const context = { ...prior.template, task_id: 'topic' };
+  await submitCommitContext({ repo, env, id: prior.request.id, context });
+  const other = git('commit-tree', treeOid, '-m', 'another');
+  writeFileSync(mergeFile, other + '\n');
+  const store = deliveryStore(repo, env);
+  const id = newDeliveryId();
+  const record = { id, paths: ['feature.js'], state: 'NEEDS_FIX', headOid, mergeHead: other, ref: 'refs/heads/topic', treeOid: prior.treeOid };
+  await store.save(record);
+  await store.save({ ...record, id: newDeliveryId(), mergeHead });
+  await store.save({ ...record, id: newDeliveryId(), paths: ['different.js'] });
+  const draft = cli('prepare', 1, JSON.stringify(context));
+  assert.deepEqual(draft.compatibleDeliveries, [id]);
+  assert.equal(draft.state, 'OPEN_DELIVERY');
+  assert.equal(draft.checks.context, 'draft');
+  assert.deepEqual(draft.parents, [headOid, other]);
+  assert.deepEqual(draft.ancestor.parents, [headOid, mergeHead]);
+  assert.equal(draft.ancestor.suggestionOnly, true);
+  assert.equal(draft.ancestor.context.task_id, 'topic');
+  assert.notEqual(draft.request.id, prior.request.id);
+  assert.equal((await showCommitContexts({ repo, env, id: draft.request.id }))[0].state, 'required');
+  assert.equal((await store.read(id)).state, 'NEEDS_FIX');
+});
+
+test('detached HEAD with an alternate index keeps both same-description tests and does not invent a scan count', t => {
+  const { root, repo, env, git, stage, cli } = fixture(t);
+  git('commit', '--allow-empty', '-qm', 'base');
+  git('switch', '--quiet', '--detach');
+  stage('ordinary.js', 'export const original = true;\n');
+  env.GIT_INDEX_FILE = '../alternate-index';
+  env.OMP_REVIEW_KIT_MAX_DIFF = 'off';
+  stage('second.test.js', 'test("same", () => assert.ok(right()));\n');
+  stage('first.test.js', 'test("same", () => assert.ok(left()));\n');
+  stage('large.js', 'x'.repeat(1_600_000));
+  const index = path.join(root, 'alternate-index');
+  const normal = path.join(repo, '.git/index');
+  const before = [readFileSync(index), readFileSync(normal)];
+  const result = cli('preflight', 1);
+  assert.equal(result.branch, null);
+  assert.deepEqual(result.compatibleDeliveries, []);
+  assert.deepEqual(result.risks.tests, ['first.test.js', 'second.test.js']);
+  assert.deepEqual(result.risks.executable, ['large.js']);
+  assert.equal(result.coveragePlan.scan, 'not-checked');
+  assert.equal(result.coveragePlan.omittedChecks, null);
+  assert.equal(result.coveragePlan.partial, true);
+  assert.equal(result.splitAdvice.required, false);
+  assert.deepEqual([readFileSync(index), readFileSync(normal)], before);
+});
+
+test('only an explicitly enforced unit prevents otherwise ready inputs; a broken budget is not a split', async t => {
+  const { env, repo, stage, cli } = fixture(t);
+  stage('api.js', 'export const n = 1;\n');
+  stage('api.test.js', 'assert.equal(n, 1);\n');
+  env.OMP_REVIEW_KIT_MAX_UNIT = '1/200';
+  const prepared = cli('prepare', 0);
+  await submitCommitContext({ repo, env, id: prepared.request.id, context: prepared.template });
+  const ready = cli('preflight', 0);
+  assert.equal(ready.checks.context, 'ok');
+  assert.equal(ready.state, 'INPUTS_READY');
+  assert.equal(ready.unit.over, true);
+  assert.deepEqual(ready.actions, []);
+  env.OMP_REVIEW_KIT_ENFORCE_UNIT = 'true';
+  const refused = cli('preflight', 1);
+  assert.equal(refused.ok, false);
+  assert.deepEqual(refused.actions, ['SPLIT_CHANGE']);
+  env.OMP_REVIEW_KIT_ENFORCE_UNIT = 'off';
+  env.OMP_REVIEW_KIT_MAX_DIFF = 'invalid';
+  assert.deepEqual(cli('preflight', 1).actions, ['FIX_BUDGET']);
+});

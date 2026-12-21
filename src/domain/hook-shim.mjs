@@ -1,5 +1,37 @@
 import { createHash } from 'node:crypto';
 
+// Git calls this before publishing MERGE_HEAD. Refuse the automatic commit: Git then
+// saves the merge state and the normal author command can review the actual parents.
+export const MERGE_REFUSAL = [
+  'echo "review: MERGE_PENDING - automatic commit stopped for review. Check git status, then finish the pending merge:" >&2',
+  'launcher=.omp/review-kit/run-review.mjs',
+  `if [ -f scripts/run-review.mjs ] && [ -f package.json ] && node -e 'process.exit(JSON.parse(require("fs").readFileSync("package.json", "utf8")).name === "omp-reviewer-kit" ? 0 : 1)' 2>/dev/null; then`,
+  '  launcher=scripts/run-review.mjs',
+  'fi',
+  'echo "Next: node $launcher commit --context <file-or->" >&2',
+  'exit 1',
+];
+
+export const PRE_MERGE_HOOK = [
+  '#!/bin/sh',
+  '# omp-reviewer-kit pre-merge-commit v1',
+  ...MERGE_REFUSAL,
+  '',
+].join('\n');
+
+// The common directory serves every linked worktree. Only an unadopted
+// checkout may pass: losing either the runner or a local hook is not an opt-out.
+export const MERGE_ENTRY_PATHS = Object.freeze(['.githooks/pre-commit', '.githooks/pre-merge-commit', '.omp/review-kit/run-review.mjs']);
+export const PRE_MERGE_SHIM = [
+  '#!/bin/sh',
+  '# omp-reviewer-kit pre-merge-commit shim v1',
+  `if ${MERGE_ENTRY_PATHS.map(file => `[ ! -f ${file} ]`).join(' && ')}; then`,
+  '  exit 0',
+  'fi',
+  ...MERGE_REFUSAL,
+  '',
+].join('\n');
+
 // A safety net for git's default hooks directory. Another tool can point core.hooksPath at it (Claude Code
 // Agent Teams does when it creates a worktree), which silently switches the review hook off. A shim stored
 // there still starts the repository's own .githooks/pre-commit, so the review runs from any worktree.

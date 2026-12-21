@@ -8,51 +8,41 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const text = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
 const canonical = value => text(value).replace(/(\.[a-z0-9]+):\d+(?:-\d+)?\b/giu, '$1');
 
-// Two blockers are one defect when they name the same path and line and their
-// normalized problem text agrees. A clone confirmed in a later round carries a
-// fresh candidate id (and fresh wording), so identity by id alone misses it:
-// an overturned objection against the original must settle the clone too, or
-// the host keeps the delivery blocked on a finding the verifier already
-// withdrew. The match stays narrow — same rule, shared path, same line, and
-// either a majority of shared problem tokens or the same symbol anchor with a
-// substantial shared vocabulary.
-const essenceTokens = value => new Set(String(value ?? '').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+const ordered = value => Array.isArray(value) ? value.map(ordered)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])])) : value;
+const address = value => 'F-' + digest(ordered(value)).slice(0, 24);
 
-export function sameFindingEssence(a, b) {
-  if (!a || typeof a !== 'object' || !b || typeof b !== 'object') return false;
-  if (a.rule && b.rule && a.rule !== b.rule) return false;
-  const pathsOf = item => new Set((Array.isArray(item.paths) ? item.paths : [])
-    .map(file => String(file).replaceAll('\\', '/')));
-  const pathsA = pathsOf(a);
-  const pathsB = pathsOf(b);
-  if (![...pathsA].some(file => pathsB.has(file))) return false;
-  const lineA = Number.isInteger(a.line) ? a.line : null;
-  const lineB = Number.isInteger(b.line) ? b.line : null;
-  if (lineA !== null && lineB !== null && lineA !== lineB) return false;
-  const textOf = item => [item.symbol, item.observed, item.expected, item.trigger, item.impact]
-    .filter(value => typeof value === 'string').join(' ');
-  const tokensA = essenceTokens(textOf(a));
-  const tokensB = essenceTokens(textOf(b));
-  if (!tokensA.size || !tokensB.size) return false;
-  let shared = 0;
-  for (const token of tokensA) if (tokensB.has(token)) shared += 1;
-  const jaccard = shared / (tokensA.size + tokensB.size - shared);
-  if (jaccard >= 0.5) return true;
-  const symbol = typeof a.symbol === 'string' ? a.symbol.trim() : '';
-  return symbol.length >= 3 && symbol === (typeof b.symbol === 'string' ? b.symbol.trim() : '')
-    && shared >= 2 && jaccard >= 0.3;
-}
-
-// The findings an objection answer settled. `overturned` (the verifier withdrew
-// the defect) and `fixed` (the verifier agrees the defect is gone) both close
-// the argument; `upheld` and `unsettled` keep it open.
-export function overturnedFindings(objections = [], answers = []) {
-  const settled = new Set((Array.isArray(answers) ? answers : [])
-    .filter(answer => ['overturned', 'fixed'].includes(answer?.status))
-    .map(answer => answer?.objection_id));
-  return (Array.isArray(objections) ? objections : [])
-    .filter(row => row?.finding && settled.has(row.id))
-    .map(row => ({ objectionId: row.id, finding: row.finding }));
+// Name each occurrence before constructing the history map. A lone gap must
+// already have the address it will have when a sibling appears next round.
+function addressed(rows, previous) {
+  const distinct = new Map();
+  for (const row of rows) {
+    const signature = JSON.stringify(ordered(row));
+    if (!distinct.has(signature)) distinct.set(signature, row);
+  }
+  const prior = [...new Map([...(previous?.blockers ?? []), ...(previous?.pendingRechecks ?? [])].map(row => [row.id, row])).values()];
+  const result = [...distinct.values()];
+  for (const row of result) {
+    if (row.linkedId) {
+      // Keep the cause key so a later overturned answer can settle this linked
+      // occurrence and its identical duplicate through compatibleCause.
+      row.legacyId ??= row.id;
+      row.address = row.linkedId;
+      delete row.linkedId;
+      continue;
+    }
+    const siblings = result.filter(other => other.id === row.id);
+    if (row.rule !== 'finding' && siblings.length === 1) continue;
+    const { id: legacyId, status, ...proof } = row;
+    const occurrence = row.rule === 'coverage' ? address(['coverage-detail', proof]) : address(['occurrence@1', legacyId, proof]);
+    const matches = prior.filter(old => (old.legacyId ?? old.id) === legacyId && old.expected === row.expected && old.observed === row.observed
+      && old.impact === row.impact && old.trigger === row.trigger && old.symbol === row.symbol);
+    // Only a unique linked finding may follow a line move. Never choose
+    // between indistinguishable siblings by their model order.
+    row.legacyId ??= legacyId;
+    row.address = siblings.length === 1 && matches.length === 1 && !row.relatedId ? matches[0].id : occurrence;
+  }
+  return result.map(({ address: id, ...row }) => id ? { ...row, id } : row);
 }
 
 function describe({ rule, item, paths = [], source }) {
@@ -64,9 +54,13 @@ function describe({ rule, item, paths = [], source }) {
   const field = item.field ? canonicalFieldPath(item.field) : undefined;
   const symbol = item.symbol || field || item.test_name || item.params?.slice().sort().join(',') || null;
   const cause = item.cause || item.behavior || (rule === 'evidence' ? [item.behavior_kind, item.provider, item.record_id, field, expected, field ? null : item.reason] : item.meaning || item.title || observed);
-  const id = 'F-' + digest([rule, locations, symbol, canonical(cause), canonical(trigger)]).slice(0, 24);
+  const legacyId = 'F-' + digest([rule, locations, symbol, canonical(cause), canonical(trigger)]).slice(0, 24);
+  const requiredTests = (Array.isArray(item.required_tests) ? item.required_tests.filter(Boolean) : [])
+    .map(ordered).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0);
+  const id = rule === 'coverage' ? address(['coverage@2', legacyId, item.line_start, item.line_end, trigger, expected, observed,
+    item.impact, requiredTests.map(test => digest(ordered(test))).sort()]) : legacyId;
   const missing = (Array.isArray(item.missing_fields) ? item.missing_fields : []).map(text).join(', ');
-  const required = (Array.isArray(item.required_tests) ? item.required_tests : []).filter(Boolean).map(t => [t.kind, t.scenario, t.mutant].filter(Boolean).join(': ')).join('; ');
+  const required = requiredTests.map(t => [t.kind, t.scenario, t.mutant].filter(Boolean).join(': ')).join('; ');
   // A consumer cannot reconstruct how to measure an obligation from prose alone:
   // carry the measurement identity so a local dry run and a row template are exact.
   const measurement = rule === 'evidence' ? {
@@ -79,12 +73,14 @@ function describe({ rule, item, paths = [], source }) {
     unit: item.unit ?? null,
     valueType: item.value_type ?? null,
     testName: item.test_name ?? null,
+    ...(item.provider ? { provider: item.provider } : {}),
     behavior: item.behavior_kind ?? item.behavior ?? null,
     // The gate's own guard reads missing_fields; a dry run without them would
     // call a partial measurement proven and disagree with the commit decision.
     missingFields: canonicalMissingFields(item.field, Array.isArray(item.missing_fields) ? item.missing_fields : []),
   } : null;
   return {
+    ...(rule === 'coverage' ? { legacyId, requiredTests, lineEnd: item.line_end ?? null } : {}),
     ...(item.introduced_by_fix_of ? { relatedId: item.introduced_by_fix_of } : {}),
     id, rule, source: source ?? policy.stage, paths: locations, line: item.line_start ?? item.test_line ?? null,
     priority: item.priority ?? null, symbol, expected, observed, trigger, impact: item.impact || item.stated_cost || item.reason || null,
@@ -116,10 +112,17 @@ export function openAssertions(previous) {
 }
 
 // A linked round is explicit. Absence, including a clean but narrower diff, does not establish a fix.
-function compareRound({ previous, rechecks, findings, objections, assertions, settled = [] }) {
+function compareRound({ previous, rechecks, findings, objections, assertions }) {
   const history = [];
   const prior = new Map([...(previous?.pendingRechecks ?? []), ...(previous?.blockers ?? [])].map(item => [item.id, item]));
-  const now = new Map(findings.map(item => [item.id, item]));
+  const now = new Map();
+  for (const item of findings) {
+    if (now.has(item.id)) {
+      if (JSON.stringify(ordered(now.get(item.id))) === JSON.stringify(ordered(item))) continue;
+      throw new Error('AMBIGUOUS_FINDING_ADDRESS: ' + item.id);
+    }
+    now.set(item.id, item);
+  }
   const decisions = new Map();
   for (const item of rechecks) {
     if (!item?.finding_id) continue;
@@ -131,47 +134,32 @@ function compareRound({ previous, rechecks, findings, objections, assertions, se
       decisions.set(id, { status: 'fixed', evidence: `${proof.baseSha}:${proof.recordId}` });
     }
   }
-  const settledHit = item => settled.find(row => sameFindingEssence(row.finding, item)) ?? null;
   for (const item of now.values()) {
     item.status = prior.has(item.id) ? 'still_present' : item.status ?? 'new';
     if (!prior.has(item.id) && prior.has(item.relatedId)) item.status = 'introduced_by_fix';
     if (objections.some(o => o.findingId === item.id)) item.status = 'disputed';
-    // A clone of an overturned finding is settled by the same answer, even
-    // though its id was never disputed directly.
-    else if (settledHit(item)) item.status = 'disputed';
   }
   for (const id of prior.keys()) {
     const checked = decisions.get(id);
-    let status = now.get(id)?.status ?? (['fixed', 'pre_existing'].includes(checked?.status) ? checked.status : 'not_rechecked');
-    let evidence = checked?.evidence ?? null;
-    if (status === 'not_rechecked') {
-      const hit = settledHit(prior.get(id));
-      if (hit) {
-        status = 'fixed';
-        evidence = evidence ?? `objection ${hit.objectionId} settled this finding`;
-      }
-    }
-    history.push({ id, status, evidence });
+    const status = now.get(id)?.status ?? (['fixed', 'pre_existing', 'overturned', 'conflict'].includes(checked?.status) ? checked.status : 'not_rechecked');
+    history.push({ id, status, evidence: checked?.evidence ?? null });
   }
-  const progress = history.some(item => item.status === 'fixed' || item.status === 'pre_existing');
-  const noProgress = prior.size && !progress ? (previous.noProgress ?? 0) + (now.size ? 1 : 0) : 0;
-  const pendingRechecks = history.filter(item => item.status === 'not_rechecked').map(item => prior.get(item.id));
+  const progress = history.some(item => ['fixed', 'pre_existing', 'overturned'].includes(item.status));
+  const conflict = history.some(item => item.status === 'conflict');
+  const noProgress = prior.size && !progress ? (previous.noProgress ?? 0) + (now.size && !conflict ? 1 : 0) : 0;
+  const pendingRechecks = history.filter(item => ['not_rechecked', 'conflict'].includes(item.status)).map(item => prior.get(item.id));
   return { blockers: [...now.values()], history, pendingRechecks, noProgress };
 }
 
-export function reviewResponse({ verdict, confirmed = [], evidence, taskId = null, treeOid, headOid, previous = null,
-  rechecks = [], decisions = [], objections = [], answers = [], notChecked = [], fixRound, attribution = new Map() }) {
-  const findings = confirmed.map(entry => ({ ...describe(entry), ...attribution.get(entry) }));
-  const settled = overturnedFindings(objections, answers);
-  for (const prior of previous?.blockers ?? []) {
-    // A prior finding settled by an overturned objection (itself or a clone of
-    // it) is history, not a carried blocker: a still_present recheck against
-    // its clone must not resurrect it.
-    if (settled.some(row => sameFindingEssence(row.finding, prior))) continue;
+export function reviewResponse({ verdict, confirmed = [], evidence, taskId = null, treeOid, headOid, mergeHead, previous = null,
+  rechecks = [], decisions = [], objections = [], answers = [], notChecked = [], fixRound, attribution = new Map(), links = new Map() }) {
+  const findings = addressed(confirmed.map(entry => ({ ...describe(entry), ...attribution.get(entry),
+    ...(links.has(entry.item) ? { linkedId: links.get(entry.item), status: 'still_present' } : {}) })), previous);
+  for (const prior of [...(previous?.blockers ?? []), ...(previous?.pendingRechecks ?? [])]) {
     if (prior.rule === 'finding' && !findings.some(item => item.id === prior.id) && rechecks.some(item => item?.finding_id === prior.id && item.status === 'still_present')) findings.push({ ...prior });
   }
   for (const objection of objections) {
-    if (verdict.causes?.some(cause => cause.reason.startsWith('OBJECTION_UPHELD: ' + objection.id + ' '))) findings.push({ ...objection.finding });
+    if (!findings.some(item => item.id === objection.findingId) && verdict.causes?.some(cause => cause.reason.startsWith('OBJECTION_UPHELD: ' + objection.id + ' '))) findings.push({ ...objection.finding });
   }
   const unresolved = [];
   const actions = new Set();
@@ -201,10 +189,12 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
       findings.push(describe({ rule: kind === 'maintainability' ? kind : 'finding', item: { reason } }));
     }
   }
-  if (!verdict.pass && !findings.length && !unresolved.length) {
+  const handoff = verdict.transition === 'FULL_REVIEW' && !findings.length && !unresolved.length;
+  if (handoff) actions.add('FULL_REVIEW');
+  if (!handoff && !verdict.pass && !findings.length && !unresolved.length) {
     unresolved.push(describe({ rule: 'procedural', item: { reason: verdict.reasons.join('; ') } }));
   }
-  const round = compareRound({ previous, rechecks, findings, objections, assertions, settled });
+  const round = compareRound({ previous, rechecks, findings, objections, assertions });
   if (round.pendingRechecks.length) {
     const pending = new Set(round.pendingRechecks.map(item => item.id));
     assertions.pending = openAssertions(previous).filter(item => pending.has(item.id));
@@ -212,27 +202,55 @@ export function reviewResponse({ verdict, confirmed = [], evidence, taskId = nul
   for (const entry of round.blockers) actions.add(RULES[entry.rule].action);
   if (round.blockers.length) actions.add('DISPUTE');
   if (unresolved.length) actions.add('RESUME');
-  const stopAutomatic = !verdict.pass && round.noProgress >= 2;
+  const stopAutomatic = !handoff && !verdict.pass && round.noProgress >= 2;
   return {
-    version: POLICY_VERSION, policyDigest: POLICY_DIGEST, headOid, treeOid, taskId, previousRunId: previous?.runId ?? null,
+    version: POLICY_VERSION, policyDigest: POLICY_DIGEST, headOid, treeOid, ...(mergeHead && { mergeHead }), taskId, previousRunId: previous?.runId ?? null,
     round: (previous?.round ?? 0) + 1, verdict: verdict.verdict, verdictClass: verdict.verdictClass ?? null,
     ...(fixRound ? { fixRound } : {}),
+    ...(verdict.verification ? { verification: verdict.verification } : {}),
+    conditional: (verdict.conditional ?? []).map(item => ({ ...describe({ rule: 'coverage', item }), condition: 'Verify the applicable test harness first' })),
+    advisories: (verdict.advisories ?? []).map(item => describe({ rule: 'coverage', item })),
     ...round, assertions, late, stopAutomatic, actions: stopAutomatic ? ['ESCALATE', ...actions] : [...actions], unresolved, notChecked: [...new Set([...notChecked, ...unresolved.map(entry => entry.observed)])],
     unexpectedAnswers: answers.filter(answer => !objections.some(row => row.id === answer?.objection_id)),
     decisions, objections: objections.map(({ id, hash, findingId }) => ({ id, hash, findingId, answers: answers.filter(answer => answer?.objection_id === id) })),
   };
 }
 
-const cell = value => text(value).replaceAll('|', '\\|').replaceAll('<', '&lt;');
+// Rendering is deliberately downstream of admission. Never turn a remaining
+// question or a late measurement into a blocker by including it in the plan.
+export function reviewChecklist(response) {
+  const steps = [];
+  function add(rule, action, items, advisory = false) {
+    if (!Array.isArray(items)) return;
+    items = items.filter(item => item && typeof item === 'object');
+    if (!items.length) return;
+    steps.push({ rule, action, count: items.length, ...(advisory ? { advisory } : {}), items: items.map(item => ({
+      ...item, path: item.paths?.[0] ?? null, line: item.line ?? null,
+      field: item.measurement?.field ?? item.symbol ?? null, closingCheck: item.closingCheck ?? null,
+    })) });
+  }
+  const rules = new Set(['finding', 'coverage', 'maintainability', 'evidence', 'context', 'budget', 'procedural',
+    ...response.blockers.map(item => item.rule ?? 'unknown')]);
+  for (const rule of rules) add(rule, Object.hasOwn(RULES, rule) ? RULES[rule].action : 'INSPECT',
+    response.blockers.filter(item => (item.rule ?? 'unknown') === rule));
+  add('procedural', 'INSPECT', response.unresolved);
+  add('conditional', 'CHECK_TEST_ENVIRONMENT', response.conditional, true);
+  add('pending', 'RECHECK', response.pendingRechecks, true);
+  add('advisory', 'INSPECT', response.advisories, true);
+  add('late', 'REVIEW_LATE', response.late, true);
+  return steps;
+}
+
+const cell = value => text(value).replaceAll('|', '\\|').replaceAll('<', '&lt;').replaceAll('REVIEW_RESULT=', 'REVIEW_RESULT&#61;').replace(/[\x00-\x1f\x7f]/gu, ' ');
 export function appendDecisionReport(markdown, response) {
   const rows = [];
   const plan = response.fixRound;
   if (plan?.previousTreeOid) rows.push(`- Fix round: ${plan.mode}; ${plan.reusedFacts.length} literal searches reused; invalidations: ${plan.invalidations.map(row => row.reason).join(', ') || 'none'}. No prior verdict transferred.`);
-  for (const entry of [...response.blockers, ...response.unresolved]) {
-    rows.push(`- ${entry.id} [${entry.rule}; ${entry.status ?? 'unresolved'}]: ${cell(entry.observed)} → ${cell(entry.closingCheck)}`);
+  for (const step of reviewChecklist(response)) for (const entry of step.items) {
+    rows.push(`- ${cell(entry.id)} [${cell(step.rule)}; ${step.advisory ? 'advisory' : cell(entry.status ?? 'unresolved')}]: ${cell(entry.paths?.join(', '))}:${cell(entry.line)} ${cell(entry.observed)} → ${cell(entry.closingCheck)}`);
     if (entry.witness) rows.push(`  - Previous witness: ${cell(entry.witness.path)}:${entry.witness.line} — ${cell(entry.witness.reason)}`);
   }
-  for (const item of response.history) rows.push(`- Prior ${item.id}: ${item.status} ${cell(item.evidence)}`);
+  for (const item of response.history) rows.push(`- Prior ${cell(item.id)}: ${cell(item.status)} ${cell(item.evidence)}`);
   for (const receipt of response.objections) {
     rows.push(`- Objection ${receipt.id} (${receipt.hash}) → ${receipt.findingId}`);
     for (const answer of receipt.answers) rows.push(`  - ${cell(answer.status)}: ${cell(answer.checked_fact)} — ${cell(answer.reason)} ${cell(JSON.stringify(answer.evidence))}`);

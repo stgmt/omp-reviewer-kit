@@ -66,8 +66,11 @@ function changes(hunk) {
 }
 
 /** Leads for the author and Scout, never findings or evidence that a test exists. */
-export function coveragePlan({ diff, entries, profile }) {
+export function coveragePlan({ diff, entries, profile, diagnostics = false }) {
   const plan = { schema: 'coverage-plan@1', profile, status: 'advisory', evidence: 'unproven' };
+  // Keep author-only diagnostics out of the serialized Scout assignment. A skipped
+  // scan has unknown cardinality; only sampling a completed scan gives an exact count.
+  if (diagnostics) Object.assign(plan, { omittedChecks: null, scan: 'not-checked' });
   if (diff.length > DEFAULT_MAX_BYTES) return { ...plan, partial: true, checks: [] };
   const checks = [];
   const classes = new Map(entries.map(e => [e.path, e.fileClass]));
@@ -124,5 +127,9 @@ export function coveragePlan({ diff, entries, profile }) {
     if (!group.has(item.kind)) group.set(item.kind, item);
   }
   const sample = [...first.values(), ...second.values()].slice(0, MAX_CHECKS);
+  if (diagnostics) {
+    plan.scan = partial || missing.size ? 'partial' : 'checked';
+    plan.omittedChecks = checks.length - sample.length;
+  }
   return { ...plan, partial: partial || missing.size > 0 || sample.length < checks.length, checks: sample };
 }

@@ -19,6 +19,7 @@ import { MUTANTS } from './run-mutation-tests.mjs';
 import { findStaleMutants } from './mutation-runner.mjs';
 import { createCertificate, describeCertificate, gateRun, isUsableCertificate } from '../src/domain/mutation-certificate.mjs';
 import { pruneCertificates, readCertificate, writeCertificate } from '../src/infra/mutation-certificate-store.mjs';
+import { loadResponse } from '../src/infra/review-session.mjs';
 
 /** Version sources that must agree before a release. `field` walks into the parsed document. */
 /** The file the gate process loads its curated mutants from. */
@@ -363,10 +364,7 @@ async function executePreflight({
   findStale = findStaleMutants,
   treeHash = () => workingTreeHash({ cwd }),
   indexTree = () => gitIndexTree(cwd),
-  readReview = async runId => {
-    const { loadResponse } = await import('../src/infra/review-session.mjs');
-    return loadResponse({ repo: cwd, env: process.env, runId });
-  },
+  readReview = async runId => loadResponse({ repo: cwd, env: process.env, runId }),
   readCert = digest => readCertificate(digest),
   writeCert = certificate => writeCertificate(certificate),
   pruneCert = () => pruneCertificates(),

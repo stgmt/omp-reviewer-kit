@@ -4,6 +4,7 @@ import { diffBlockPaths } from '../domain/diff-identity.mjs';
 import { factReceipt } from '../domain/review-journal.mjs';
 import { POLICY_DIGEST } from '../domain/review-policy.mjs';
 import { isGitOid, runStagedGit } from '../infra/git-index-identity.mjs';
+import { StagedTree } from '../infra/staged-tree.mjs';
 import { evidenceLineage } from '../application/evidence-lineage.mjs';
 
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -43,14 +44,14 @@ async function inventory(repo, env, tree) {
   return files;
 }
 
-async function references({ repo, env, treeOid }, { path, symbol }, delta) {
+async function references(tree, { path, symbol }, delta) {
   // Include the declaration as a positive control even for a negative search. Never treat a
   // failed search as no hits. Literal paths cannot be interpreted as globs or exclusions.
   const restrict = delta ? [path, ...delta] : [];
-  const output = await runStagedGit(repo, env, ['--literal-pathspecs', 'grep', '--no-textconv', '-a', '-F', '-l', '-z', '-e', symbol, treeOid, '--', ...restrict], 128 * 1024);
+  const output = await tree.run(['--literal-pathspecs', 'grep', '--no-textconv', '-a', '-F', '-l', '-z', '-e', symbol, tree.treeOid, '--', ...restrict], 128 * 1024);
   const hits = records(output).map(record => {
-    if (!record.startsWith(treeOid + ':')) throw new Error('unexpected search scope');
-    return record.slice(treeOid.length + 1);
+    if (!record.startsWith(tree.treeOid + ':')) throw new Error('unexpected search scope');
+    return record.slice(tree.treeOid.length + 1);
   });
   if (!hits.includes(path)) throw new Error('missing source');
   return hits.filter(file => file !== path).sort();
@@ -134,7 +135,7 @@ export async function planFixRound(input) {
       const old = prior.find(f => f.path === query.path && f.symbol === query.symbol);
       const touched = file => plan.changedPaths.includes(file);
       const stale = !old ? 'new_query' : touched(query.path) ? 'source_changed' : old.references.some(touched) ? 'consumer_changed' : null;
-      const hits = await references(input, query, stale ? null : delta);
+      const hits = await references(StagedTree.from(input), query, stale ? null : delta);
       plan.search.searchedPaths += stale ? current.size : delta.length + 1;
       if (!stale && !hits.length) {
         plan.facts.push(old);

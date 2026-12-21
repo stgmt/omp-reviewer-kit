@@ -454,6 +454,20 @@ describe('Feature: the extension and the Claude shell stop an unreviewed commit'
     assert.equal(await handlers.get('tool_call')({ toolName: 'read', input: { command: 'git commit -m "x"' } }, ctx), undefined, 'only shell tools run commits');
   });
 
+  it('Given only the merge hook is missing, When a message is named --no-verify, Then the OMP tool guard restores the gate', async () => {
+    const { makeRepo } = await open();
+    const repo = await makeRepo('omp-merge-guard');
+    const hook = path.join(repo, '.githooks', 'pre-merge-commit');
+    const original = await readFile(hook, 'utf8');
+    await rm(hook);
+    const onTool = harness().get('tool_call');
+    const ctx = { cwd: repo, ui: { notify() {} } };
+    await onTool({ toolName: 'bash', input: { command: 'git merge --abort' } }, ctx);
+    assert.equal(existsSync(hook), false);
+    await onTool({ toolName: 'bash', input: { command: 'git merge -m "--no-verify" topic' } }, ctx);
+    assert.equal(await readFile(hook, 'utf8'), original);
+  });
+
   it('Given a stray value, When the agent runs git commit, Then OMP repairs it, tells the user and lets the call through', async () => {
     const { makeRepo } = await open();
     const repo = await makeRepo('omp-repair');
@@ -509,6 +523,33 @@ describe('Feature: the extension and the Claude shell stop an unreviewed commit'
     assert.equal(out.length, 2);
   });
 
+  it('Given a merge or pull, Then the Claude guard loads the plugin and denies a blocked heal; an abort is never denied', async () => {
+    const env = { ...process.env, OMP_REVIEW_KIT_PLUGIN_DIR: path.resolve('.') };
+    const out = [];
+    let loaded = 0;
+    let guardCalls = 0;
+    const load = async () => {
+      loaded += 1;
+      return { isGitCommitCommand, installer: { guardCommit: async () => { guardCalls += 1; return { action: 'block', message: 'merge blocked' }; } } };
+    };
+    const guarded = ['git merge topic', 'git pull --no-rebase', 'git merge --continue',
+      'git merge -m "--no-verify" topic', 'git merge -m "--abort" topic', 'git pull -o --ff-only origin main',
+      'git merge -- --abort', 'git pull -- --no-commit'];
+    for (const command of guarded) {
+      await guard({ input: claudeInput(command, '/r'), env, load, out: (line) => out.push(line) });
+    }
+    assert.equal(loaded, guarded.length);
+    assert.equal(guardCalls, guarded.length);
+    assert.equal(out.length, guarded.length);
+    for (const line of out) assert.equal(JSON.parse(line).hookSpecificOutput.permissionDecision, 'deny');
+    await guard({ input: claudeInput('git merge --abort', '/r'), env, load, out: (line) => out.push(line) });
+    assert.equal(guardCalls, guarded.length, 'an abort never reaches the installer guard');
+    assert.equal(out.length, guarded.length, 'an abort is never denied');
+    const before = loaded;
+    await guard({ input: claudeInput('git status', '/r'), env, load, out: (line) => out.push(line) });
+    assert.equal(loaded, before, 'a non-merge command does not load the plugin');
+  });
+
   it('Given a plugin without the guard or a guard that throws, Then the command is allowed', async () => {
     const out = [];
     const env = { ...process.env, OMP_REVIEW_KIT_PLUGIN_DIR: path.resolve('.') };
@@ -531,6 +572,23 @@ describe('Feature: the extension and the Claude shell stop an unreviewed commit'
 });
 
 describe('Feature: git commit detection', () => {
+  it('Given a merge or pull option value, When it resembles an exemption, Then only an actual flag may skip the guard', () => {
+    for (const command of ['merge -m "--no-verify"', 'merge --message --abort', 'merge --mess --quit',
+      'merge -nm --ff-only', 'merge -F --help', 'merge --file --quit', 'merge --into-name --no-commit',
+      'merge -s --abort', 'merge -X --no-verify', 'pull --strategy --ff-only', 'pull --strategy-option --no-commit',
+      'pull -vo --dry-run', 'pull -ro --dry-run', 'pull -ro --abort', 'pull --server-option --no-verify', 'pull --upload-pack --ff-only',
+      'merge -- --abort', 'pull -- --no-verify', 'merge --end-of-options --quit', 'merge --no-verify --verify',
+      'merge --ff-only --ff', 'merge --abort --no-abort', 'merge --no-commit --comm', 'pull --dry-run --no-dry-run']) {
+      assert.equal(isGitCommitCommand(`git ${command} topic`), true, command);
+    }
+    for (const command of ['merge -m -- --no-verify', 'merge -m "" --abort', 'merge -nmtext --no-commit',
+      'merge --message=--abort --quit', 'merge -Sm --no-verify', 'merge --log --no-commit',
+      'pull -oattached --dry-run', 'pull --rebase --ff-only', 'pull --no-commit -- --commit', 'pull -j --dry-run',
+      'merge --ff-only -- --no-ff', 'merge --no-commit -m --commit', 'pull --ff-only -X --no-ff']) {
+      assert.equal(isGitCommitCommand(`git ${command} topic`), false, command);
+    }
+  });
+
   it('Given commands, Then only commits that run the hook are recognised', () => {
     assert.equal(isGitCommitCommand('git commit -m "a b"'), true);
     assert.equal(isGitCommitCommand('cd r && git -C r commit -m x'), true);

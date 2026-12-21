@@ -3,8 +3,8 @@
 // from the first stage that has no result instead of starting over.
 
 import { createHash } from 'node:crypto';
-import { stageEntryValid } from '../domain/review-journal.mjs';
-import { scoutComplete } from './stage-facts.mjs';
+import { STAGE_SCHEMA, stageEntryValid } from '../domain/review-journal.mjs';
+import { scoutInspection } from './stage-facts.mjs';
 
 /**
  * Runs the plan, reusing journaled stages.
@@ -30,11 +30,12 @@ import { scoutComplete } from './stage-facts.mjs';
  *   } | null,
  *   onProgress?: (line: string) => void,
  * }} input
- * @returns {Promise<{ stages: object[], evidence: Map<string, object>, reused: string[] }>}
+ * @returns {Promise<{ stages: object[], evidence: Map<string, object>, reused: string[], diagnostics: Map<string, object> }>}
  */
 export async function runStagePipeline({ runner, steps, journal = null, onProgress = () => {}, scoutProtocol = 'completion@1' }) {
   const completed = new Map();
   const cacheHits = new Set();
+  const diagnostics = new Map();
   const parallel = typeof runner.parallelSlot === 'function' && steps.every(step => Array.isArray(step.dependsOn));
   async function execute(step, slot, signal) {
     const evidence = parallel ? new Map(step.dependsOn.filter(id => completed.has(id)).map(id => [id, completed.get(id)])) : completed;
@@ -47,15 +48,29 @@ export async function runStagePipeline({ runner, steps, journal = null, onProgre
         return [id, source?.exitCode, source?.aborted, source?.structuredStatus, source?.data];
       }),
     ])).digest('hex') : undefined;
-    const complete = value => scoutComplete(step.requiredPaths, value?.data, scoutProtocol);
+    const inspect = value => step.requiredPaths ? scoutInspection(step.requiredPaths, value?.data, scoutProtocol) : null;
+    let scout;
     let stageEvidence = null;
+    let reason = 'journal-unavailable';
     if (journal) {
       const entry = await journal.read(step.id);
-      if (stageEntryValid(entry, { key: journal.key, stageId: step.id }) && entry.inputs === inputs && entry.evidence?.agent === step.agent && complete(entry.evidence)) {
-        stageEvidence = entry.evidence;
-        cacheHits.add(step.id);
-        onProgress(`review: stage ${step.id} reused (journal)`);
-      }
+      const valid = stageEntryValid(entry, { key: journal.key, stageId: step.id });
+      if (valid && entry.inputs === inputs && entry.evidence?.agent === step.agent) {
+        scout = inspect(entry.evidence);
+        if (scout && !scout.complete) reason = 'incomplete-entry';
+        else if (step.matchesInputs && !step.matchesInputs(entry.evidence, evidence)) reason = 'inputs-changed';
+        else {
+          stageEvidence = entry.evidence;
+          reason = 'stage-journal';
+          cacheHits.add(step.id);
+          onProgress(`review: stage ${step.id} reused (journal)`);
+        }
+      } else if (!entry) reason = 'no-readable-entry';
+      else if (entry.schema !== STAGE_SCHEMA) reason = 'schema-mismatch';
+      else if (entry.key !== journal.key || entry.stageId !== step.id) reason = 'identity-mismatch';
+      else if (!valid) reason = 'invalid-entry';
+      else if (entry.inputs !== inputs) reason = 'inputs-changed';
+      else reason = 'agent-mismatch';
     }
     if (!stageEvidence) {
       const task = typeof step.task === 'function' ? step.task(evidence) : step.task;
@@ -65,18 +80,29 @@ export async function runStagePipeline({ runner, steps, journal = null, onProgre
       const outcome = await worker.run(step.agent, step.name, task, signal);
       stageEvidence = outcome?.evidence ?? null;
       if (!stageEvidence) throw new Error(`stage ${step.id} produced no evidence`);
-      if (stageEvidence.structuredStatus === 'valid' && !complete(stageEvidence)) {
+      scout = inspect(stageEvidence);
+      if (stageEvidence.structuredStatus === 'valid' && scout && !scout.complete) {
         stageEvidence = { ...stageEvidence, structuredStatus: 'incomplete' };
-        onProgress(`review: stage ${step.id} incomplete: missing paths or unresolved inspection`);
+        onProgress(`review: stage ${step.id} incomplete: ${scout.issues.join(', ')}`);
       } else if (journal) await journal.write(step.id, stageEvidence, inputs);
     }
     completed.set(step.id, stageEvidence);
+    const observed = { reason, inputs };
+    if (scout) {
+      scout.consumers = hunterConsumers(stageEvidence);
+      if (stageEvidence.structuredStatus !== 'valid' || stageEvidence.exitCode !== 0 || stageEvidence.aborted) {
+        if (stageEvidence.structuredStatus !== 'incomplete') scout.issues.unshift('invalid-output');
+        scout.complete = false;
+      }
+      observed.scout = scout;
+    }
+    diagnostics.set(step.id, observed);
   }
   if (parallel) await runReady(steps, execute);
   else for (const step of steps) await execute(step, 0);
   const ids = steps.map(step => step.id).filter(id => completed.has(id));
   const evidence = new Map(ids.map(id => [id, completed.get(id)]));
-  return { stages: [...evidence.values()], evidence, reused: ids.filter(id => cacheHits.has(id)) };
+  return { stages: [...evidence.values()], evidence, reused: ids.filter(id => cacheHits.has(id)), diagnostics };
 }
 
 // Keep at most two tasks in flight. A skipped conditional is settled but supplies no
@@ -108,13 +134,21 @@ async function runReady(steps, execute) {
   }
 }
 
+export function hunterConsumers(stage) {
+  const consumers = stage?.data?.relevant_consumers;
+  return stage?.structuredStatus === 'valid' && stage.exitCode === 0 && !stage.aborted
+    && Array.isArray(consumers) && consumers.every(value => typeof value === 'string' && value.trim())
+    ? consumers.length : null;
+}
+
 /**
  * The tool budget of one hunter lane, from what the scout found: a small diff and few consumers get
  * a short leash; anything larger gets the full one.
  *
- * @param {{ changedPaths: number, consumers: number }} input
+ * @param {{ changedPaths: number, consumers: number|null, reported?: number }} input
  * @returns {number}
  */
-export function hunterBudget({ changedPaths, consumers }) {
-  return changedPaths <= 5 && consumers <= 3 ? 15 : 30;
+export function hunterBudget({ changedPaths, consumers, reported }) {
+  // Preserve the old threshold even for a partial list; the diagnostic count stays unknown.
+  return changedPaths <= 5 && (consumers ?? reported ?? 0) <= 3 ? 15 : 30;
 }

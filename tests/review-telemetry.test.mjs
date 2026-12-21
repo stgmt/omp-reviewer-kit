@@ -118,7 +118,7 @@ test('Given a linked BLOCK, When the host throws, Then the next round still rece
     assert.equal(interrupted.noProgress, 1);
     assert.deepEqual(interrupted.blockers, []);
     assert.deepEqual(interrupted.actions, ['RESUME']);
-    const next = await previousResponse({ repo, env, context: { ...link, previous_run_id: runId } });
+    const next = await previousResponse({ scope: { repo }, env, context: { ...link, previous_run_id: runId } });
     assert.deepEqual(next.blockers, [blocker]);
     const [record] = await readRunRecords({ env });
     assert.equal(record.state, 'failed');
@@ -178,6 +178,53 @@ test('Given a native stage with a structured payload, When the record stage is b
   assert.equal(stage.status, 'completed');
   assert.deepEqual(stage.counts, { candidates: 1, coverage_gaps: 2 });
   assert.equal(JSON.stringify(stage).includes('private text'), false);
+});
+
+test('Given a failed stage with provider diagnostics, When the record stage is built, Then the diagnostics survive into the record', () => {
+  const [stage] = recordStages([{
+    agent: 'review-finding-verifier', exitCode: 1, structuredStatus: null,
+    providerError: '429 OpenCode Go usage limit reached',
+    attemptedModels: ['opencode-2/deepseek-v4.1-flash', 'opencode-go/deepseek-v4.1-flash'],
+    fallbackChainLength: 6,
+  }]);
+  assert.equal(stage.providerError, '429 OpenCode Go usage limit reached');
+  assert.deepEqual(stage.attemptedModels, ['opencode-2/deepseek-v4.1-flash', 'opencode-go/deepseek-v4.1-flash']);
+  assert.equal(stage.fallbackChainLength, 6);
+});
+
+test('Given a blocked result with causes and a raw fallback error, When the record is built, Then only kinds and the error class cross, never the texts', () => {
+  const record = buildRunRecord({
+    runId: 'run-eco',
+    record: { startedAt: '2026-12-16T09:00:00.000Z' },
+    result: result({
+      verdict: {
+        pass: false, verdict: 'BLOCK', verdictClass: 'EVIDENCE_GAP', blockKind: 'evidence',
+        reasons: ['evidence not proven: E-secret-1'],
+        causes: [
+          { kind: 'evidence', reason: 'evidence not proven: E-secret-1 with private path src/secret.mjs' },
+          { kind: 'finding', reason: 'private finding text' },
+          { kind: 'evidence', reason: 'second evidence reason' },
+        ],
+      },
+      fallback: { applied: true, requested: 'opencode-2/deepseek-v4.1-flash:low', chainLength: 6, error: '429 OpenCode Go usage limit reached (monthly) https://example.invalid/workspace/private-id' },
+      fixRoundEligibility: { eligible: false, reason: 'too-many-paths', deltaPaths: 12, deltaBytes: 400_000 },
+      // The production result always carries its response; with one, reason sentences stay in
+      // the response store by design and only codes cross into the record.
+      response: { actions: ['ADD_EVIDENCE'], blockers: [{ rule: 'evidence' }], unresolved: [], objections: [] },
+    }),
+    finishedAt: '2026-12-16T09:05:00.000Z',
+    durationMs: 300_000,
+  });
+  assert.equal(record.blockKind, 'evidence');
+  assert.deepEqual(record.causeKinds, ['evidence', 'finding']);
+  assert.deepEqual(record.fixEligibility, { eligible: false, reason: 'too-many-paths', deltaPaths: 12, deltaBytes: 400_000 });
+  assert.equal(record.reviewer.fallbackApplied, true);
+  assert.equal(record.reviewer.fallbackChainLength, 6);
+  assert.equal(record.reviewer.fallbackErrorClass, 'usage-limit');
+  const bytes = JSON.stringify(record);
+  assert.equal(bytes.includes('private-id'), false, 'the raw provider error never enters the record');
+  assert.equal(bytes.includes('E-secret-1'), false, 'reason text never enters the record');
+  assert.equal(bytes.includes('src/secret.mjs'), false);
 });
 
 test('Given a finished review, When the record is built, Then state, verdict and every timing are carried over', () => {

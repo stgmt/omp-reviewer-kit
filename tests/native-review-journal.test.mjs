@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { runNativeReview } from '../src/native/native-review.mjs';
-import { readJournal, writeJournal } from '../src/infra/review-journal-store.mjs';
+import { readJournal, writeJournal, readStageEntry, writeStageEntry } from '../src/infra/review-journal-store.mjs';
 import { completed } from './support/stage-fixtures.mjs';
 
 const KIT_ROOT = path.resolve(import.meta.dirname, '..');
@@ -174,7 +174,7 @@ test('Given a changed index tree, When the review runs, Then the stored verdict 
   }
 });
 
-test('Given a journaled verifier that names a reuse lead, When a resumed review recomputes an empty list, Then the stored decision still blocks', async () => {
+test('Given a journaled verifier that names a reuse lead, When scan inputs change, Then only the original set reuses its decision', async () => {
   const repo = await mkdtemp(path.join(tmpdir(), 'review-journal-reuse-'));
   const parent = await mkdtemp(path.join(tmpdir(), 'review-journal-parent-'));
   const journalRoot = await mkdtemp(path.join(tmpdir(), 'review-journal-stages-'));
@@ -206,7 +206,12 @@ test('Given a journaled verifier that names a reuse lead, When a resumed review 
     git(repo, ['config', 'user.name', 'Probe']);
     git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
     await writeFile(path.join(repo, 'base.mjs'), body({ fn: 'collectVisible', out: 'out', item: 'item', seen: 'seen', unique: 'unique', entry: 'entry' }));
-    git(repo, ['add', 'base.mjs']);
+    await mkdir(path.join(repo, 'evidence'));
+    await writeFile(path.join(repo, 'evidence/manifest.json'), JSON.stringify({
+      schema: 'review-evidence@1', scope: ['**'], source: 'owner-waived',
+      waiver: { owner: 'fixture', reason: 'journal replay', scope: ['**'], expiry: '2099-12-31' },
+    }));
+    git(repo, ['add', 'base.mjs', 'evidence']);
     git(repo, ['commit', '-q', '-m', 'base']);
     await writeFile(path.join(repo, 'feature.mjs'), body({ fn: 'gatherShown', out: 'result', item: 'row', seen: 'met', unique: 'kept', entry: 'candidate' }));
     git(repo, ['add', 'feature.mjs']);
@@ -252,19 +257,45 @@ test('Given a journaled verifier that names a reuse lead, When a resumed review 
         throw new Error(`stage ${name} must come from the journal`);
       },
     };
-    // The second scan is truncated on purpose: the recomputed reuse list is empty, and only the id
-    // space stored with the verifier stage can keep its decision meaningful.
+    // Same obligations: losing just the verdict must not lose the confirmed reuse finding.
     const second = await runNativeReview({
       repo,
       kitRoot: KIT_ROOT,
       parentDir: parent,
       env,
-      reuseConfig: { minSimilarity: 1.01 },
       stageRunner: secondRunner,
     });
     assert.equal(replayedStages, 0, 'the pipeline stages are replayed, not re-run');
     assert.equal(second.verdict.pass, false, 'the stored decision still counts against the PASS');
     assert.match(second.verdict.reasons.join(' '), /verifier confirmed 1 finding\(s\) but the reviewer passed/);
+    // Different obligations: never replay that decision for an empty scan, nor
+    // the empty scan's PASS when the complete candidate set is restored.
+    const calls = [];
+    const reduced = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env,
+      reuseConfig: { minSimilarity: 1.01 }, stageRunner: { async run(agent, name, task) {
+        calls.push(name);
+        if (name !== 'FindingVerifier') return firstRunner.run(agent, name);
+        assert.doesNotMatch(task, /"candidate_id": "reuse-1"/);
+        return { evidence: completed(agent, { decisions: [], confirmed_findings: [], confirmed_coverage_gaps: [] }) };
+      } } });
+    assert.notEqual(reduced.journal.key, first.journal.key);
+    assert.ok(calls.includes('FindingVerifier'));
+    assert.equal(reduced.verdict.pass, true, reduced.verdict.reasons.join());
+    const restored = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env, stageRunner: secondRunner });
+    assert.equal(restored.journal.hit, true);
+    assert.equal(restored.verdict.pass, false);
+    const verifierId = 'review-finding-verifier';
+    const entry = await readStageEntry(journalRoot, first.journal.key, verifierId);
+    assert.deepEqual(entry.evidence.candidateIds, ['reuse-1'], 'the journaled verifier carries the reuse ids it saw');
+    assert.deepEqual(entry.evidence.questions.candidateIds, ['reuse-1']);
+    entry.evidence.questions.candidateIds = [];
+    await writeStageEntry(journalRoot, first.journal.key, verifierId, entry);
+    await rm(path.join(journalRoot, first.journal.key, 'journal.json'), { force: true });
+    const refreshed = [];
+    const checked = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env,
+      stageRunner: { run(agent, name) { refreshed.push(name); return firstRunner.run(agent, name); } } });
+    assert.deepEqual(refreshed, ['FindingVerifier', 'Synthesis']);
+    assert.equal(checked.verdict.pass, false);
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(parent, { recursive: true, force: true });

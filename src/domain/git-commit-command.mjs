@@ -6,18 +6,27 @@ const COMMIT_VALUE_OPTIONS = new Set([
 const SHORT_VALUE_OPTIONS = new Set(['m', 'F', 'C', 'c', 't']);
 // Short options whose optional value can only be attached (`-S<keyid>`, `-u<mode>`).
 const SHORT_ATTACHED_OPTIONS = new Set(['S', 'u']);
+const MERGE_VALUES = ['--cleanup', '--strategy', '--strategy-option', '--message', '--file', '--into-name'];
+const PULL_VALUES = ['--cleanup', '--strategy', '--strategy-option', '--upload-pack', '--depth', '--shallow-since',
+  '--shallow-exclude', '--deepen', '--refmap', '--server-option', '--negotiation-tip'];
+const MERGE_EXEMPTIONS = new Map([
+  ['--abort', ['--no-abort']], ['--quit', ['--no-quit']], ['--dry-run', ['--no-dry-run']],
+  ['--no-verify', ['--verify']], ['--no-commit', ['--commit']], ['--ff-only', ['--ff', '--no-ff']],
+]);
 
 function shellCommandSegments(command) {
   const segments = [];
   let words = [];
   let word = '';
+  let quoted = false;
   let quote = '';
   let escaped = false;
 
   const pushWord = () => {
-    if (word.length > 0) {
+    if (word.length > 0 || quoted) {
       words.push(word);
       word = '';
+      quoted = false;
     }
   };
   const pushSegment = () => {
@@ -52,6 +61,7 @@ function shellCommandSegments(command) {
       escaped = true;
     } else if (char === "'" || char === '"') {
       quote = char;
+      quoted = true;
     } else if (char === '\n' || char === '\r') {
       pushSegment();
     } else if (/\s/.test(char)) {
@@ -92,9 +102,37 @@ function shortOptionTakesNextWord(word) {
   return letters.length === word.length - 1 && SHORT_VALUE_OPTIONS.has(letters.at(-1));
 }
 
+function guardsMerge(words, index) {
+  const pull = words[index].toLowerCase() === 'pull';
+  const values = pull ? PULL_VALUES : MERGE_VALUES;
+  // Only a required value at the end of a cluster consumes another word.
+  // -S, pull -r and -j take optional attached values; merge -n is no-stat.
+  const takesNext = pull ? /^-[vqrnaftpk46]*[sXo]$/ : /^-[nevq]*[mFsX]$/;
+  const exemptions = new Set();
+  for (let i = index + 1; i < words.length; i++) {
+    const arg = words[i];
+    if (arg === '--' || arg === '--end-of-options') break;
+    // Git accepts unambiguous long prefixes. An attached =value never
+    // consumes the next word. An ambiguous spelling errs towards guarding.
+    if (takesNext.test(arg)) {
+      i++;
+      continue;
+    }
+    if (!arg.startsWith('--')) continue;
+    if (arg === '--help') return false;
+    // Only an exact exemption can skip the guard. Later switches (including
+    // abbreviated overrides) can cancel it, but a value cannot.
+    for (const flag of exemptions) {
+      if (MERGE_EXEMPTIONS.get(flag).some(name => name.startsWith(arg))) exemptions.delete(flag);
+    }
+    if (MERGE_EXEMPTIONS.has(arg)) exemptions.add(arg);
+    if (values.some(name => name.startsWith(arg))) i++;
+  }
+  return exemptions.size === 0;
+}
+
 /**
- * True when the shell command runs `git commit` in a way that executes the pre-commit hook
- * (`--no-verify` commits skip the hook and are not reported).
+ * True for Git operations that can invoke pre-commit or pre-merge-commit.
  *
  * @param {string} command
  * @returns {boolean}
@@ -130,7 +168,12 @@ export function isGitCommitCommand(command) {
       }
       break;
     }
-    if (words[index]?.toLowerCase() === 'commit') {
+    const operation = words[index]?.toLowerCase();
+    if (operation === 'merge' || operation === 'pull') {
+      if (guardsMerge(words, index)) return true;
+      continue;
+    }
+    if (operation === 'commit') {
       const commitArguments = words.slice(index + 1);
       for (let argumentIndex = 0; argumentIndex < commitArguments.length; argumentIndex += 1) {
         const argument = commitArguments[argumentIndex];

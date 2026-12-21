@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { prepareAtomicFile } from './atomic-json-file.mjs';
+import { CommitSnapshot } from '../domain/commit-snapshot.mjs';
 import { externalStorage, repoIdentity } from './repo-identity.mjs';
 import { isRunAlive, runRecordFile, runsRootDir } from './review-run-store.mjs';
 
@@ -24,9 +25,10 @@ export async function loadResponse({ repo, env, runId }) {
   return result;
 }
 
-export async function previousResponse({ repo, env, context }) {
+export async function previousResponse({ scope, env, context }) {
   if (!context?.previous_run_id) return null;
-  const source = await loadResponse({ repo, env, runId: context.previous_run_id });
+  const source = await loadResponse({ repo: scope.repo, env, runId: context.previous_run_id });
+  if (source.mergeHead !== scope?.mergeHead) throw new Error('MERGE_CHANGED: previous review belongs to another operation');
   if (!source.taskId || source.taskId !== context.task_id) throw new Error('Previous review must belong to this task.');
   // Carry unanswered history into the verifier's input, never directly into the verdict.
   return source.pendingRechecks?.length ? { ...source, blockers: [...source.blockers, ...source.pendingRechecks] } : source;
@@ -44,7 +46,7 @@ async function release(dir, member) {
 }
 
 export function claimSnapshot({ scope, env, runId }) {
-  const key = createHash('sha256').update(JSON.stringify([repoIdentity(scope.repo), scope.headOid, scope.treeOid])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify([repoIdentity(scope.repo), ...new CommitSnapshot(scope).keyParts])).digest('hex');
   return acquireReview({ key, runId, env, repo: scope.repo });
 }
 

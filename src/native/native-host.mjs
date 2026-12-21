@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readObjections } from '../application/review-objections.mjs';
-import { reviewResponse } from '../domain/review-response.mjs';
+import { reviewChecklist, reviewResponse } from '../domain/review-response.mjs';
 import { claimSnapshot, prepareResponse, previousResponse } from '../infra/review-session.mjs';
 import { isMainModule } from '../infra/main-module.mjs';
 import { repoReportsDir } from '../infra/filesystem-report-store-adapter.mjs';
@@ -20,10 +20,36 @@ import { createRunRecorder, formatStageEvent } from './review-telemetry.mjs';
 import { formatDiffSize, formatSplitSuggestion, formatUnitSuggestion } from '../domain/diff-budget.mjs';
 import { runNativeReview } from './native-review.mjs';
 import { readPreparedCommitContext, sameCommitContextScope } from '../application/commit-context.mjs';
-import { captureStagedIdentity } from '../infra/git-index-identity.mjs';
+import { captureMergeIdentity } from './snapshot.mjs';
 import { readEnvironmentClaims } from '../domain/claim-ledger.mjs';
 
 const KIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+// JSON escapes keep terminal controls and embedded protocol tokens inert while
+// allowing checklist readers to recover the exact paths and criteria.
+function displayLine(value) {
+  return String(value).replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,
+    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
+    .replaceAll('REVIEW_RESULT=', 'REVIEW_RESULT\\u003d')
+    .replace(/review:/gu, (token, offset) => offset === 0 ? token : 'review\\u003a');
+}
+
+function printReport(text, verdict) {
+  if (!text) return '';
+  const lines = text.trimEnd().split(/\r?\n/u);
+  return lines.map((line, i) => {
+    if (i === lines.length - 1 && verdict.markerVerdict && line.trim() === `REVIEW_RESULT=${verdict.markerVerdict}`) {
+      return verdict.markerVerdict === verdict.verdict ? line.trim() : `> ${line.trim()}`;
+    }
+    return displayLine(`> ${line}`);
+  }).join('\n') + '\n';
+}
+
+function logChecklist(log, response) {
+  for (const { rule, action, items, advisory = false } of reviewChecklist(response)) {
+    for (const item of items) log('review: checklist ' + JSON.stringify({ rule, action, advisory, item }));
+  }
+}
 
 /**
  * @param {string[]} argv
@@ -35,7 +61,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
   const log = line => {
     if (line === lastProgress) return;
     lastProgress = line;
-    stderr.write(`${line}\n`);
+    stderr.write(`${displayLine(line)}\n`);
   };
   // Live stage lines are on by default — the point of them is to see the review working — and
   // `OMP_REVIEW_KIT_PROGRESS=0` silences them for CI. The final summary line stays either way.
@@ -61,7 +87,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
   let releaseSignals;
   const contextChanged = async error => {
     await observe(() => run.fail(error));
-    log(`review: CONTEXT_CHANGED (${error instanceof Error ? error.message : String(error)}); repeat the commit for the current context`);
+    log(`review: CONTEXT_CHANGED (${error instanceof Error ? error.message : String(error)}); inspect the delivery and current context before any new attempt`);
     logRunRecord(log, run);
     return 1;
   };
@@ -89,9 +115,10 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
         return 1;
       }
     }
+    if (env.OMP_REVIEW_KIT_PROTECTED === '1' && !env.OMP_REVIEW_KIT_DELIVERY_ID) throw new Error('STALE_OPERATION');
     if (env.OMP_REVIEW_KIT_DELIVERY_ID) {
       const { bindDeliveryRun } = await import('../infra/author-delivery-store.mjs');
-      assertDeliveryBranch = await bindDeliveryRun({ repo, env, runId: run.runId, preparedContext });
+      assertDeliveryBranch = await bindDeliveryRun({ delivery: { repo, env, runId: run.runId, kitRoot: KIT_ROOT }, preparedContext });
     }
     // A waiter owns no run: a newer failed record would hide the executor's actual verdict.
     releaseSignals = interrupts ? interruptOnSignals(run) : null;
@@ -99,6 +126,9 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     log(`review: run ${run.runId} started`);
     const result = await runReview({
       previewCoverage,
+      beforeStage: assertDeliveryBranch?.beforeStage,
+      authorizedKit: assertDeliveryBranch?.authorizedKit,
+      allowedMode: assertDeliveryBranch?.allowedMode,
       repo,
       kitRoot: KIT_ROOT,
       parentDir: tmpdir(),
@@ -169,8 +199,20 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
           const hashes = (await readObjections({ scope: preparedContext.scope, env })).map(row => row.hash);
           if (JSON.stringify(hashes) !== JSON.stringify(result.receipts)) throw new Error('objections changed during review');
         }
-        const identity = await captureStagedIdentity({ repo, env });
-        if (!sameCommitContextScope(preparedContext.scope, identity)) throw new Error('the staged tree or HEAD changed during review');
+        const identity = await captureMergeIdentity({ repo, env });
+        if (!sameCommitContextScope(preparedContext.scope, identity)) throw new Error('the staged tree or HEAD changed during review (including merge parents)');
+        if (assertDeliveryBranch) {
+          // Both a fresh PASS and a journal PASS race cancellation at this write.
+          // Do not admit a snapshot that changed while waiting for the writer.
+          await assertDeliveryBranch.authorize();
+          if (result.receipts) {
+            const hashes = (await readObjections({ scope: preparedContext.scope, env })).map(row => row.hash);
+            if (JSON.stringify(hashes) !== JSON.stringify(result.receipts)) throw new Error('objections changed during authorization');
+          }
+          if (!sameCommitContextScope(preparedContext.scope, await captureMergeIdentity({ repo, env }))) {
+            throw new Error('the staged tree or HEAD changed during authorization (including merge parents)');
+          }
+        }
         assertDeliveryBranch?.();
         readPreparedCommitContext(binding);
       } catch (error) {
@@ -189,7 +231,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
       reportDraft = null;
       await observe(() => run.complete({ result, reportPath, reportMs }));
     }
-    stdout.write(result.text ? `${result.text}\n` : '');
+    stdout.write(printReport(result.text, verdict));
     // The PASS line stays byte-identical for every consumer that parses it (`^review: PASS$`), and
     // a BLOCK line still starts `^review: BLOCK`; between them sits the verdict class —
     // FINDINGS, EVIDENCE_GAP or PROCEDURAL — so a host failure (429, no marker, a stall) never
@@ -201,9 +243,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     const evidenceBlock = !verdict.pass && (verdict.blockKind === 'evidence' || result.response?.actions.includes('ADD_EVIDENCE'));
     if (result.response) {
       log('review: result ' + run.runId);
-      for (const entry of [...result.response.blockers, ...result.response.unresolved]) {
-        log('review: ' + entry.id + ' ' + entry.rule + ' ' + JSON.stringify(entry.paths) + ': ' + JSON.stringify(entry.observed) + ' → ' + JSON.stringify(entry.closingCheck));
-      }
+      logChecklist(log, result.response);
       if (!verdict.pass) log('review: actions ' + result.response.actions.join(', '));
       if (result.response.actions.includes('ESCALATE')) log('review: STOP - two substantive rounds without progress. Escalate with evidence; do not loop.');
     }
@@ -217,14 +257,16 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     log(`review: report ${reportPath}`);
     log(verdict.pass
       ? 'review: next - this commit continues; no action needed'
+      : result.response
+        ? 'review: next - inspect the complete checklist and resolve or dispute all blockers together; address procedural failures too. Advisory items do not block. Stop before any unplanned retry.'
       : evidenceBlock
-        ? 'review: next - evidence first: run the named test(s), append the measured rows to the records file named in evidence/manifest.json, update the manifest sha256 of the exact records bytes, and commit ONLY evidence/manifest.json and the records file first; then repeat this commit, fixing any confirmed findings above in the same repeat'
+        ? 'review: next - evidence first: run the named test(s), append the measured rows to the records file named in evidence/manifest.json, update the manifest sha256 of the exact records bytes, and commit ONLY evidence/manifest.json and the records file first; address all other blockers before a planned review'
         : verdict.verdictClass === 'PROCEDURAL'
           ? 'review: next - resume unfinished checks after correcting the procedural failure; other blockers still apply'
           : verdict.blockKind === 'infrastructure'
-            ? 'review: next - infrastructure failure, not a finding about the change: fix the provider/model error above and commit again; completed stages are reused'
+            ? 'review: next - inspect the infrastructure failure and all other blockers before any planned retry; only matching valid stages may be reused'
             : 'review: next - fix and test the confirmed findings, or dispute by id with evidence; do not retry an unchanged BLOCK');
-    if (evidenceBlock) log('review: next - for a merge commit, land that evidence commit on the current branch BEFORE the merge commit, then redo the merge/commit; a manifest or records file staged with this change never certifies it, because the review reads evidence only from the base revision (HEAD)');
+    if (evidenceBlock && !result.response) log('review: next - for a merge commit, check the evidence policy BEFORE the merge commit; do not retry an unchanged BLOCK');
     log('review: next - never bypass the gate with --no-verify to get past a finding; a stage stopped at its deadline is a stall of the review, not a finding about the change');
     // In context on purpose: the tempting mistake after a BLOCK is to recalibrate an expensive
     // mutation gate for a diff that is about to change again. The gate belongs after the PASS.
@@ -235,9 +277,9 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     const response = preparedContext && !previewCoverage && await observe(async () => {
       const reason = 'host error: ' + (error instanceof Error ? error.message : String(error));
       const verdict = { pass: false, verdict: 'BLOCK', verdictClass: 'PROCEDURAL', causes: [{ kind: 'infrastructure', reason }] };
-      const { headOid, treeOid } = preparedContext.scope;
-      const previous = await previousResponse({ repo, env, context: preparedContext.context });
-      return reviewResponse({ verdict, headOid, treeOid, taskId: preparedContext.context?.task_id, previous });
+      const { scope, context } = preparedContext;
+      const previous = await previousResponse({ scope, env, context });
+      return reviewResponse({ ...scope, verdict, taskId: context?.task_id, previous });
     });
     await observe(() => run.fail(error, response));
     logRunRecord(log, run);
@@ -246,10 +288,11 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
         const draft = await prepareResponse({ repo, env, runId: run.runId, response, reportPath: null });
         await draft.publishWithRetry();
         log('review: result ' + run.runId);
+        logChecklist(log, response);
       });
     }
-    log('review: next - the review did not finish; commit again to resume; never guess a verdict');
-    stderr.write(`review: BLOCK [PROCEDURAL] (host error: ${error instanceof Error ? error.message : String(error)})\n`);
+    log('review: next - the review did not finish; inspect the run before any planned retry; never guess a verdict');
+    log(`review: BLOCK [PROCEDURAL] (host error: ${error instanceof Error ? error.message : String(error)})`);
     return 1;
   } finally {
     releaseSignals?.();
@@ -279,15 +322,6 @@ function logRunRecord(log, run) {
   }
 }
 
-/**
- * One stderr line per unproven or contradicted evidence check, so the caller sees which test,
- * which line and why — the BLOCK line itself carries only the check ids. Bounded like the other
- * rendered evidence: the report's `### Evidence` section keeps every check with expected vs
- * observed values.
- *
- * @param {object|null|undefined} evidence
- * @returns {string[]}
- */
 /** Collapse a diagnostic value to one bounded stderr line: model output is never trusted multiline. */
 function singleLine(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
@@ -311,7 +345,7 @@ function stageFailureLines(result) {
       ? result.stages.filter(stage => stage?.providerError)
         .map(stage => ({ agent: stage.agent, providerError: stage.providerError, attemptedModels: stage.attemptedModels, fallbackChainLength: stage.fallbackChainLength }))
       : []);
-  for (const failure of failures.slice(0, 6)) {
+  for (const failure of failures) {
     const attempted = Array.isArray(failure?.attemptedModels) ? failure.attemptedModels : [];
     const parts = [`review: stage ${singleLine(failure?.agent ?? 'unknown')} failed: ${singleLine(failure?.providerError ?? 'no provider error recorded')}`];
     if (attempted.length > 0) parts.push(`attempted ${attempted.map(singleLine).join(', ')}`);
@@ -348,10 +382,7 @@ function evidenceCheckLines(evidence) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(check);
   }
-  let printed = 0;
   for (const members of groups.values()) {
-    if (printed >= 12) break;
-    printed += 1;
     if (members.length === 1) {
       const [check] = members;
       const test = check.test_path
@@ -368,16 +399,15 @@ function evidenceCheckLines(evidence) {
       continue;
     }
     const first = members[0];
-    const ids = members.slice(0, 8).map(check => oneLine(check.id ?? 'E?')).join(', ');
-    const moreIds = members.length > 8 ? ` (+${members.length - 8} more)` : '';
+    const ids = members.map(check => oneLine(check.id ?? 'E?')).join(', ');
     const tests = new Set(members.map(check => oneLine(check.test_path)).filter(Boolean));
     const reason = first.reason ? ` - ${oneLine(first.reason)}` : '';
     const missing = Array.isArray(first.missing_fields) && first.missing_fields.length > 0
       ? `; missing: ${first.missing_fields.map(oneLine).join(', ')}`
       : '';
-    lines.push(`review: evidence ${members.length} check(s) ${first.verdict === 'conflict' ? 'contradicted' : 'not proven'}${reason}${missing}; ids: ${ids}${moreIds}${tests.size ? `; tests: ${tests.size}` : ''}`);
+    lines.push(`review: evidence ${members.length} check(s) ${first.verdict === 'conflict' ? 'contradicted' : 'not proven'}${reason}${missing}; ids: ${ids}${tests.size ? `; tests: ${tests.size}` : ''}`);
+    lines.push('review: evidence sites ' + JSON.stringify(members.map(({ id, test_path, test_line, assertion }) => ({ id, test_path, test_line, assertion }))));
   }
-  if (groups.size > printed) lines.push(`review: evidence ... and ${groups.size - printed} more cause(s) in the report`);
   return lines;
 }
 

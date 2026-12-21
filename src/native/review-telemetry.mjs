@@ -8,6 +8,7 @@ import path from 'node:path';
 
 import {
   RUN_SCHEMA,
+  classifyFallbackError,
   fixRoundCounts,
   formatDuration,
   isTerminalRun,
@@ -15,7 +16,7 @@ import {
   runStateFor,
   stageCounts,
 } from '../domain/review-run-summary.mjs';
-import { prepareRunRecord, pruneRuns, reconcileRuns, runRecordFile, runsRootDir, writeRunRecord } from '../infra/review-run-store.mjs';
+import { attemptLinks, prepareRunRecord, pruneRuns, reconcileRuns, runRecordFile, runsRootDir, writeRunRecord } from '../infra/review-run-store.mjs';
 import { formatDiffSize } from '../domain/diff-budget.mjs';
 
 /** Minimum gap between two live rewrites of the same record, so a chatty reviewer cannot spin the disk. */
@@ -112,6 +113,11 @@ export function recordStages(stages) {
     contextTokens: stage?.contextTokens ?? null,
     role: stage?.role ?? null,
     model: stage?.model ?? null,
+    // Provider-failure diagnostics the stage summary already carries: the record normalizer
+    // bounds them, and dropping them here made a failed stage read as a plain failure.
+    providerError: stage?.providerError ?? null,
+    attemptedModels: Array.isArray(stage?.attemptedModels) ? stage.attemptedModels : [],
+    fallbackChainLength: stage?.fallbackChainLength ?? null,
     counts: stage?.counts ?? stageCounts(stage?.data),
   }));
 }
@@ -143,6 +149,9 @@ function responseMetadata(response) {
   const findings = status => Array.isArray(response.blockers) ? response.blockers.filter(row => row?.status === status).length : null;
   const plan = response.fixRound;
   return {
+    reviewMode: response.fixRoundScope?.mode === 'fix' ? 'fix' : response.fixRoundScope === null ? 'full' : null,
+    requiresFullReview: response.fixRoundScope?.requiresFullReview,
+    execution: response.execution,
     fixRound: plan ? fixRoundCounts({
       mode: plan.mode, facts: count(plan.facts), reusedFacts: count(plan.reusedFacts),
       fullPaths: plan.search?.fullPaths, searchedPaths: plan.search?.searchedPaths,
@@ -187,6 +196,12 @@ export function buildRunRecord({ runId, record, result, reportPath = null, repor
     state,
     verdict: result?.verdict?.verdict ?? (result?.refused ? 'REFUSED' : null),
     verdictClass: result?.verdict?.verdictClass,
+    // Codes only (round-economics T0-lite): the verdict's block kind, its cause kinds and the
+    // fix-round eligibility question with the measured delta size. The reason sentences stay
+    // in the response store and the report, never in this record.
+    blockKind: result?.verdict?.blockKind ?? null,
+    causeKinds: Array.isArray(result?.verdict?.causes) ? result.verdict.causes.map(cause => cause?.kind) : [],
+    fixEligibility: result?.fixRoundEligibility ?? null,
     reasons: result?.refused ? [refusalReason(result.refused)] : result?.response ? [] : result?.verdict?.reasons ?? [],
     notes: result?.refused || result?.response ? [] : result?.verdict?.notes ?? [],
     ...responseMetadata(result?.response),
@@ -206,6 +221,8 @@ export function buildRunRecord({ runId, record, result, reportPath = null, repor
       role: result?.provenance?.role ?? null,
       model: result?.provenance?.model ?? null,
       fallbackApplied: result?.fallback?.applied === true,
+      fallbackChainLength: result?.fallback?.chainLength ?? null,
+      fallbackErrorClass: classifyFallbackError(result?.fallback?.error),
       durationMs: result?.runSummary?.reviewer?.durationMs ?? null,
       tokens: result?.runSummary?.reviewer?.tokens ?? null,
       requests: result?.runSummary?.reviewer?.requests ?? null,
@@ -263,6 +280,7 @@ export function createRunRecorder({
     schema: RUN_SCHEMA,
     runId,
     kitVersion,
+    ...attemptLinks(repo, { runId, deliveryId: env.OMP_REVIEW_KIT_DELIVERY_ID, attempt: env.OMP_REVIEW_KIT_DELIVERY_ATTEMPT }),
     repoRoot: path.resolve(repo),
     repoName: path.basename(path.resolve(repo)),
     state: 'running',
@@ -417,7 +435,7 @@ export function createRunRecorder({
     /** A run that threw before a verdict: recorded as failed, so the log never hides a crash. */
     async fail(error, response = null) {
       if (isTerminalRun(record)) return file;
-      Object.assign(record, responseMetadata(response));
+      Object.assign(record, normalizeRunRecord({ ...record, ...responseMetadata(response) }));
       record.state = 'failed';
       record.verdict = 'FAILED';
       record.reasons = [error instanceof Error ? error.message : String(error)].slice(0, 1);
@@ -437,6 +455,7 @@ export function createRunRecorder({
     async interrupt(reason = 'the runner process was terminated') {
       if (isTerminalRun(record)) return file;
       record.state = 'interrupted';
+      record.interruption = 'signal';
       record.verdict = 'INTERRUPTED';
       record.reasons = [String(reason)].slice(0, 1);
       record.finishedAt = new Date(now()).toISOString();

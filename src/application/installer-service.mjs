@@ -1,13 +1,13 @@
 import { constants, lstatSync, realpathSync } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { compareRunnerVersions, pluginVersion, runnerVersionString } from '../domain/runner-version.mjs';
 import { isSkippedTarget } from '../domain/target-policy.mjs';
 import { hookBodyDigest, isHookNewer, isOwnedHook } from '../domain/hook-template.mjs';
-import { HOOK_SHIM, isOwnedShim, isShimNewer, parseShimMarker } from '../domain/hook-shim.mjs';
-import { CHAIN_FORMAT, hostShellName, isShellHost, unsafeHostControl, readChainBlock, withChainBlock, isOwnedChain } from '../domain/hook-chain.mjs';
+import { HOOK_SHIM, MERGE_ENTRY_PATHS, PRE_MERGE_HOOK, PRE_MERGE_SHIM, isOwnedShim, isShimNewer, parseShimMarker } from '../domain/hook-shim.mjs';
+import { CHAIN_FORMAT, hostShellName, isShellHost, unsafeHostControl, readChainBlock, withChainBlock, isOwnedChain, isMergeChain } from '../domain/hook-chain.mjs';
 import { FileTargetRegistry } from '../infra/target-registry.mjs';
 import { sameRepository } from '../infra/repo-identity.mjs';
 import { repoReportsDir } from '../infra/filesystem-report-store-adapter.mjs';
@@ -99,6 +99,72 @@ function normalizePath(p) {
 
 function normalizeLineEndings(str) {
   return str.replace(/\r\n/g, '\n').trimEnd();
+}
+
+function isCommonDir(dir, common) {
+  return !!common && normalizePath(common) === normalizePath(dir);
+}
+
+// A healthy local gate does not imply the old shared copy was migrated.
+// Re-enter setup for that one known version, not for foreign or absent shims.
+async function needsSetup(info) {
+  if (info.state === 'stale') return true;
+  return info.state === 'active' && !info.chainHookPath && !!info.commonHooksDir
+    && (await assessMergeHook(info.commonHooksDir, { shared: true })).kind === 'legacy';
+}
+
+async function assessMergeHook(dir, { allowChain = false, shared = false } = {}) {
+  const hookPath = path.join(dir, 'pre-merge-commit');
+  const result = kind => ({ hookPath, kind, effective: kind === 'kit' || kind === 'chained' });
+  try {
+    if (!(await lstat(hookPath)).isFile()) return result('foreign');
+    const { content, mode } = await readRegularFile(hookPath);
+    const executable = process.platform === 'win32' || (mode & 0o111) !== 0;
+    if (shared && content === PRE_MERGE_HOOK) return result('legacy');
+    if (content === (shared ? PRE_MERGE_SHIM : PRE_MERGE_HOOK)) return result(executable ? 'kit' : 'not-executable');
+    if (allowChain && executable && isShellHost(content) && !unsafeHostControl(content) && isMergeChain(content)) return result('chained');
+    return result('foreign');
+  } catch (error) {
+    return result(error.code === 'ENOENT' ? 'missing' : 'foreign');
+  }
+}
+
+// Keep assessHook.effective specific to the direct commit entry. The guard and
+// registry must also diagnose the second, independent entry used by git merge.
+export function guardedHook(hook) {
+  return hook?.effective && !hook.mergeHook.effective ? { ...hook, ...hook.mergeHook } : hook;
+}
+
+// New files are published without clobbering a competing writer. Only an exact
+// legacy gate in the shared directory is eligible for in-place migration.
+async function ensureMergeHook(dir, shared = false) {
+  const inspect = () => assessMergeHook(dir, { shared });
+  const { kind, hookPath } = await inspect();
+  if (kind === 'kit') return false;
+  if (kind === 'foreign') throw new Error(`Refusing to overwrite ${hookPath}`);
+  if (kind === 'not-executable') {
+    await verifyRegularFile(hookPath, 0o755);
+    return true;
+  }
+  const tmp = `${hookPath}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+  await writeFile(tmp, shared ? PRE_MERGE_SHIM : PRE_MERGE_HOOK, { flag: 'wx', mode: 0o755 });
+  let published = false;
+  try {
+    if (process.platform !== 'win32') await verifyRegularFile(tmp, 0o755);
+    if (kind === 'legacy') {
+      if ((await inspect()).kind !== 'legacy') return false;
+      await rename(tmp, hookPath);
+      published = true;
+      return true;
+    }
+    await link(tmp, hookPath);
+    return true;
+  } catch (error) {
+    if (error.code !== 'EEXIST' || !(await inspect()).effective) throw error;
+    return false; // Another session published the same gate first.
+  } finally {
+    if (!published) await unlink(tmp);
+  }
 }
 
 function isRegularFile(filePath) {
@@ -488,6 +554,7 @@ export class PluginInstallerService {
    *
    * @param {string} repoRoot
    * @param {string} dir resolved hooks directory git uses
+   * @param {string} [name]
    * @returns {Promise<null | { conflict: string } | {
    *   path: string,
    *   relative: string,
@@ -497,7 +564,7 @@ export class PluginInstallerService {
    *   executable: boolean
    * }>}
    */
-  async #inspectChainHook(repoRoot, dir) {
+  async #inspectChainHook(repoRoot, dir, name = 'pre-commit') {
     const relativeDir = path.relative(repoRoot, dir);
     const outside = !relativeDir || relativeDir === '..' || relativeDir.startsWith('..' + path.sep) || path.isAbsolute(relativeDir);
     if (outside) {
@@ -505,9 +572,9 @@ export class PluginInstallerService {
         conflict: `${dir} is outside this checkout (git can share it with other checkouts), so a review block there would start no runner in those checkouts; chain .githooks/pre-commit.d/${CHAINED_HOOK_NAME} from it by hand, or run the review from .githooks`,
       };
     }
-    const hookPath = path.join(dir, 'pre-commit');
+    const hookPath = path.join(dir, name);
     const relativeHook = path.relative(repoRoot, hookPath).split(path.sep).join('/') || hookPath;
-    if (this.runGit(['ls-files', '--error-unmatch', '--', relativeHook], repoRoot).status === 0) {
+    if (this.runGit(['ls-files', '--error-unmatch', '--', relativeHook], repoRoot).status !== 1) {
       return null;
     }
     let info;
@@ -547,6 +614,9 @@ export class PluginInstallerService {
       };
     }
     const block = readChainBlock(text);
+    if (name === 'pre-merge-commit' && (text.includes('omp-reviewer-kit pre-merge-commit') || (block && !isMergeChain(text)))) {
+      return { conflict: `${relativeHook} carries an edited or incompatible merge gate; left untouched` };
+    }
     if (block !== null && !block.owned) {
       return { conflict: `${relativeHook} carries an edited omp-reviewer-kit chain block; restore or remove it` };
     }
@@ -584,6 +654,7 @@ export class PluginInstallerService {
     const foreign = [];
     for (const name of entries) {
       if (name.endsWith('.sample')) continue;
+      if (name === 'pre-merge-commit' && (await assessMergeHook(dir, { shared: true })).kind !== 'foreign') continue;
       if (name === 'pre-commit') {
         const text = await readFile(path.join(dir, name), 'utf8').catch(() => null);
         if (text !== null && isOwnedShim(text)) continue;
@@ -607,6 +678,9 @@ export class PluginInstallerService {
       // A hooks directory shared between repositories (a symlink) would run this shim in repositories without .githooks.
       const real = await realpath(hooksDir).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)));
       if (real !== null && normalizePath(real) !== normalizePath(hooksDir)) return 'skipped';
+      await mkdir(hooksDir, { recursive: true });
+      // The safety net is best-effort; neither hook may displace a foreign sibling.
+      await ensureMergeHook(hooksDir, true).catch(() => {});
       const target = path.join(hooksDir, 'pre-commit');
       let existing = null;
       try {
@@ -620,7 +694,6 @@ export class PluginInstallerService {
         if (!isOwnedShim(existing)) return 'foreign';
         if (existing === HOOK_SHIM || isShimNewer(existing)) return 'current';
       }
-      await mkdir(hooksDir, { recursive: true });
       const tmpPath = path.join(hooksDir, '.tmp-pre-commit-' + Date.now() + '-' + Math.random().toString(36).slice(2));
       try {
         await writeFile(tmpPath, HOOK_SHIM, { encoding: 'utf8', flag: 'wx', mode: 0o755 });
@@ -655,7 +728,13 @@ export class PluginInstallerService {
     const res = this.runGit(['rev-parse', '--git-path', 'hooks'], repoRoot);
     const hooksDir = path.resolve(repoRoot, res.status === 0 && res.stdout.trim() ? res.stdout.trim() : path.join('.git', 'hooks'));
     const hookPath = path.join(hooksDir, 'pre-commit');
-    const result = (kind) => ({ hooksDir, hookPath, kind, effective: kind === 'kit' || kind === 'shim' || kind === 'chained', hooksPath });
+    const shared = isCommonDir(hooksDir, this.#commonHooksDir(repoRoot));
+    const mergeHook = await assessMergeHook(hooksDir, { allowChain: true, shared });
+    if (shared && mergeHook.kind === 'kit' && !MERGE_ENTRY_PATHS.some(file => isRegularFile(path.join(repoRoot, file)))) {
+      mergeHook.kind = 'dead';
+      mergeHook.effective = false;
+    }
+    const result = (kind) => ({ hooksDir, hookPath, kind, effective: kind === 'kit' || kind === 'shim' || kind === 'chained', hooksPath, mergeHook });
     let info;
     try {
       info = await stat(hookPath);
@@ -739,13 +818,14 @@ export class PluginInstallerService {
     try {
       const repoRoot = this.getRepoRoot(cwd);
       if (!repoRoot || !(await this.#kitExpected(repoRoot))) return { action: 'allow' };
-      let effective = await this.#effectiveHook(repoRoot);
+      let effective = guardedHook(await this.#effectiveHook(repoRoot));
       if (effective.effective) return { action: 'allow' };
       if (process.env.OMP_REVIEW_KIT_AUTO_SYNC !== '0') {
-        await this.setup(repoRoot).catch(() => undefined);
-        const again = await this.#effectiveHook(repoRoot);
+        const repair = await this.setup(repoRoot).catch(() => undefined);
+        const again = guardedHook(await this.#effectiveHook(repoRoot));
         if (again.effective) {
-          return { action: 'allow', repaired: true, message: `reviewer-kit repaired this checkout: git was set to run "${effective.hookPath}" (core.hooksPath ${effective.hooksPath ?? 'unset'}), which does not start the review; the commit is reviewed again.` };
+          if (repair?.state === 'active') return { action: 'allow' };
+          return { action: 'allow', repaired: true, message: `reviewer-kit repaired this checkout: git was set to run "${effective.hookPath}" (core.hooksPath ${effective.hooksPath ?? 'unset'}), which does not enforce the review; the commit is reviewed again.` };
         }
         effective = again;
       }
@@ -757,7 +837,9 @@ export class PluginInstallerService {
     }[effective.kind];
       return {
         action: 'block',
-        message: `reviewer-kit stopped this commit: git would run "${effective.hookPath}" (core.hooksPath ${effective.hooksPath ?? 'unset'}) and ${why}, so the staged change would not be reviewed. Fix it with: git -C "${repoRoot}" config core.hooksPath .githooks (or run /reviewer-kit:setup), then commit again. OMP_REVIEW_KIT_GUARD=0 turns this check off.`,
+        message: effective.hookPath === effective.mergeHook.hookPath
+          ? `reviewer-kit stopped this commit: ${effective.hookPath} is ${effective.kind}. Resolve the pre-merge-commit issue and run /reviewer-kit:setup.`
+          : `reviewer-kit stopped this commit: git would run "${effective.hookPath}" (core.hooksPath ${effective.hooksPath ?? 'unset'}) and ${why}, so the staged change would not be reviewed. Fix it with: git -C "${repoRoot}" config core.hooksPath .githooks (or run /reviewer-kit:setup), then commit again. OMP_REVIEW_KIT_GUARD=0 turns this check off.`,
       };
     } catch {
       return { action: 'allow' };
@@ -840,7 +922,7 @@ export class PluginInstallerService {
 
         try {
           const entries = await readdir(expectedGithooksDir);
-          const foreignHooks = entries.filter((name) => name !== 'pre-commit' && GIT_HOOK_NAMES.has(name));
+          const foreignHooks = entries.filter((name) => name !== 'pre-commit' && name !== 'pre-merge-commit' && GIT_HOOK_NAMES.has(name));
           if (foreignHooks.length > 0) {
             foreignHooksReason = 'Existing unrelated hooks found in .githooks (' + foreignHooks.join(', ') + '); refusing to activate them';
           }
@@ -1023,6 +1105,14 @@ export class PluginInstallerService {
       }
     }
     if (foreignHooksReason && hooksPathRepairable && !conflictReason && !hookOwned && !hookChained && chainHook === null) conflictReason = foreignHooksReason;
+    const mergeDir = chainHook ? path.dirname(chainHook.path) : expectedGithooksDir;
+    const mergeHook = await assessMergeHook(mergeDir, { allowChain: !!chainHook, shared: isCommonDir(mergeDir, commonHooksDir) });
+    if (!conflictReason && mergeHook.kind === 'foreign') {
+      const host = chainHook && await this.#inspectChainHook(repoRoot, mergeDir, 'pre-merge-commit');
+      if (host?.path && host.executable) mergeHook.kind = 'unchained';
+      else if (host?.path) conflictReason = `${host.relative} is not executable; refusing to activate a disabled foreign hook`;
+      else conflictReason = host?.conflict ?? `Cannot manage ${mergeHook.hookPath}: foreign or edited pre-merge-commit hook; left untouched`;
+    }
     let state;
     const hookUsable = hookFilePresent && hookOwned && hookCurrent && hookExecutable;
     const chainUsable = hookChained && chainedHookPresent && chainedHookCurrent
@@ -1037,13 +1127,13 @@ export class PluginInstallerService {
       conflictReason = 'Existing .githooks/pre-commit chains into ' + CHAINED_HOOK_PATH
         + ' but is not executable; fix its mode manually (chmod +x)';
     } else if (((hooksPathConfigured && (hookUsable || chainUsable)) || chainHookActive)
-        && runnerPresent && runnerCurrent) {
+        && runnerPresent && runnerCurrent && mergeHook.effective) {
       state = 'active';
     } else if (chainHook !== null && (chainHook.present || runnerPresent)) {
       // The host hook is there, but the review block is missing, stale, or not executable.
       state = 'stale';
     } else if (hooksPathConfigured && (hookOwned || hookChained) && runnerPresent
-        && ((!hookUsable && !chainUsable) || !runnerCurrent)) {
+        && ((!hookUsable && !chainUsable) || !runnerCurrent || !mergeHook.effective)) {
       state = 'stale';
     } else if (hooksPathRepairable && (hookOwned || hookChained) && runnerPresent) {
       // Installed, but core.hooksPath was moved to git's default hooks directory: setup() puts it back.
@@ -1073,6 +1163,7 @@ export class PluginInstallerService {
       runnerCurrent,
       runnerNewer,
       hookExecutable,
+      mergeHook,
       chainHookPath: chainHook?.path ?? null,
       chainHookPresent: chainHook?.present ?? false,
       chainHookCurrent: chainHook?.current ?? false,
@@ -1175,6 +1266,18 @@ export class PluginInstallerService {
       }
     }
 
+    if (inspection.mergeHook.kind === 'unchained') {
+      updated = await this.#installChain(repoRoot, inspection.mergeHook.hookPath, true) || updated;
+    } else if (!inspection.mergeHook.effective) {
+      const directory = await createSafeDirectory(repoRoot, path.dirname(inspection.mergeHook.hookPath));
+      try {
+        const shared = isCommonDir(path.dirname(inspection.mergeHook.hookPath), inspection.commonHooksDir);
+        updated = await ensureMergeHook(directory.path, shared) || updated;
+      } finally {
+        await directory.handle?.close();
+      }
+    }
+
     // 2. Deploy / ensure runner script
     const canonicalRunnerPath = path.join(this.#pluginRoot, 'templates', 'review-kit', 'run-review.mjs');
     const canonicalRunnerContent = await readFile(canonicalRunnerPath, 'utf8');
@@ -1197,14 +1300,7 @@ export class PluginInstallerService {
     let repairedFrom = null;
     let chainWritten = false;
     if (inspection.chainHookPath !== null) {
-      const chainPath = inspection.chainHookPath;
-      const chained = withChainBlock(await readFile(chainPath, 'utf8'));
-      const chainStat = await stat(chainPath);
-      // git runs the host hook only when it is executable; the kit already owns the file's bytes now.
-      if (chained.action === 'inserted' || chained.action === 'replaced'
-          || (process.platform !== 'win32' && (chainStat.mode & 0o111) === 0)) {
-        chainWritten = await this.#writeIfChanged(repoRoot, chainPath, chained.text, chainStat.mode | 0o111);
-      }
+      chainWritten = await this.#installChain(repoRoot, inspection.chainHookPath);
     } else if (!inspection.hooksPathConfigured) {
       const perWorktree = /(^|[\\/])config\.worktree$/.test(inspection.hooksPathOrigin ?? '');
       const configRes = this.runGit(['config', ...(perWorktree ? ['--worktree'] : []), 'core.hooksPath', '.githooks'], repoRoot);
@@ -1237,6 +1333,16 @@ export class PluginInstallerService {
       repoRoot,
       message,
     };
+  }
+
+  async #installChain(repoRoot, chainPath, merge = false) {
+    const chained = withChainBlock(await readFile(chainPath, 'utf8'), merge);
+    const chainStat = await stat(chainPath);
+    if (chained.action === 'inserted' || chained.action === 'replaced'
+        || (process.platform !== 'win32' && (chainStat.mode & 0o111) === 0)) {
+      return this.#writeIfChanged(repoRoot, chainPath, chained.text, chainStat.mode | 0o111);
+    }
+    return false;
   }
 
   /**
@@ -1288,8 +1394,9 @@ export class PluginInstallerService {
           continue;
         }
         summary.checked += 1;
-        if (info.state !== 'stale') continue;
+        if (!(await needsSetup(info))) continue;
         const result = await this.setup(repo);
+        if (result.state === 'active') continue;
         (result.success ? summary.healed : summary.failed).push(repo);
       } catch {
         summary.failed.push(repo);
@@ -1314,7 +1421,7 @@ export class PluginInstallerService {
       const info = await this.#inspectInstallation(cwd);
       if (info.isGitRepo && (info.state === 'stale' || info.state === 'active')) {
         repoRoot = info.repoRoot;
-        if (info.state === 'stale' && process.env.OMP_REVIEW_KIT_AUTO_SYNC !== '0' && !isSkippedTarget(repoRoot)) current = await this.setup(cwd);
+        if (process.env.OMP_REVIEW_KIT_AUTO_SYNC !== '0' && !isSkippedTarget(repoRoot) && await needsSetup(info)) current = await this.setup(cwd);
         await this.registerTarget(repoRoot);
       }
     } catch {
@@ -1453,6 +1560,8 @@ export class PluginInstallerService {
           ? `This worker checkout is outside the kit's reach: ${notExecutable ? 'the pre-commit hook is not executable' : 'the review runner script is stale'}, and no session repairs it. Refresh it by hand.`
           : hookStatus.hooksPathRepairable
             ? `core.hooksPath points at git's default hooks directory ("${hookStatus.configuredHooksPath}"), so commits skip the review; it is repaired on the next session or commit.`
+            : !hookStatus.mergeHook.effective
+              ? `The pre-merge-commit hook is ${hookStatus.mergeHook.kind}; automatic repair runs at session start or on the next author commit.`
             : hookStatus.chainHookPath
               ? (hookStatus.chainHookCurrent || hookStatus.chainHookNewer) && hookStatus.chainHookExecutable
                 ? 'Review runner script is stale and will be updated on next session.'
@@ -1469,6 +1578,7 @@ export class PluginInstallerService {
     if (repoRoot) {
       const hook = await this.assessHook(repoRoot).catch(() => null);
       if (hook?.kitExpected) {
+        if (!hook.mergeHook.effective) checks.push(doctorCheck('Effective pre-merge-commit hook', 'FAIL', `${hook.mergeHook.hookPath} is ${hook.mergeHook.kind}; run /reviewer-kit:setup`));
         checks.push(hook.effective
           ? doctorCheck('Effective pre-commit hook', 'OK', `git runs ${hook.hookPath} (${hook.kind})`)
           : doctorCheck('Effective pre-commit hook', 'FAIL', `commits here are NOT reviewed: git runs "${hook.hookPath}" (core.hooksPath ${hook.hooksPath ?? 'unset'}), ${hook.kind === 'foreign' ? "another tool's hook that does not call the review" : hook.kind === 'not-executable' ? 'which is not executable' : hook.kind === 'dead' ? 'which starts .githooks/pre-commit, and that file does not exist' : 'which does not exist'}. Run /reviewer-kit:setup, or: git config core.hooksPath .githooks`));
@@ -1485,7 +1595,7 @@ export class PluginInstallerService {
           const info = await this.#inspectInstallation(repo).catch(() => null);
           if (info?.isGitRepo && info.state === 'stale') stale += 1;
           if (info?.isGitRepo) {
-            const hook = await this.assessHook(repo).catch(() => null);
+            const hook = guardedHook(await this.assessHook(repo).catch(() => null));
             if (hook?.kitExpected && !hook.effective) unreviewed.push(repo);
           }
         }

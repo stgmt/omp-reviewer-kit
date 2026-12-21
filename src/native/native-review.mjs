@@ -7,8 +7,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 
 import { coveragePlan } from '../domain/coverage-plan.mjs';
 import { previousResponse } from '../infra/review-session.mjs';
+import { CommitSnapshot } from '../domain/commit-snapshot.mjs';
 import { planFixRound, attributeFindings } from './fix-round.mjs';
-import { reviewResponse, appendDecisionReport, overturnedFindings, sameFindingEssence } from '../domain/review-response.mjs';
+import { reviewResponse, appendDecisionReport } from '../domain/review-response.mjs';
 import { readObjections, evaluateObjections } from '../application/review-objections.mjs';
 import { stageCounts } from '../domain/review-run-summary.mjs';
 import { removeSnapshot, materializeStagedSnapshot, snapshotLineCounts } from './snapshot.mjs';
@@ -16,18 +17,23 @@ import { createStageRunner, evidenceFromResult, fallbackOf, provenanceOf, resolv
 import { appendContextReport, appendEvidenceReport, evidenceTask, hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierPlanned, verifierTask } from './stage-tasks.mjs';
 import {
   composeTieredEvidence, filterEvidenceChecks, loadBaseEvidence, loadStagedEvidence as readStagedEvidence,
-  disclosedFollowingSnapshot, materializeEvidence, normalizeBehaviorKind, validateEvidenceCitations,
+  materializeEvidence, normalizeBehaviorKind, validateEvidenceCitations,
 } from './evidence/manifest.mjs';
 import { openAssertions, rememberAssertions, requireAssertions } from './evidence/round.mjs';
 import { validateAssertionAnchor } from './evidence/assertion-anchor.mjs';
+import { inspectBootstrap } from './evidence/bootstrap.mjs';
+import { checkDisclosureArrival } from './evidence/disclosure-arrival.mjs';
 import { createMeasurementIndex } from './evidence/measurement-index.mjs';
 import { evidenceCacheDir, evidenceCacheKey, isReconciliation, readEvidenceCache, writeEvidenceCache } from './evidence/cache.mjs';
-import { hunterBudget, runStagePipeline } from './stage-pipeline.mjs';
+import { hunterBudget, hunterConsumers, runStagePipeline } from './stage-pipeline.mjs';
+import { verifierQuestions } from './verifier-questions.mjs';
+import { coverageHandoff, harnessKnown } from './stage-facts.mjs';
+import { settleFindings, settlementAnswers } from '../domain/finding-settlement.mjs';
 import { readFallbackEvidence, readStageTranscript } from './fallback-evidence.mjs';
 import { evidenceAdmission, POLICY_DIGEST, reviewBudget } from '../domain/review-policy.mjs';
 import { assessUnit, readUnitBudget, suggestSplitByLoad } from '../domain/diff-budget.mjs';
 import { classifyFilePath, reviewProfileFor, riskLanesFor } from '../domain/file-class.mjs';
-import { fixRoundEligibility, fixRoundVerdict } from '../domain/fix-round-scope.mjs';
+import { fixRoundEligibility, fixRoundScope, fixRoundVerdict } from '../domain/fix-round-scope.mjs';
 import { sanitizePromptToken } from '../domain/prompt-token.mjs';
 import { centralizationGroupIds } from '../domain/maintainability-centralization.mjs';
 import { isTestPath } from '../domain/suspicion-map.mjs';
@@ -38,7 +44,7 @@ import { runCompatAnalysis } from './compat/analyze.mjs';
 import { runContractAnalysis } from './contract/analyze.mjs';
 import { renderReuseLines } from './reuse/report.mjs';
 import { renderCompatLines } from './compat/report.mjs';
-import { HUNTER_AGENT, MAINTAINABILITY_AGENT, SCOUT_AGENT, VERIFIER_AGENT, evaluateReview, readVerdictMarker, reportFindings, stageCompleted } from './verdict.mjs';
+import { BLOCK_KINDS, HUNTER_AGENT, MAINTAINABILITY_AGENT, SCOUT_AGENT, VERIFIER_AGENT, evaluateReview, readVerdictMarker, reportFindings, stageCompleted } from './verdict.mjs';
 import {
   EVIDENCE_STAGE,
   HUNTER_STAGE,
@@ -46,8 +52,10 @@ import {
   MAINTAINABILITY_STAGE,
   SCOUT_STAGE,
   STAGE_SCHEMA,
+  SYNTHESIS_STAGE,
   VERIFIER_STAGE,
   configFingerprint,
+  planStages,
   resolveJournalPolicy,
   reviewKey,
   stageEntryValid,
@@ -57,7 +65,7 @@ import {
 import { journalRootDir, pruneJournals, readJournal, readStageEntry, writeJournal, writeStageEntry } from '../infra/review-journal-store.mjs';
 import { runStagedGit, stagedIgnoredPaths } from '../infra/git-index-identity.mjs';
 import { assertionLedger, assertionSite, canonicalMeasurementUnit, countAssertionLines } from '../domain/review-assertions.mjs';
-import { readAgentsDigest, readKitVersion } from '../infra/kit-fingerprint.mjs';
+import { kitFingerprint, readKitIdentity } from '../infra/kit-fingerprint.mjs';
 import { repoIdentity } from '../infra/repo-identity.mjs';
 import { resolveConfig as resolveMaintainabilityConfig, resolvePolicy as resolveMaintainabilityPolicy } from './maintainability/config.mjs';
 import { resolveReusePolicy } from './reuse/config.mjs';
@@ -106,6 +114,9 @@ export async function runNativeReview({
   previewCoverage = false,
   onProgress = () => {},
   onEvent = () => {},
+  beforeStage,
+  authorizedKit,
+  allowedMode = 'either',
   stageRunner = null,
   runTask = null,
   runContract = runContractAnalysis,
@@ -136,7 +147,9 @@ export async function runNativeReview({
     // A linked correction may run as a fix round over the difference from the last reviewed tree.
     // It is a filter, not an approval: a clean fix round still blocks and requires the full round,
     // and any open evidence obligation or unresolved procedure keeps the normal full round.
-    const previous = await previousResponse({ repo, env, context: preparedContext?.context });
+    const scope = preparedContext?.scope ?? { repo, headOid: snapshot.headOid, treeOid: snapshot.treeOid,
+      ...(snapshot.mergeHead ? { mergeHead: snapshot.mergeHead } : {}) };
+    const previous = await previousResponse({ scope, env, context: preparedContext?.context });
     const baseEvidence = await loadEvidence({ repo, changedPaths, headOid: snapshot.headOid, env });
     let stagedEvidence = { status: 'absent', provenance: 'staged' };
     try {
@@ -145,15 +158,25 @@ export async function runNativeReview({
       stagedEvidence = { status: 'failed', reason: `staged evidence unreadable: ${error instanceof Error ? error.message : String(error)}`, provenance: 'staged' };
     }
     let fixScope = null;
+    // The eligibility question and the measured delta, carried to the run record as codes and
+    // counts only (round-economics T0-lite): a refusal reason that is computed and discarded
+    // cannot be tuned, widened or even counted.
+    let fixEligibility = null;
     if (previous?.verdict === 'BLOCK' && previous.treeOid && previous.treeOid !== snapshot.treeOid) {
       const delta = await fixDelta({ repo, env, fromTree: previous.treeOid, toTree: snapshot.treeOid }).catch(() => null);
       const check = fixRoundEligibility({
         previous, deltaPaths: delta?.paths ?? [], deltaBytes: delta?.diff.length ?? 0,
         stagedPaths: snapshot.changedPaths, baseEvidenceStatus: baseEvidence?.status ?? null, env, previewCoverage,
       });
+      fixEligibility = {
+        eligible: check.eligible,
+        reason: check.reason,
+        deltaPaths: delta ? delta.paths.length : null,
+        deltaBytes: delta ? delta.diff.length : null,
+      };
       if (check.eligible) {
         const entries = snapshot.fileClasses.filter(entry => delta.paths.includes(entry.path));
-        fixScope = { paths: delta.paths, bytes: delta.diff.length };
+        fixScope = fixRoundScope({ paths: delta.paths, bytes: delta.diff.length });
         changedPaths = delta.paths;
         patchBytes = delta.diff.length;
         diffHash = createHash('sha256').update(delta.diff).digest('hex');
@@ -169,6 +192,7 @@ export async function runNativeReview({
         onProgress(`review: fix round over ${delta.paths.length} changed file(s) since the last reviewed tree; PASS requires a full round`);
       }
     }
+    if (allowedMode !== 'either' && allowedMode !== (fixScope ? 'fix' : 'full')) throw new Error('REVIEW_SCOPE_CHANGED');
     // The budget is decided before any model runs: a stage that cannot finish is a cost, not a verdict.
     const budget = reviewBudget(changedPaths, patchBytes, env);
     if (budget.refused) return { staged: true, refused: budget };
@@ -211,20 +235,16 @@ export async function runNativeReview({
     // below from the same base revision; the hash here only decides the journal key.
     const admission = evidenceAdmission(changedPaths, baseEvidence, preparedContext?.context?.evidence_ids, stagedEvidence);
     const { evidenceOnly, stagedRefused } = admission;
+    const disclosureInput = { repo, env, headOid: snapshot.headOid, dir, changedPaths: snapshot.changedPaths, baseEvidence, stagedEvidence };
+    const disclosure = snapshot.changedPaths.every(file => file.startsWith('evidence/')) ? await inspectBootstrap(disclosureInput)
+      : { reasons: await checkDisclosureArrival(disclosureInput), references: [] };
     if (admission.problems.length) throw new Error(admission.problems.map(p => p.reason).join('; '));
-    // An evidence-only change may disclose a following-change test snapshot in
-    // its records (PASS rows for tests landing in the next code commit, with
-    // the source reproduced). Those rows are not claims about HEAD, so the
-    // bootstrap review must not raise a Covers/HEAD mismatch for them; the
-    // assignment says so and the host suppresses such a finding below.
-    const disclosedSnapshot = evidenceOnly && stagedEvidence?.status === 'valid'
-      ? disclosedFollowingSnapshot(stagedEvidence.records) : null;
     const effectiveEvidence = composeTieredEvidence({ base: baseEvidence, staged: stagedEvidence, headOid: snapshot.headOid });
     const evidenceIdentity = effectiveEvidence
       ? `${effectiveEvidence.provenance ?? 'base'}:${effectiveEvidence.status}:${effectiveEvidence.sha256 ?? ''}:${JSON.stringify(effectiveEvidence.manifest ?? null)}:${stagedEvidence.status}:${stagedEvidence.sha256 ?? ''}`
       : 'none';
-    const scope = { repo, headOid: snapshot.headOid, treeOid: snapshot.treeOid };
     const objections = await readObjections({ scope, env });
+    const checkAnswers = decisions => evaluateObjections({ scope, env, objections, decisions });
     const receipts = objections.map(item => item.hash);
     const required = openAssertions(previous);
     const config = {
@@ -241,13 +261,14 @@ export async function runNativeReview({
     // blockers. This belongs to the whole-tree journal, not the narrower policy
     // fingerprint used for rechecking literal references on another tree.
     const requestFingerprint = preparedContext ? `${preparedContext.id}:${preparedContext.contextDigest}` : null;
+    const strictScout = (stageRunner?.scoutProtocol ?? (stageRunner || runTask ? 'legacy' : 'completion@1')) !== 'legacy';
     const identity = {
       repoIdentity: repoIdentity(repo),
       treeOid: snapshot.treeOid,
       diffHash,
-      kitVersion: await readKitVersion(kitRoot),
-      agentsDigest: await readAgentsDigest(kitRoot),
-      evidence: JSON.stringify([POLICY_DIGEST, snapshot.headOid, snapshot.baseTreeOid, evidenceIdentity, receipts, previous?.blockers, required]),
+      ...await readKitIdentity(kitRoot),
+      evidence: JSON.stringify(['review-admission@4', strictScout, POLICY_DIGEST, snapshot.headOid, snapshot.baseTreeOid, scope.mergeHead,
+        disclosure, fixScope, evidenceIdentity, receipts, previous?.blockers, required]),
       configFingerprint: configFingerprint({
         ...config,
         contextFingerprint: previous ? JSON.stringify([requestFingerprint, previous.headOid, previous.treeOid,
@@ -255,20 +276,8 @@ export async function runNativeReview({
           previous.fixRound?.inputs, previous.fixRound?.paths, previous.fixRound?.facts]) : requestFingerprint,
       }),
     };
-    const key = reviewKey(identity);
-    const journal = { key, treeOid: identity.treeOid, hit: false, policy: journalPolicy };
-    if (journalPolicy === 'off') {
-      onProgress('review: journal off (OMP_REVIEW_KIT_JOURNAL=off)');
-    } else if (key === null) {
-      onProgress('review: journal unavailable (no index tree; reuse disabled)');
-    } else {
-      const stored = await readJournal(journalRoot, key);
-      if (!previewCoverage && admission.ok && verdictReusable(stored, { key }) && await replayMatches(stored, objections, scope, env)) {
-        onProgress(`review: journal hit ${key.slice(0, 12)} (${stored.verdict.verdict}, ${stored.finishedAt ?? 'unknown'})`);
-        return reusedResult({ record: stored, journal: { ...journal, hit: true, durationMs: stored.durationMs, finishedAt: stored.finishedAt ?? null }, ignoredStagedPaths, startedMs, now });
-      }
-      onProgress(`review: journal miss ${key.slice(0, 12)}`);
-    }
+    if ((authorizedKit !== undefined || env.OMP_REVIEW_KIT_PROTECTED === '1')
+      && (!authorizedKit || authorizedKit !== kitFingerprint(identity))) throw new Error('STALE_OPERATION');
     onProgress(`review: ${changedPaths.length} staged path(s), profile ${profile}, lanes ${lanes.join(', ')}`);
     const context = { snapshot: { dir, changedPaths, diffHash, baseTreeOid: snapshot.baseTreeOid, mirrors }, repo, profile, lanes };
     const analysisStarted = now();
@@ -332,6 +341,29 @@ export async function runNativeReview({
       unparsedFiles: contractAnalysis.unparsedFiles ?? [],
     };
     onProgress(`review: contract ${contract.status} (${contract.probed} pair(s), policy ${contract.policy})`);
+    // A cold, truncated scan and a warm complete scan can see different obligations
+    // on identical bytes. Bind the actual ordered input (including reuse-N), not
+    // cache counters, elapsed time or temporary artifact locations.
+    identity.evidence = JSON.stringify([identity.evidence, previous?.assertions, previous?.evidenceBaseline,
+      analysis.analysis?.groups, analysis.analysis?.coverage, analysis.analysis?.truncated, maintainability.status,
+      reuse.analysis?.coverage, reuse.analysis?.candidates, reuseLines, compat.analysis?.coverage, compatLines,
+      contract.status, contract.rejected, contract.unproven, contract.unparsedFiles]);
+    const key = reviewKey(identity);
+    const journal = { key, treeOid: identity.treeOid, hit: false, policy: journalPolicy };
+    let journalStatus = journalPolicy === 'off' ? 'off' : 'unavailable';
+    if (journalPolicy === 'off') {
+      onProgress('review: journal off (OMP_REVIEW_KIT_JOURNAL=off)');
+    } else if (key === null) {
+      onProgress('review: journal unavailable (no index tree; reuse disabled)');
+    } else {
+      const stored = await readJournal(journalRoot, key);
+      if (!previewCoverage && admission.ok && verdictReusable(stored, { key }) && await replayMatches(stored, new CommitSnapshot(scope), objections, checkAnswers, fixScope, strictScout, previous)) {
+        onProgress(`review: journal hit ${key.slice(0, 12)} (${stored.verdict.verdict}, ${stored.finishedAt ?? 'unknown'})`);
+        return reusedResult({ record: stored, lanes, journal: { ...journal, hit: true, durationMs: stored.durationMs, finishedAt: stored.finishedAt ?? null }, ignoredStagedPaths, startedMs, now });
+      }
+      journalStatus = previewCoverage || !admission.ok ? 'bypassed' : stored ? 'rejected' : 'miss';
+      onProgress(`review: journal miss ${key.slice(0, 12)}`);
+    }
     const diff = await readFile(path.join(dir, '.review', 'diff.patch'));
     const checklist = coveragePlan({ diff, entries: fileClasses, profile });
     const fixRound = await planFixRound({ ...scope, env, previous, context: preparedContext?.context,
@@ -387,6 +419,7 @@ export async function runNativeReview({
           // stage, so a journal replay binds them to the list the verifier actually saw.
           if (id === VERIFIER_STAGE) {
             evidence.candidateIds = reuseCandidateIds;
+            evidence.questions = verifierStep.sent;
             if (objections.length || evidence.data?.objection_answers?.length) return; // A missing/unsettled response must be re-answerable.
           }
           return writeStageEntry(journalRoot, journal.key, id, {
@@ -408,7 +441,7 @@ export async function runNativeReview({
     // path, a default search root or a bare `cd` stays inside the bytes under review. The live
     // working tree is never the tool surface: one scout command rooted there scanned a repository
     // whose ignored worktree folder held 46 GB, and the review stopped answering for 25 minutes.
-    const perStageRunner = stageRunner ?? (runTask ? null : await createStageRunner({ cwd: dir, kitRoot, onProgress, onEvent, stageTimeoutMs: stageDeadlineMs, loadEngine }));
+    const perStageRunner = stageRunner ?? (runTask ? null : await createStageRunner({ cwd: dir, kitRoot, onProgress, onEvent, stageTimeoutMs: stageDeadlineMs, loadEngine, beforeStage }));
     const runner = perStageRunner ?? wholeRunAdapter(runTask);
     // 1A: the evidence was read from the base revision before the journal key; the stage runs
     // before the planned stages so the assignment and the synthesis see its structured result.
@@ -461,6 +494,7 @@ export async function runNativeReview({
             snapshotDir: dir,
             evidenceDir,
             manifest: effectiveEvidence.manifest,
+            provenance: effectiveEvidence.provenance ?? 'base',
             evidenceIds: preparedContext?.context?.evidence_ids,
             required,
             changedPaths,
@@ -514,10 +548,9 @@ export async function runNativeReview({
       onProgress(`review: evidence ${evidenceResult.status} (${Array.isArray(evidenceResult.checks) ? evidenceResult.checks.length : 0} check(s))`);
       assignmentInput.evidence = { ...evidenceResult, manifest: evidenceManifest };
     } else if (evidenceOnly) {
-      evidenceResult = { status: 'not-applicable', checks: [], reason: 'this change adds the evidence; the base revision cannot carry it',
-        ...(disclosedSnapshot ? { disclosedSnapshot } : {}) };
+      evidenceResult = { status: 'not-applicable', checks: [], reason: 'this change adds the evidence; the base revision cannot carry it' };
       onProgress('review: evidence bootstrap (the change adds only the evidence)');
-      assignmentInput.evidence = evidenceResult;
+      assignmentInput.evidence = { ...evidenceResult, followingSource: disclosure.references };
     } else if (effectiveEvidence?.status === 'waived') {
       evidenceManifest = effectiveEvidence.manifest ?? null;
       evidenceResult = { status: 'waived', checks: [], waiver: effectiveEvidence.waiver };
@@ -537,8 +570,9 @@ export async function runNativeReview({
     }
     const duplicates = reuse.skipped ? [] : (reuse.analysis?.candidates ?? []);
     const reuseCandidateIds = duplicates.map((_, index) => `reuse-${index + 1}`);
-    const steps = planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates, authorContext: preparedContext?.context });
-    const { stages, evidence: stageEvidenceById, reused } = await runStagePipeline({
+    const steps = planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates, fileClasses, authorContext: preparedContext?.context });
+    const verifierStep = steps.find(step => step.id === VERIFIER_STAGE);
+    const { stages, evidence: stageEvidenceById, reused, diagnostics } = await runStagePipeline({
       runner, steps: previewCoverage ? steps.slice(0, 1) : steps, journal: stageJournal, onProgress,
       scoutProtocol: runner.scoutProtocol ?? (stageRunner || runTask ? 'legacy' : 'completion@1'),
     });
@@ -550,69 +584,17 @@ export async function runNativeReview({
       return { staged: true, preview: true, ok, stages: summarizeStages(stages), coveragePlan: checklist, scout: ok ? scout.data : null, reused, receipts, notChecked: ['hunters', 'verification', 'synthesis'] };
     }
     const verifier = stageEvidenceById.get(VERIFIER_STAGE);
-    let verified = verifier && stageCompleted(verifier) ? verifier.data : null;
-    const suppressedSnapshotFindings = [];
-    if (disclosedSnapshot && verifier && verified) {
-      const probe = item => {
-        const file = String(item?.file_path ?? '').replaceAll('\\', '/');
-        if (!file.startsWith('evidence/')) return false;
-        const prose = [item.title, item.observed_behavior, item.expected_behavior, item.reason,
-          item.impact, item.meaning, item.behavior, item.trigger_scenario]
-          .filter(value => typeof value === 'string').join(' ');
-        if (!/test/iu.test(prose)) return false;
-        return disclosedSnapshot.testPaths.some(file2 => prose.includes(file2))
-          || /(?:covers|HEAD|snapshot)/iu.test(prose);
-      };
-      const suppressedIds = new Set();
-      const confirmedFindings = (Array.isArray(verified.confirmed_findings) ? verified.confirmed_findings : [])
-        .filter(item => {
-          if (!probe(item)) return true;
-          if (item?.candidate_id) suppressedIds.add(String(item.candidate_id));
-          suppressedSnapshotFindings.push(item);
-          return false;
-        });
-      const decisions = (Array.isArray(verified.decisions) ? verified.decisions : [])
-        .filter(item => {
-          const confirming = ['confirmed', 'still_present'].includes(String(item?.disposition ?? ''));
-          if (!confirming || !(probe(item) || suppressedIds.has(String(item?.candidate_id ?? '')))) return true;
-          return false;
-        });
-      if (suppressedSnapshotFindings.length || decisions.length !== (verified.decisions?.length ?? 0)) {
-        verified = { ...verified, confirmed_findings: confirmedFindings, decisions };
-        const filteredStage = { ...verifier, data: verified };
-        stageEvidenceById.set(VERIFIER_STAGE, filteredStage);
-        const at = stages.indexOf(verifier);
-        if (at >= 0) stages[at] = filteredStage;
-        onProgress(`review: evidence bootstrap: ${suppressedSnapshotFindings.length} Covers/HEAD mismatch finding(s) on disclosed following-change snapshot rows suppressed`);
-      }
-    }
-    const reviewed = await evaluateObjections({ scope, env, objections, decisions: verified?.objection_answers ?? [] });
-    // An overturned objection settles every clone of the disputed finding, not
-    // only the id it named: a still_present recheck against a same-essence
-    // clone re-opens a withdrawn defect and blocks a PASS the verifier earned.
-    const settledObjections = overturnedFindings(objections, reviewed.answers);
-    const settledPriorIds = new Set(settledObjections.map(row => row.finding?.id).filter(Boolean));
-    const priorById = new Map((previous?.blockers ?? []).map(item => [item.id, item]));
-    const isSettledPrior = item => {
-      const prior = priorById.get(item?.finding_id);
-      return Boolean(prior && (settledPriorIds.has(prior.id)
-        || settledObjections.some(row => sameFindingEssence(row.finding, prior))));
-    };
-    const checkedPrior = await checkedHistory(verified?.prior_checks, previous, scope, env);
-    const priorChecks = checkedPrior.filter(item => !(item?.status === 'still_present' && isSettledPrior(item)));
-    if (priorChecks.length !== checkedPrior.length) {
-      onProgress(`review: ${checkedPrior.length - priorChecks.length} prior finding(s) settled by an overturned objection; not still present`);
-    }
-    for (const item of priorChecks) {
-      if (item?.status === 'still_present' && previous?.blockers.some(prior => prior.rule === 'finding' && prior.id === item.finding_id)) {
-        reviewed.reasons.push('OBJECTION_UPHELD: prior finding still present: ' + item.finding_id);
-      }
-    }
+    const questions = verifierStep.sent ?? verifierStep.questionsFor(stageEvidenceById);
+    const verified = verifier && stageCompleted(verifier) ? verifier.data : null;
+    const reviewed = await checkAnswers(verified?.objection_answers ?? []);
+    const settlement = settleFindings({ previous, checks: await checkedHistory({ input: verified?.prior_checks, previous, scope, env }),
+      validated: reviewed.validated, verifier: verified, questions });
+    reviewed.reasons.push(...settlement.reasons);
     // Paths the scout never read are named, not left as a vague coverage count in the report.
     const scoutReviewed = stageEvidenceById.get(SCOUT_STAGE)?.data?.reviewed_paths;
     const reviewedPaths = new Set(Array.isArray(scoutReviewed) ? scoutReviewed : []);
     const unreviewedPaths = changedPaths.filter(file => !reviewedPaths.has(file));
-    const hunters = laneResults(lanes, stageEvidenceById);
+    const hunters = questions?.hunters ?? laneResults(lanes, stageEvidenceById);
     const synthesis = await runner.run('reviewer-kit', 'Synthesis', synthesisTask({
       input: assignmentInput,
       scout: stageEvidenceById.get(SCOUT_STAGE)?.data ?? null,
@@ -654,6 +636,7 @@ export async function runNativeReview({
       reviewer: reviewerView,
       planned: profile !== 'full' && steps.find(step => step.id === VERIFIER_STAGE).when(stageEvidenceById) ? [VERIFIER_AGENT] : [],
       objectionReasons: reviewed.reasons,
+      questions,
       stages: stagesSoFar,
       profile,
       lanes,
@@ -669,7 +652,7 @@ export async function runNativeReview({
       evidenceReconciliation: evidenceResult,
       evidenceRequired: evidenceOnly ? false : effectiveEvidence?.status === 'missing' || effectiveEvidence?.status === 'failed' || evidenceApplicable,
       stagedEvidencePaths: stagedRefused ? admission.stagedPaths : [],
-      evidenceCitationReasons,
+      evidenceCitationReasons: [...evidenceCitationReasons, ...disclosure.reasons],
       contract,
       recheck,
     });
@@ -678,11 +661,13 @@ export async function runNativeReview({
     let verdictMs = now() - verdictStarted;
     // The synthesis may only propose a finding. When it blocks with claims no stage confirmed, the
     // claims are settled by calling them against the snapshot, never by trusting or ignoring them.
+    const recheckRequested = verdict.recheckNeeded;
+    let recheckStage = null;
     if (verdict.recheckNeeded) {
       const claims = reportFindings(reviewerView?.text).items;
       onProgress(`review: re-verifying ${claims.length} finding(s) the report raised; no stage confirmed them`);
-      const outcome = await runner.run(VERIFIER_AGENT, 'FindingRecheck', recheckTask({ snapshotDir: dir, findings: claims }));
-      const recheckStage = outcome?.evidence ?? null;
+      const outcome = await runner.run(VERIFIER_AGENT, 'FindingRecheck', recheckTask({ snapshotDir: dir, findings: claims, fixRoundScope: fixScope }));
+      recheckStage = outcome?.evidence ?? null;
       if (recheckStage) stages.push({ ...recheckStage, recheck: true });
       const completed = recheckStage ? stageCompleted(recheckStage) : false;
       const list = value => (Array.isArray(value) ? value.length : 0);
@@ -696,7 +681,7 @@ export async function runNativeReview({
       // `report-N`, so a duplicate or an out-of-range id cannot stand in for an unexamined claim.
       const answered = new Map();
       for (const decision of decisions) {
-        const match = /^(?:report[-_ ]?)?(\d+)$/i.exec(String(decision?.candidate_id ?? '').trim());
+        const match = /^report-([1-9]\d*)$/u.exec(String(decision?.candidate_id ?? ''));
         if (!match) continue;
         const index = Number(match[1]);
         if (!Number.isInteger(index) || index < 1 || index > claims.length || answered.has(index)) continue;
@@ -711,7 +696,7 @@ export async function runNativeReview({
       // Silence is not a rejection: the pass needs a decisive disposition for every numbered claim.
       // A claim the verifier could not reach (not_proven, a missing entry, a duplicate id, a
       // truncated answer) leaves the block standing exactly as it did before the recheck.
-      const settled = confirmedByClaim + rejectedByClaim === claims.length;
+      const settled = decisions.length === claims.length && confirmedByClaim + rejectedByClaim === claims.length;
       const secondStarted = now();
       verdict = decide(stages, {
         verdict: !completed ? 'failed' : confirmed > 0 ? 'confirmed' : settled ? 'rejected' : 'unsettled',
@@ -746,15 +731,25 @@ export async function runNativeReview({
     const response = reviewResponse({
       fixRound, attribution,
       verdict, confirmed: verdict.confirmed, evidence: evidenceResult, taskId: preparedContext?.context?.task_id,
-      treeOid: snapshot.treeOid, headOid: snapshot.headOid, previous, rechecks: priorChecks, decisions,
-      objections, answers: reviewed.answers, notChecked: [...unreviewedPaths.map(file => 'Scout: ' + file),
-        ...suppressedSnapshotFindings.map(item => `evidence bootstrap: disclosed following-change snapshot finding suppressed for ${item.file_path ?? 'evidence/'} (${item.title ?? item.observed_behavior ?? 'Covers/HEAD mismatch'})`)],
+      ...new CommitSnapshot(scope), previous, rechecks: settlement.rechecks, links: settlement.links, decisions,
+      objections, answers: reviewed.answers, notChecked: unreviewedPaths.map(file => 'Scout: ' + file),
     });
     response.fixRoundScope = fixScope
       ? { mode: 'fix', paths: fixScope.paths, bytes: fixScope.bytes, requiresFullReview: verdict.blockKind === 'full-review-required' }
       : null;
+    response.scoutInspection = diagnostics.get(SCOUT_STAGE)?.scout ?? null;
+    response.coverageHandoff = coverageHandoff({ scout: stageEvidenceById.get(SCOUT_STAGE)?.data, hunters, profile });
+    if (questions) response.questionSet = { schema: questions.schema, items: questions.items };
     // A failed stage or an ambiguous duplicate must not erase the next round's question.
     rememberAssertions(response, required, citedChecks);
+    if (fixScope && previous) {
+      // Skipping Evidence cannot create a new baseline. Retain the last full
+      // tree and question identities, never a successful proof or outcome.
+      response.evidenceBaseline = previous.evidenceBaseline ?? {
+        treeOid: previous.treeOid,
+        entries: (previous.assertions?.entries ?? []).map(({ id, identity, anchor }) => ({ id, identity, anchor })),
+      };
+    }
     text = appendDecisionReport(text, response);
     if (fixCleanPass) text = text.replace(/REVIEW_RESULT=PASS\s*$/u, 'REVIEW_RESULT=BLOCK');
     const finishedMs = now();
@@ -778,7 +773,7 @@ export async function runNativeReview({
     // that never answered — the finished stages are already journaled one by one and are reused.
     const stalledStage = stages.find(stage => stage.timedOut === true);
     if (stalledStage && journalPolicy !== 'off') {
-      onProgress(`review: verdict not stored for reuse (${stalledStage.agent ?? 'a stage'} was stopped at its deadline); the next attempt resumes from it`);
+      onProgress(`review: verdict not stored for reuse (${stalledStage.agent ?? 'a stage'} was stopped at its deadline); only matching valid stages may be reused`);
     }
     // An infrastructure verdict is not stored either: replaying it would answer the next attempt
     // with the same provider failure in milliseconds and masquerade as a fresh review. Completed
@@ -796,13 +791,20 @@ export async function runNativeReview({
     // synthesis outcome, not a property of the bytes: storing it would replay the identical
     // BLOCK on every recommit of the same tree and the retry could never pass. The stages are
     // journaled one by one, so the next attempt reuses them and re-runs only the synthesis.
-    const unstableVerdict = perStageRunner !== null && verdict.causes.some(cause => ['stage-missing', 'stage-invalid', 'infrastructure'].includes(cause.kind));
+    const unstableVerdict = reviewed.reasons.some(reason => !reason.startsWith('OBJECTION_UPHELD:'))
+      || (perStageRunner !== null && verdict.causes.some(cause => ['stage-missing', 'stage-invalid', 'infrastructure'].includes(cause.kind)));
+    response.execution = describeExecution({
+      lanes, verdict, journalStatus, diagnostics, stageEvidenceById, reused, evidenceStage, evidenceCache,
+      reusedFacts: fixRound?.reusedFacts?.length ?? 0, whole: !perStageRunner, fix: !!fixScope, evidenceOnly,
+      evidenceStatus: effectiveEvidence?.status, reviewer, reviewerView, synthesis, recheckRequested, recheck: recheckStage,
+      objections: objections.length, objectionIssues: reviewed.reasons.length,
+    });
     if (!stalledStage && infraStage && journalPolicy !== 'off') {
-      onProgress(`review: verdict not stored for reuse (${infraStage.agent ?? 'a stage'} did not complete); the next attempt resumes from it`);
+      onProgress(`review: verdict not stored for reuse (${infraStage.agent ?? 'a stage'} did not complete); only matching valid stages may be reused`);
     } else if (!stalledStage && !infraStage && infraReviewer && journalPolicy !== 'off') {
-      onProgress('review: verdict not stored for reuse (the reviewer task failed); the next attempt resumes from it');
+      onProgress('review: verdict not stored for reuse (the reviewer task failed); only matching valid stages may be reused');
     } else if (!stalledStage && !infraStage && !infraReviewer && unstableVerdict && journalPolicy !== 'off') {
-      onProgress('review: verdict not stored for reuse (the synthesis verdict was invalid); the next attempt reuses the finished stages and re-runs the synthesis');
+      onProgress(`review: verdict not stored for reuse (${response.execution.causeKinds.join(', ')}); only matching valid stages may be reused`);
     }
     if (journal.key !== null && journalPolicy !== 'off' && !stalledStage && !infraStage && !infraReviewer && !unstableVerdict) {
       await writeJournal(journalRoot, journal.key, {
@@ -823,6 +825,7 @@ export async function runNativeReview({
         verdict,
         response,
         text,
+        scoutHarness: strictScout && !harnessKnown(stageEvidenceById.get(SCOUT_STAGE)?.data) ? null : stageEvidenceById.get(SCOUT_STAGE)?.data?.test_harness,
         provenance: reviewer ? provenanceOf(reviewer) : { role: null, model: null },
         fallback,
         reviewer: {
@@ -859,6 +862,7 @@ export async function runNativeReview({
       fixRoundScope: fixScope
         ? { mode: 'fix', paths: fixScope.paths, bytes: fixScope.bytes, requiresFullReview: verdict.blockKind === 'full-review-required' }
         : null,
+      fixRoundEligibility: fixEligibility,
       fileClasses,
       provenance: reviewer ? provenanceOf(reviewer) : { role: null, model: null },
       fallback,
@@ -984,7 +988,7 @@ function summarizeStages(stages, stageDiagnostics = new Map()) {
  * }} input
  * @returns {Array<object>}
  */
-function planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates = [], authorContext }) {
+function planSteps({ assignmentInput, dir, profile, lanes, maintainability, analysis, duplicates = [], fileClasses, authorContext }) {
   const snapshotPaths = assignmentInput.context.snapshot.changedPaths;
   const facts = assignmentInput.fixRound ? [assignmentInput.evidence, assignmentInput.fixRound] : assignmentInput.evidence;
   const steps = [
@@ -1003,7 +1007,8 @@ function planSteps({ assignmentInput, dir, profile, lanes, maintainability, anal
         authorContext: lane === 'correctness' || lane === 'content-risk' ? authorContext : null,
         budget: hunterBudget({
           changedPaths: snapshotPaths.length,
-          consumers: (evidence.get(SCOUT_STAGE)?.data?.relevant_consumers ?? []).length,
+          consumers: hunterConsumers(evidence.get(SCOUT_STAGE)),
+          reported: evidence.get(SCOUT_STAGE)?.data?.relevant_consumers?.length,
         }),
       }),
     });
@@ -1034,34 +1039,42 @@ function planSteps({ assignmentInput, dir, profile, lanes, maintainability, anal
       objections: assignmentInput.objections.length,
       prior: assignmentInput.prior?.length ?? 0,
     }),
-    task: evidence => verifierTask({
-      input: assignmentInput,
-      scout: evidence.get(SCOUT_STAGE)?.data ?? null,
-      hunters: laneResults(lanes, evidence),
-      coverageGaps: laneResults(lanes, evidence)
-        .flatMap(result => (Array.isArray(result.data?.coverage_gaps) ? result.data.coverage_gaps : [])),
-      duplicates,
-      profile,
-      authorContext,
-    }),
+    questionsFor(evidence) {
+      return verifierQuestions({ profile, hunters: laneResults(lanes, evidence), duplicates, fileClasses,
+        testHarness: evidence.get(SCOUT_STAGE)?.data?.test_harness, prior: assignmentInput.prior, objections: assignmentInput.objections, authorContext });
+    },
+    matchesInputs(cached, evidence) {
+      return JSON.stringify(cached.questions) === JSON.stringify(this.questionsFor(evidence));
+    },
+    task(evidence) {
+      const scout = evidence.get(SCOUT_STAGE)?.data ?? null;
+      this.sent = this.questionsFor(evidence);
+      return verifierTask({ input: assignmentInput, scout, hunters: this.sent.hunters,
+        coverageGaps: this.sent.coverageGaps, duplicates, profile, authorContext });
+    },
   });
   return steps;
 }
 
 // Only a unique, snapshot-grounded answer can close an older issue. Other categories
 // (coverage, evidence, maintainability) still need their own current blocking predicates.
-async function checkedHistory(input, previous, scope, env) {
+async function checkedHistory(options) {
+  const { input, previous, scope, env } = options;
   if (!previous || !Array.isArray(input)) return [];
   // A verifier's prose citation cannot substitute for a current measurement.
-  const known = new Set(previous.blockers.filter(item => item.rule !== 'evidence').map(item => item.id));
+  const known = new Map(previous.blockers.filter(item => item.rule !== 'evidence').map(item => [item.id, item]));
   const checks = input.filter(item => known.has(item?.finding_id));
   const refs = new Map(checks.map(item => [item, /^([^:\r\n]+):([1-9]\d*)\b/u.exec(item.evidence)]));
   const paths = new Set([...refs.values()].filter(Boolean).map(match => match[1]));
   const counts = await snapshotLineCounts(scope, paths, env);
-  return checks.filter(item => {
-    if (item.status === 'still_present') return true;
+  return checks.flatMap(item => {
     const ref = refs.get(item);
-    return ref && counts.get(ref[1]) >= Number(ref[2]) && checks.filter(other => other.finding_id === item.finding_id).length === 1;
+    const old = known.get(item.finding_id);
+    const grounded = !!ref && counts.get(ref[1]) >= Number(ref[2]) && (!old.paths?.length || old.paths.includes(ref[1]));
+    if (item.status === 'still_present') return [{ ...item, grounded }];
+    // Neither a citation nor an arbitrary status is a receipt.
+    if (!['fixed', 'pre_existing', 'not_rechecked'].includes(item.status)) return [];
+    return grounded && checks.filter(other => other.finding_id === item.finding_id).length === 1 ? [item] : [];
   });
 }
 
@@ -1080,11 +1093,17 @@ function laneResults(lanes, evidence) {
 }
 
 // A matching journal key cannot repair a lost verdict marker or a corrupt objection answer.
-async function replayMatches(stored, objections, scope, env) {
+async function replayMatches(stored, identity, objections, checkAnswers, fixScope, strictScout, previous) {
   const { response, verdict } = stored;
+  if ((strictScout || stored.scoutHarness !== undefined) && !harnessKnown({ test_harness: stored.scoutHarness })) return false;
   const marker = readVerdictMarker(stored.text).verdict;
-  if (!marker || marker !== verdict.markerVerdict) return false;
-  if (response?.treeOid !== scope.treeOid || response.headOid !== scope.headOid || response.policyDigest !== POLICY_DIGEST
+  const handoff = verdict.transition === 'FULL_REVIEW';
+  if (!!fixScope !== (response?.fixRoundScope?.mode === 'fix') || (fixScope && verdict.pass)) return false;
+  if (handoff !== (response?.fixRoundScope?.requiresFullReview === true) || handoff !== (verdict.blockKind === 'full-review-required')) return false;
+  if (handoff && (!fixScope || response.blockers?.length || response.unresolved?.length
+    || response.actions?.length !== 1 || response.actions[0] !== 'FULL_REVIEW')) return false;
+  if (!marker || marker !== (handoff ? 'BLOCK' : verdict.markerVerdict)) return false;
+  if (!identity.matches(response) || response.policyDigest !== POLICY_DIGEST
     || response.verdict !== verdict.verdict || verdict.pass !== (verdict.verdict === 'PASS')
     || !Array.isArray(response.actions) || !Array.isArray(response.blockers) || !Array.isArray(response.unresolved)
     || (verdict.pass && (response.blockers.length || response.unresolved.length))
@@ -1096,11 +1115,86 @@ async function replayMatches(stored, objections, scope, env) {
       || !Array.isArray(saved.answers) || saved.answers.length !== 1 || saved.answers[0]?.objection_id !== row.id) return false;
     decisions.push(saved.answers[0]);
   }
-  const checked = await evaluateObjections({ objections, scope, env, decisions });
+  const checked = await checkAnswers(decisions);
+  const settlements = settlementAnswers({ previous, objections, validated: checked.validated });
+  for (const row of response.history ?? []) {
+    if (row.status === 'conflict' || (verdict.pass && row.status === 'still_present')) return false;
+    const answers = settlements.filter(answer => answer.findingId === row.id);
+    if (row.status === 'overturned' && !answers.some(answer => answer.status === 'overturned' && answer.receipt === row.evidence)) return false;
+    if (answers.some(answer => answer.status === 'overturned') && row.status !== 'overturned') return false;
+  }
   return checked.reasons.every(reason => !verdict.pass && reason.startsWith('OBJECTION_UPHELD:') && verdict.reasons?.includes(reason));
 }
 
-function reusedResult({ record, journal, ignoredStagedPaths, startedMs, now }) {
+function evidenceSkipReason(run) {
+  if (run.fix) return 'fix-round';
+  if (run.evidenceOnly) return 'evidence-only';
+  if (run.whole && run.evidenceStatus === 'valid') return 'whole-run';
+  return ['failed', 'missing', 'waived', 'not-applicable'].includes(run.evidenceStatus) ? run.evidenceStatus : 'condition-false';
+}
+
+// Current runner work only. Never copy historical timings, lane names from a model,
+// raw errors or task inputs into this projection, even for an older journal record.
+function describeExecution(run) {
+  const { lanes, verdict, journalStatus, evidenceCache, whole } = run;
+  const hit = journalStatus === 'hit';
+  const causes = Array.isArray(verdict.causes) ? verdict.causes : [];
+  const causeKinds = [...new Set(causes.map(c => c?.kind).filter(kind => BLOCK_KINDS.includes(kind)))];
+  const recheckId = 'finding-recheck';
+  const ids = [EVIDENCE_STAGE, ...planStages({ lanes, maintainabilityPlanned: true }), VERIFIER_STAGE, SYNTHESIS_STAGE, recheckId];
+  const stages = ids.map(id => {
+    const row = { id, status: 'not-planned', reason: 'condition-false', durationMs: null, issues: [] };
+    if (hit) return { ...row, status: 'not-started', reason: 'verdict-journal' };
+    let result;
+    if (id === EVIDENCE_STAGE) {
+      if (!evidenceCache) return { ...row, reason: evidenceSkipReason(run) };
+      result = run.evidenceStage;
+      row.status = evidenceCache.hit ? 'reused' : 'fresh';
+      row.reason = evidenceCache.journalHit ? 'stage-journal' : evidenceCache.hit ? 'evidence-cache' : 'cache-miss';
+      if (!evidenceCache.journalHit) row.inputs = evidenceCache.key;
+    } else if (id === SYNTHESIS_STAGE) {
+      result = run.reviewer;
+      row.status = whole ? 'unknown' : 'fresh';
+      row.reason = whole ? 'whole-run' : 'synthesis';
+      if (run.synthesis.evidence?.timedOut) row.issues.push('timeout');
+      if (run.reviewerView?.yieldStatus !== 'success' || run.reviewerView.text == null) row.issues.push('yield-failed');
+      else if (!verdict.markerVerdict) row.issues.push('invalid-marker');
+    } else if (id === recheckId) {
+      if (!run.recheckRequested) return row;
+      if (whole) return { ...row, status: 'not-started', reason: 'whole-run' };
+      result = run.recheck;
+      row.status = 'fresh';
+      row.reason = 'unconfirmed-claims';
+    } else {
+      const observed = run.diagnostics.get(id);
+      if (!observed) return row;
+      result = run.stageEvidenceById.get(id);
+      row.status = run.reused.includes(id) ? 'reused' : whole ? 'unknown' : 'fresh';
+      row.reason = journalStatus === 'off' ? 'journal-off' : observed.reason;
+      row.inputs = observed.inputs;
+      if (id.startsWith(`${HUNTER_STAGE}:`) && stageId(HUNTER_STAGE, result?.data?.lane) !== id) row.issues.push('lane-mismatch');
+      if (id === VERIFIER_STAGE && run.objections) row.objections = run.objections;
+    }
+    if (row.status === 'fresh' && Number.isFinite(result?.durationMs) && result.durationMs >= 0) row.durationMs = result.durationMs;
+    if (!result) row.issues.push('missing-result');
+    else {
+      if (result.timedOut && !row.issues.includes('timeout')) row.issues.push('timeout');
+      if (result.aborted) row.issues.push('aborted');
+      if (result.exitCode !== 0) row.issues.push(result.exitCode == null ? 'exit-unknown' : 'exit-failed');
+      if (id !== SYNTHESIS_STAGE && result.structuredStatus !== 'valid') {
+        row.issues.push(result.structuredStatus === 'incomplete' ? 'incomplete' : 'invalid-result');
+      }
+    }
+    return row;
+  });
+  return {
+    source: hit ? 'journal' : 'pipeline', journal: journalStatus, stages, causeKinds,
+    reusedFacts: run.reusedFacts ?? 0, measurementIndexHit: evidenceCache?.indexHit ?? null,
+    objectionIssues: run.objectionIssues ?? null,
+  };
+}
+
+function reusedResult({ record, lanes, journal, ignoredStagedPaths, startedMs, now }) {
   const finishedMs = now();
   const reviewer = record?.reviewer ?? {};
   return {
@@ -1118,7 +1212,8 @@ function reusedResult({ record, journal, ignoredStagedPaths, startedMs, now }) {
     journal,
     ignoredStagedPaths: Array.isArray(ignoredStagedPaths) ? ignoredStagedPaths : [],
     text: typeof record?.text === 'string' ? record.text : '',
-    response: record.response, receipts: record.response?.objections?.map(item => item.hash) ?? [],
+    response: { ...record.response, execution: describeExecution({ lanes, verdict: record.verdict, journalStatus: 'hit' }) },
+    receipts: record.response?.objections?.map(item => item.hash) ?? [],
     verdict: record?.verdict ?? { pass: false, verdict: 'BLOCK', reasons: ['journal verdict missing'] },
     maintainability: record?.maintainability ?? null,
     contract: record?.contract ?? null,
@@ -1253,6 +1348,7 @@ export async function attachAssertionLines(snapshotDir, checks) {
     };
     if (!internal) return attached;
     const anchor = validateAssertionAnchor({
+      scenario: check.scenario, valueType: check.value_type,
       source: text, testPath, testLine, testName: check.test_name, field: check.field, expected: check.expected,
     });
     if (anchor.ok) {
@@ -1301,21 +1397,23 @@ async function fixDelta({ repo, env, fromTree, toTree }) {
   return { paths, diff };
 }
 
-export async function markLateObligations({ env, evidenceResult, previous, scope, snapshot, onProgress }) {
+export async function markLateObligations(options) {
+  const { env, evidenceResult, previous, scope, snapshot, onProgress } = options;
   const checks = Array.isArray(evidenceResult?.checks) ? evidenceResult.checks : [];
   if (!previous || !checks.length) return evidenceResult;
   const tests = [...new Set(checks.map(check => check?.test_path).filter(file => typeof file === 'string' && file))];
   if (!tests.length) return evidenceResult;
   let changedBytes;
   try {
-    changedBytes = await runStagedGit(scope.repo, env, ['diff', '--name-only', '-z', '--no-renames', previous.treeOid, snapshot.treeOid, '--', ...tests]);
+    const baseline = previous.evidenceBaseline?.treeOid ?? previous.treeOid;
+    changedBytes = await runStagedGit(scope.repo, env, ['--literal-pathspecs', 'diff', '--name-only', '-z', '--no-renames', baseline, snapshot.treeOid, '--', ...tests]);
   } catch {
     return evidenceResult;
   }
   const changed = new Set(changedBytes.toString('utf8').split('\0').filter(Boolean));
   // The ledger keeps every identity the previous round assigned, including the
   // checks that passed then; a later contradiction of one of those is not new.
-  const priorEntries = [...(previous.assertions?.entries ?? [])];
+  const priorEntries = [...(previous.assertions?.entries ?? []), ...(previous.evidenceBaseline?.entries ?? [])];
   const priorIds = new Set([
     ...(previous.blockers ?? []), ...(previous.pendingRechecks ?? []), ...priorEntries,
   ].map(item => item?.id).filter(Boolean));

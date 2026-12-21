@@ -1,32 +1,14 @@
 // Only refreshed *.inputs.json files assert facts about this exact tree. An
 // untouched historical fixture can legitimately describe an earlier revision.
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
 const ALGORITHM = 'sha256(path NUL sha256 NUL bytes LF), paths code-point sorted';
 const SHA = /^[a-f0-9]{64}$/u;
 import { isGitOid } from '../infra/git-index-identity.mjs';
+import { GitContext } from '../infra/git-context.mjs';
 const MiB = 1024 * 1024;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const label = file => JSON.stringify(file.slice(0, 256));
-
-// Feed only full object IDs from the tree to --batch. No pathspecs, revisions
-// supplied by a manifest, checkout filters, textconv or replacement objects.
-function git({ repo, env }, args, input, maxBuffer) {
-  return new Promise((resolve, reject) => {
-    const child = execFile('git', ['--no-replace-objects', ...args], {
-      cwd: repo, env: { ...(env ?? process.env), GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
-      windowsHide: true, encoding: 'buffer', timeout: 8000, maxBuffer,
-    }, (error, stdout) => error ? reject(error) : resolve(stdout));
-    // A child that never reads stdin (ls-tree) may exit before the EOF write
-    // lands; on Linux that write raises EPIPE even for empty input. The exit
-    // code and the exact-output checks in blobs() decide the result, so a
-    // stdin write error must not reject an otherwise successful command. A
-    // truncated batch still fails the length check below.
-    child.stdin?.on('error', () => {});
-    child.stdin?.end(input);
-  });
-}
 
 function utf8(bytes) {
   const text = bytes.toString('utf8');
@@ -36,7 +18,7 @@ function utf8(bytes) {
 
 async function inventory(input) {
   if (!isGitOid(input.treeOid)) throw new Error('Invalid tree');
-  const bytes = await git(input, ['ls-tree', '-r', '-z', '-l', input.treeOid], '', 8 * MiB);
+  const bytes = await GitContext.from(input).batch(['ls-tree', '-r', '-z', '-l', input.treeOid], '', 8 * MiB);
   const files = new Map();
   for (const row of utf8(bytes).split('\0')) {
     if (!row) continue;
@@ -59,7 +41,7 @@ async function blobs(input, records, budget) {
     if (!Number.isSafeInteger(size) || size < 0 || (budget -= size) < 0) throw new Error('Blob budget exceeded');
     length += `${oid} blob ${size}\n`.length + size + 1;
   }
-  const bytes = await git(input, ['cat-file', '--batch'], [...unique.keys()].join('\n') + '\n', length);
+  const bytes = await GitContext.from(input).batch(['cat-file', '--batch'], [...unique.keys()].join('\n') + '\n', length);
   if (bytes.length !== length) throw new Error('Incomplete batch');
   let offset = 0;
   for (const [oid, size] of unique) {

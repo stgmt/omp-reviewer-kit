@@ -17,7 +17,10 @@ import { completed } from './support/stage-fixtures.mjs';
 
 const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const git = (repo, env, ...args) => execFileSync('git', args, { cwd: repo, env, windowsHide: true });
+const git = (...args) => {
+  const [repo, env, ...rest] = args;
+  return execFileSync('git', rest, { cwd: repo, env, windowsHide: true });
+};
 
 function context(...checks) {
   return { delivery: 'partial', intent: { status: 'known', checks: checks.map(text => ({ kind: 'requirement', text, source: 'Task acceptance case' })) } };
@@ -49,7 +52,7 @@ async function fixture(t) {
 function reviewWith(observation = []) {
   return input => runNativeReview({
     ...input,
-    stageRunner: { async run(agent, _name, task) {
+    stageRunner: { scoutProtocol: 'completion@1', async run(agent, _name, task) {
       if (agent === 'reviewer-kit') {
         assert.doesNotMatch(task, /intent_checks|The staged limit is/);
         return {
@@ -60,9 +63,15 @@ function reviewWith(observation = []) {
         assert.ok(task.includes(input.preparedContext.context.intent.checks[0].text));
         return { evidence: completed(agent, { decisions: [], confirmed_findings: [], confirmed_coverage_gaps: [], intent_checks: observation }) };
       }
-      return { evidence: completed(agent, agent === 'review-context-scout'
-        ? { test_harness: 'absent', coverage_map: [], relevant_consumers: [] }
-        : { lane: 'correctness', candidates: [], coverage_gaps: [] }) };
+      if (agent === 'review-context-scout') {
+        const paths = input.preparedContext.scope.paths;
+        return { evidence: completed(agent, {
+          change_goal: 'Publish staged exports', changed_paths: paths, reviewed_paths: paths,
+          invariants: ['The staged module exposes a constant'], test_harness: 'absent', coverage_map: [], relevant_consumers: [],
+          completion: { scope_id: 'context', completed_paths: paths, unresolved: [] },
+        }) };
+      }
+      return { evidence: completed(agent, { lane: 'correctness', candidates: [], coverage_gaps: [] }) };
     } },
   });
 }
@@ -125,9 +134,12 @@ for (const drift of ['attachment', 'HEAD', 'index']) {
     const attached = await fx.attach('The staged limit is three');
     let runReview = reviewWith();
     if (drift === 'attachment') {
-      await runReview({ ...fx, preparedContext: attached });
+      const seeded = await runReview({ ...fx, preparedContext: attached });
+      assert.equal(seeded.verdict.pass, true, seeded.verdict.reasons.join('; '));
       runReview = async input => {
-        const result = await runNativeReview(input);
+        const result = await runNativeReview({ ...input, stageRunner: {
+          scoutProtocol: 'completion@1', run: () => assert.fail('journal replay must not start a stage'),
+        } });
         assert.equal(result.journal.hit, true, 'stale admission must also be refused on journal reuse');
         return result;
       };

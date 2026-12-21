@@ -3,6 +3,7 @@
 // Windows an antivirus or the indexer can hold the target for a few milliseconds), and every read
 // ignores a file it cannot understand instead of failing the caller.
 
+import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -10,10 +11,26 @@ import path from 'node:path';
 import { RUN_SCHEMA, normalizeRunRecord, isTerminalRun } from '../domain/review-run-summary.mjs';
 import { prepareAtomicFile } from './atomic-json-file.mjs';
 import { pruneFolder } from './retained-folder.mjs';
-import { sameRepositoryPredicate } from './repo-identity.mjs';
+import { repoIdentity, sameRepositoryPredicate } from './repo-identity.mjs';
+
+const digest = value => createHash('sha256').update(value).digest('hex');
+
+// Match the existing author-event delivery namespace. These tags correlate observations;
+// they are neither proof of ownership nor a source of authorization.
+export function attemptLinks(repo, { deliveryId, attempt, runId }) {
+  const repoHash = digest(repoIdentity(repo));
+  const tag = value => typeof value === 'string' && value ? digest(`${repoHash}:${value}`) : null;
+  return { repoHash, deliveryHash: tag(deliveryId), attemptHash: tag(attempt), runHash: tag(runId) };
+}
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$/;
 const RECORD_SUFFIX = '.json';
+
+/** How many run records retention keeps. A record is a few kilobytes of counters, so a baseline
+ *  survives weeks of dogfood instead of being rotated away inside one heavy weekend. */
+export const RUN_RECORD_KEEP = 2000;
+/** How long a run record stays readable, in days. */
+export const RUN_RECORD_KEEP_DAYS = 90;
 
 /**
  * Root folder of run records. Default `<home>/.omp/review-kit-runs`, so one machine has one view
@@ -165,6 +182,7 @@ export async function reconcileRuns(options = {}) {
     const updated = {
       ...record,
       state: 'interrupted',
+      interruption: 'runner-gone',
       verdict: 'INTERRUPTED',
       reasons: ['the runner process is gone; the review never reached a verdict'],
       finishedAt: new Date(now()).toISOString(),
@@ -193,8 +211,8 @@ export async function pruneRuns(options = {}) {
   return pruneFolder({
     dir: options.dir ?? runsRootDir(options),
     suffix: RECORD_SUFFIX,
-    keep: Number.isInteger(options.keep) ? options.keep : 200,
-    keepDays: typeof options.keepDays === 'number' ? options.keepDays : 30,
+    keep: Number.isInteger(options.keep) ? options.keep : RUN_RECORD_KEEP,
+    keepDays: typeof options.keepDays === 'number' ? options.keepDays : RUN_RECORD_KEEP_DAYS,
     ...(typeof options.now === 'number' ? { now: options.now } : {}),
     describe: file => readRunRecord(file),
     // A killed review is over; a live one is never pruned from under the process that writes it.

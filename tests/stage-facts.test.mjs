@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { hunterTask, scoutTask, synthesisTask, verifierTask } from '../src/native/stage-tasks.mjs';
 import { runStagePipeline } from '../src/native/stage-pipeline.mjs';
 import { completed, reviewerPass } from './support/stage-fixtures.mjs';
 import { evaluateReview } from '../src/native/verdict.mjs';
+
+test('Given a Scout yield, When the native tool validates it, Then both harness fields require the same exact enum', async () => {
+  const prompt = await readFile(new URL('../agents/review-context-scout.md', import.meta.url), 'utf8');
+  const schema = JSON.parse(prompt.match(/^output: (.+)$/m)[1]);
+  assert.ok(schema.required.includes('test_harness'));
+  assert.deepEqual(schema.properties.test_harness.enum, ['present', 'absent']);
+  assert.deepEqual(schema.properties.coverage_map.items.properties.test_harness.enum, ['present', 'absent']);
+});
 
 test('Given a missing or unresolved Scout completion, When replaying and executing the native plan, Then only an explicit full pass is reusable', async () => {
   const step = { id: 'scout', agent: 'review-context-scout', name: 'ContextScout', requiredPaths: paths, dependsOn: [], task: '' };
@@ -22,9 +31,12 @@ test('Given a missing or unresolved Scout completion, When replaying and executi
   assert.equal(verdict(await run()).pass, true);
   assert.deepEqual((await run()).reused, ['scout'], 'advisory unknowns do not invalidate a complete pass');
   const clean = saved;
-  for (const data of [{}, scout, { ...good, change_goal: '' }, { ...good, invariants: [' '], coverage_map: [] },
+  const invalid = [{}, scout, { ...good, change_goal: '' }, { ...good, invariants: [' '], coverage_map: [] },
+    ...[undefined, null, false, '', 'unknown', 'present ', 'Absent'].map(test_harness => ({ ...good, test_harness })),
+    { ...good, test_harness: 'absent', coverage_map: [{ ...good.coverage_map[0], test_harness: 'present' }] },
     { ...good, completion: { ...good.completion, unresolved: ['undecided reader'] } },
-    { ...good, completion: { ...good.completion, completed_paths: [paths[0], paths[1], paths[1]] } }]) {
+    { ...good, completion: { ...good.completion, completed_paths: [paths[0], paths[1], paths[1]] } }];
+  for (const data of invalid) {
     saved = { ...clean, evidence: completed(step.agent, data) };
     answer = data;
     const result = await run();
@@ -33,7 +45,7 @@ test('Given a missing or unresolved Scout completion, When replaying and executi
     assert.equal(verdict(result).pass, false, 'a successful synthesis cannot settle an unfinished inspection');
     assert.deepEqual((await run()).reused, []);
   }
-  assert.equal(calls, 13);
+  assert.equal(calls, 1 + 2 * invalid.length);
 });
 
 const paths = ['loader.mjs', 'removed.mjs', 'catalog.test.mjs'];

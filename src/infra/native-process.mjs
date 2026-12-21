@@ -80,17 +80,30 @@ export function packageRootOf(entry) {
   }
 }
 
+/**
+ * Records a launcher failure on the delivery attempt that is still waiting for its review.
+ * A different attempt, a settled delivery or a delivery that became bound before this update
+ * must keep its record untouched. The caller decides whether a store error is reportable.
+ *
+ * @param {{ store: { read: Function, update: Function }, env: object, failure: string }} input
+ */
+export async function recordLauncherFailure({ store, env, failure }) {
+  const record = await store.read(env.OMP_REVIEW_KIT_DELIVERY_ID);
+  if (record.state === 'RUNNING' && record.attempt && record.attempt === env.OMP_REVIEW_KIT_DELIVERY_ATTEMPT && !record.runId) {
+    await store.update(record, latest => {
+      if (latest.runId) throw new Error('Review already bound');
+      return { ...latest, failure };
+    });
+  }
+}
+
 async function block(message, repo, env, failure) {
   process.stderr.write(`review: BLOCK (${message})\n`);
   process.exitCode = 1;
   if (!env?.OMP_REVIEW_KIT_DELIVERY_ID) return;
   try {
     const { deliveryStore } = await import('./author-delivery-store.mjs');
-    const store = deliveryStore(repo, env);
-    const record = await store.read(env.OMP_REVIEW_KIT_DELIVERY_ID);
-    if (record.state === 'RUNNING' && record.attempt === env.OMP_REVIEW_KIT_DELIVERY_ATTEMPT && !record.runId) {
-      await store.save({ ...record, failure });
-    }
+    await recordLauncherFailure({ store: deliveryStore(repo, env), env, failure });
   } catch { /* The original launcher diagnostic and failure status still stand. */ }
 }
 

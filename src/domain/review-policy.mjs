@@ -12,7 +12,7 @@ export const RULES = {
   maintainability: { stage: 'Maintainability', inputs: ['baseTree', 'groups', 'delta', 'policy'], blocks: 'Under block policy: confirmed non-exempt P2 with a stated cost.', dispute: 'Trace unchanged responsibilities and consumers, a shared contract or pure forwarding.', action: 'FIX_CODE', requires: 'Confirm the cost of the duplication and compare the affected declarations to the base.', closes: 'Remove the introduced cost or demonstrate that it did not increase.', exception: 'Proven unchanged or improved debt, forwarding only or one shared contract.' },
   procedural: { stage: 'Host', inputs: ['stage outcomes', 'yield', 'marker', 'objection receipts'], blocks: 'An incomplete stage, stopped task, invalid marker or incomplete objection answer.', action: 'RESUME', requires: 'All mandatory stages and exactly one final verdict marker.', closes: 'Resume unfinished checks; never bypass the hook.' },
 };
-export const POLICY_VERSION = 'review-policy@1';
+export const POLICY_VERSION = 'review-policy@2';
 export const POLICY_DIGEST = createHash('sha256').update(JSON.stringify([POLICY_VERSION, RULES])).digest('hex');
 
 export function requirements({ evidenceOnly, profile }) {

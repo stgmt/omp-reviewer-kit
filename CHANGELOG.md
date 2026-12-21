@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-20
+
+- Preserve distinct findings on one line. Apply an overturned decision to an identical claim only when the snapshot and receipt match; recheck conflicts.
+- Identify quoted test definitions in evidence-only changes and compare promised source with the following code change. Keep independent findings and missing measurements visible.
+- Separate missing tests, evidence, incomplete review and code defects. Stop repeated stage timeouts on equivalent work and show unaccepted rechecks.
+- Bind merge review to both parents. Record review progress and retry eligibility without deleting damaged journals or dangling entries.
+- Require a full review after a clean fix round. Support protected launch allowances in trusted integrations, not as a global CLI spending cap.
+
 ## [0.49.0] - 2026-12-18
 ### Fixed
 - **Overturned findings settle their clones.** A dispute won against a finding now settles later-round clones of the same defect (same rule, path, line and normalized problem text), so a withdrawn finding cannot hold the delivery at ESCALATE. Regression tests in review-response.test.mjs and native-round.test.mjs.

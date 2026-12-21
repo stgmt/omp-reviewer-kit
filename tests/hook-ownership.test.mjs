@@ -86,6 +86,11 @@ test('Given a hook from a newer release and a stale runner, When targets are hea
     assert.deepEqual(summary.healed, [path.resolve(repo)]);
     assert.equal(await readFile(hookOf(repo), 'utf8'), newer, 'a newer release\'s hook is never downgraded');
     assert.equal(await readFile(ws.runnerOf(repo), 'utf8'), CANONICAL_RUNNER);
+    const healed = await ws.installer.status(repo);
+    assert.equal(healed.state, 'active');
+    assert.equal(healed.hookCurrent, true, 'a newer hook counts as current');
+    assert.equal(healed.hookNewer, true);
+    assert.equal(healed.runnerCurrent, true);
     const again = await ws.installer.healTargets();
     assert.deepEqual(again.healed, [], 'a newer release\'s hook counts as current, so the repository is not healed again');
   } finally {

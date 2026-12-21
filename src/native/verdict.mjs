@@ -5,6 +5,8 @@
 import { formatDuration } from '../domain/review-run-summary.mjs';
 import { readEnvironmentClaims } from '../domain/claim-ledger.mjs';
 import { reconcileEvidenceCheck } from './evidence/manifest.mjs';
+import { harnessKnown } from './stage-facts.mjs';
+import { verifierAudit } from './verifier-questions.mjs';
 
 export const PASS_MARKER = 'REVIEW_RESULT=PASS';
 export const BLOCK_MARKER = 'REVIEW_RESULT=BLOCK';
@@ -159,9 +161,7 @@ export function maintainabilityBlocks(candidate, { centralization = new Set() } 
  * decides which reason a BLOCK carries, so a block no stage supported cannot read as a finding.
  */
 function confirmedFindingCount(stage, candidateIds, details) {
-  // One claim has one record: a confirmed claim may arrive as a confirmed finding or as a confirmed
-  // disposition, so the larger count is the answer and the two never add up.
-  const findings = listLength(stage.data?.confirmed_findings);
+  const before = details.length;
   // The verifier's published vocabulary has two confirming dispositions; the gate must read the
   // same two the host reads, or a confirmed defect is reported as unsupported narration. A
   // disposition settles a *candidate*: the verifier also dispositions coverage gaps, and a
@@ -181,7 +181,7 @@ function confirmedFindingCount(stage, candidateIds, details) {
   for (const item of confirmedDecisions) {
     if (!ids.has(item.candidate_id)) details.push({ rule: 'finding', item, source: stage.agent });
   }
-  return Math.max(findings, confirmedDecisions.length);
+  return details.length - before;
 }
 
 /**
@@ -211,7 +211,7 @@ function hunterCandidateIds(stages, reuseCandidateIds) {
 function confirmedStageEvidence({ verifiers, scouts, fileClasses, maintainabilitySummary, maintainabilityStages, maintainabilityCentralization, candidateIds }) {
   const details = [];
   const confirmedFindings = verifiers.reduce((count, stage) => count + confirmedFindingCount(stage, candidateIds, details), 0);
-  const harnessAbsent = !scouts.map(stage => stage.data?.test_harness).includes('present');
+  const harnessAbsent = !scouts.length || !scouts.every(stage => harnessKnown(stage.data) && stage.data.test_harness === 'present');
   const classes = classIndex(fileClasses);
   const confirmedGaps = verifiers.flatMap(stage => (Array.isArray(stage.data?.confirmed_coverage_gaps)
     ? stage.data.confirmed_coverage_gaps
@@ -229,7 +229,10 @@ function confirmedStageEvidence({ verifiers, scouts, fileClasses, maintainabilit
     const paths = observations.filter(entry => entry.candidate_id === item.candidate_id).map(entry => entry.path);
     details.push({ rule: 'maintainability', item, paths, source: MAINTAINABILITY_AGENT });
   }
-  return { confirmedFindings, blockingGaps, blockingMaintainability: maintenance.length, details };
+  const unknown = !scouts.length || scouts.some(stage => !harnessKnown(stage.data)) || new Set(scouts.map(stage => stage.data.test_harness)).size > 1;
+  const conditional = confirmedGaps.filter(gap => unknown && coverageGapBlocks(gap, { fileClasses: classes }));
+  const advisories = confirmedGaps.filter(gap => gap && !gaps.includes(gap) && !conditional.includes(gap));
+  return { confirmedFindings, blockingGaps, blockingMaintainability: maintenance.length, details, conditional, advisories };
 }
 
 // A sentence that reports the absence of findings is not a finding: it names what the section does
@@ -334,7 +337,7 @@ export function evidenceReasons(evidence, required = false) {
   return ['evidence reconciliation returned no checks'];
 }
 
-export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses = [], planned = [], maintainability = null, contract = null, evidenceReconciliation = null, evidenceRequired = false, stagedEvidencePaths = [], evidenceCitationReasons = [], maintainabilityCentralization = new Set(), reuseCandidateIds = [], recheck = null, objectionReasons = [] }) {
+export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses = [], planned = [], maintainability = null, contract = null, evidenceReconciliation = null, evidenceRequired = false, stagedEvidencePaths = [], evidenceCitationReasons = [], maintainabilityCentralization = new Set(), reuseCandidateIds = [], recheck = null, objectionReasons = [], questions = null, requireAnswers = false }) {
   const reasons = [];
   const notes = [];
   const kinds = [];
@@ -367,6 +370,8 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
   const completed = agent => stages.filter(stage => stage.recheck !== true && stage.agent === agent && stageCompleted(stage));
   const scouts = completed(SCOUT_AGENT);
   if (scouts.length < 1) add('stage-missing', `no completed stage evidence for ${SCOUT_AGENT}`);
+  if (scouts.some(({ data }) => (data?.completion || Object.hasOwn(data ?? {}, 'test_harness')) && !harnessKnown(data))
+    || new Set(scouts.map(stage => stage.data?.test_harness)).size > 1) add('stage-invalid', 'Scout: missing, invalid or conflicting test_harness');
 
   const hunters = completed(HUNTER_AGENT);
   // A lane is an identifier, not a sentence: case and surrounding spaces must not decide whether a
@@ -381,6 +386,16 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
   }
 
   const verifiers = completed(VERIFIER_AGENT);
+  const audit = questions && verifierAudit(questions, verifiers[0]?.data ?? {});
+  // Missing answers are diagnostic. An explicit confirmation must not disappear
+  // when two producers used a bare ID that the host had to disambiguate.
+  if (audit && Array.isArray(verifiers[0]?.data?.decisions)) for (const decision of verifiers[0].data.decisions) {
+    if (['confirmed', 'still_present'].includes(decision?.disposition) && questions.items.some(item =>
+      item.kind === 'candidate' && item.nativeId === decision.candidate_id && item.id !== item.nativeId)) {
+      add('stage-invalid', `ambiguous confirmation: ${decision.candidate_id}`);
+    }
+  }
+  if (requireAnswers && audit) for (const issue of audit.issues) add('stage-invalid', issue);
   const verifierEvidence = stages.filter(stage => stage.agent === VERIFIER_AGENT && stageCompleted(stage));
   if (profile === 'full' && verifiers.length < 1) add('stage-missing', `no completed stage evidence for ${VERIFIER_AGENT}`);
 
@@ -406,7 +421,7 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
 
   const evidence = confirmedStageEvidence({
     verifiers: verifierEvidence,
-    candidateIds: hunterCandidateIds(stages, reuseCandidateIds),
+    candidateIds: questions ? new Set(questions.candidateIds) : hunterCandidateIds(stages, reuseCandidateIds),
     scouts,
     fileClasses,
     maintainabilitySummary,
@@ -513,7 +528,13 @@ export function evaluateReview({ reviewer, stages, profile, lanes, fileClasses =
   const blockKind = pass ? null : dominantBlockKind(kinds);
   const verdictClass = classifyVerdict({ pass, kinds: pass ? [] : kinds });
   const causes = reasons.map((reason, i) => ({ kind: kinds[i], reason }));
-  return { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, recheckNeeded, blockKind, markerVerdict: marker.verdict, verdictClass, causes, confirmed: evidence.details };
+  const unsupportedCleanBlock = marker.verdict === 'BLOCK' && reasonsBeforeBlock === 0 && reasons.length === 1
+    && !recheckState && !findings.bullets && !findings.structured && !evidence.details.length && kinds[0] === 'stage-invalid';
+  return { pass, verdict: pass ? 'PASS' : 'BLOCK', reasons, notes, recheckNeeded, blockKind, markerVerdict: marker.verdict, verdictClass, causes, confirmed: evidence.details,
+    ...(audit ? { verification: audit } : {}),
+    ...(evidence.conditional.length ? { conditional: evidence.conditional } : {}),
+    ...(evidence.advisories.length ? { advisories: evidence.advisories } : {}),
+    ...(unsupportedCleanBlock ? { unsupportedCleanBlock } : {}) };
 }
 
 function listLength(value) {

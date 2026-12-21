@@ -368,8 +368,7 @@ function parseJavaScriptFile({ relative, source, plugins, parser, compare }) {
   return ast ? { signatures: collectJavaScript(relative, ast, compare) } : { error: true };
 }
 
-// Keep the full declaration (including defaults and body) or call (including receiver,
-// argument order and values), but not its position. The enclosing names distinguish
+// Keep syntax but not its position. The enclosing names distinguish
 // identical methods or calls that moved to another responsibility in the same file.
 const TRIVIA = new Set(['loc', 'start', 'end', 'leadingComments', 'trailingComments', 'innerComments', 'extra']);
 function syntaxDigest(node, bindings = []) {
@@ -418,14 +417,21 @@ function siteFingerprinter(ast) {
     if (node.type === 'VariableDeclarator') record(bindings, node.id, node.init);
     if (node.type === 'AssignmentExpression') record(bindings, node.left, node);
   });
-  return node => {
+  return (node, role) => {
     const scope = [];
     const sources = new Set();
     for (let owner = parents.get(node); owner; owner = parents.get(owner)) {
       scope.push([owner.type, owner.id ?? owner.key ?? owner.callee ?? owner.left]);
       sources.add(scopes.get(owner));
     }
-    return { site: syntaxDigest([scope, node], sources) };
+    // A named record parameter declares a contract independently of what the
+    // function returns. Keep its entire header (aliases, defaults and types),
+    // but compare nested calls and declarations at their own sites. Forwarders
+    // need the body: their call is deliberately folded into the declaration.
+    const recordContract = role === 'definition' && node.type === 'FunctionDeclaration' && node.id
+      && node.params.length === 1 && node.params[0].type === 'ObjectPattern';
+    const syntax = recordContract ? { ...node, body: undefined } : node;
+    return { site: syntaxDigest([scope, syntax], sources) };
   };
 }
 
@@ -445,7 +451,7 @@ function collectJavaScript(relative, ast, compare) {
         if (call) forwarderCalls.add(call);
       }
       firstPass.push({
-        ...site(node),
+        ...site(node, role),
         path: relative,
         language: 'javascript',
         name: functionName(node, parent),

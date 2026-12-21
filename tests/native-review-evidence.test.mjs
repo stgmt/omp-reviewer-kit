@@ -12,7 +12,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { changedFiles, runNativeReview } from '../src/native/native-review.mjs';
-import { sha256 } from '../src/native/evidence/manifest.mjs';
+import { inspectBootstrap } from '../src/native/evidence/bootstrap.mjs';
+import { parseRecordSections, sha256 } from '../src/native/evidence/manifest.mjs';
 import { completed } from './support/stage-fixtures.mjs';
 
 let fixtureGitEnv = null;
@@ -80,46 +81,6 @@ async function bootstrapRepo() {
   await writeFile(path.join(repo, 'evidence', 'records.json'), records);
   git(repo, ['add', 'evidence/manifest.json', 'evidence/records.json']);
   return repo;
-}
-
-async function bootstrapRepoWithRecords(records) {
-  const repo = await mkdtemp(path.join(tmpdir(), 'native-review-bootstrap-records-'));
-  git(repo, ['init', '-q']);
-  git(repo, ['config', 'user.email', 'test@example.invalid']);
-  git(repo, ['config', 'user.name', 'native review evidence test']);
-  git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
-  await writeFile(path.join(repo, 'base.mjs'), 'export const base = 1;\n');
-  git(repo, ['add', 'base.mjs']);
-  git(repo, ['commit', '-q', '-m', 'base']);
-  const manifest = { schema: 'review-evidence@1', scope: ['**'], records: 'records.md', sha256: sha256(records), source: 'human' };
-  await mkdir(path.join(repo, 'evidence'), { recursive: true });
-  await writeFile(path.join(repo, 'evidence', 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  await writeFile(path.join(repo, 'evidence', 'records.md'), records);
-  git(repo, ['add', 'evidence/manifest.json', 'evidence/records.md']);
-  return repo;
-}
-
-// The content-risk shape of the bootstrap paradox: PASS rows whose tests land
-// in the following code commit, confirmed by the verifier against HEAD.
-function disclosedSnapshotRunner(calls) {
-  const candidate = {
-    candidate_id: 'c1', lane: 'content-risk', file_path: 'evidence/records.md', line_start: 1,
-    title: 'PASS rows claim a test absent from HEAD and Covers',
-    observed_behavior: 'records claim tests/forecast.test.mjs PASS but that test is not in HEAD and not in the Covers snapshot',
-    expected_behavior: 'Covers must match the HEAD snapshot',
-    trigger_scenario: 'evidence-only bootstrap commit', impact: 'a false claim about HEAD tests',
-  };
-  return {
-    async run(agent, name) {
-      calls.push(name);
-      if (name === 'Evidence') throw new Error('the evidence-only bootstrap must not run the evidence stage');
-      if (name === 'ContextScout') return { evidence: completed('review-context-scout', { test_harness: 'present', changed_paths: ['evidence/manifest.json', 'evidence/records.md'], relevant_consumers: [] }) };
-      if (name.startsWith('RiskHunter')) return { evidence: completed('review-risk-hunter', { lane: 'content-risk', candidates: [candidate], coverage_gaps: [] }) };
-      if (name === 'FindingVerifier') return { evidence: completed('review-finding-verifier', { lane: 'content-risk', confirmed_findings: [candidate], decisions: [{ ...candidate, disposition: 'confirmed' }] }) };
-      if (name === 'Synthesis') return { result: reviewerWithYield(PASS_REPORT), evidence: completed('reviewer-kit', {}) };
-      return { evidence: completed(agent, {}) };
-    },
-  };
 }
 
 async function stagedRepoWithBrokenEvidence() {
@@ -476,48 +437,133 @@ test('Given no base evidence, When an evidence-only bootstrap is reviewed, Then 
   }
 });
 
-test('Given disclosed following-change snapshot rows, When the verifier confirms a Covers mismatch, Then the bootstrap passes and the suppression is recorded', async () => {
-  const records = [
-    '## Forecast',
-    'Behavior: internal-test',
-    'Covers: tests/forecast.test.mjs',
-    'Measured test source snapshot (following code change): the rows below measure tests/forecast.test.mjs as it lands in the next code commit.',
-    '```js',
-    "test('cold forecast', () => assert.equal(forecast(), 0));",
-    '```',
-    '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}',
-  ].join('\n');
-  const repo = await bootstrapRepoWithRecords(records);
-  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
-  const calls = [];
-  try {
-    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: disclosedSnapshotRunner(calls) });
-    assert.equal(result.verdict.pass, true, result.verdict.reasons.join('; '));
-    assert.deepEqual(result.response.blockers, []);
-    assert.ok(result.response.notChecked.some(note => /disclosed following-change snapshot finding suppressed/u.test(note)), result.response.notChecked.join(' | '));
-    assert.ok(calls.includes('FindingVerifier'), 'the verifier still ran; only its Covers-mismatch finding was suppressed');
-  } finally {
-    await rm(repo, { recursive: true, force: true });
-    await rm(parent, { recursive: true, force: true });
+test('Following test source is disclosure, not a HEAD claim or permission to silence another finding', async t => {
+  const repo = await bootstrapRepo();
+  const parent = await mkdtemp(path.join(tmpdir(), 'following-review-'));
+  t.after(async () => { for (const dir of [repo, parent]) await rm(dir, { recursive: true, force: true, maxRetries: 10 }); });
+  const row = JSON.stringify({ scenario: 'reads edge', unit: '1', test_name: 'reads edge', outcome: 'PASS', assertions: { count: 1 } });
+  const header = `## Edges\nBehavior: internal-test\nCovers: tests/edges.test.mjs\n\n${row}\n`;
+  const source = '\nMeasured test source snapshot (following code change). The evidence-only base commit cannot contain the changed test file so its exact source is reproduced here; it lands in the immediately following code commit.\n\n> tests/edges.test.mjs\n> it("reads edge", () => { assert.equal(count, 1); });\n';
+  async function review(records, defect = false, target = 'tests/edges.test.mjs') {
+    await writeFile(path.join(repo, 'evidence/records.json'), records);
+    await writeFile(path.join(repo, 'evidence/manifest.json'), JSON.stringify({ schema: 'review-evidence@1', scope: ['**'], records: 'records.json', sha256: sha256(records), source: 'human' }));
+    git(repo, ['-c', 'core.autocrlf=false', 'add', 'evidence']);
+    const calls = [];
+    const runner = stageRunnerWithoutEvidence(calls);
+    const run = runner.run;
+    let informed = false;
+    const line = records.split('\n').findIndex(value => value.startsWith('{')) + 1;
+    const candidate = { candidate_id: 'independent', lane: 'content-risk', file_path: 'evidence/records.json', line_start: line, line_end: line,
+      title: 'PASS rows claim a test absent from HEAD and Covers', impact: 'a false claim about HEAD tests',
+      observed_behavior: `records claim ${target} PASS but that test is not in HEAD and not in the Covers snapshot`,
+      expected_behavior: 'Covers must match the HEAD snapshot', trigger_scenario: 'evidence-only bootstrap commit' };
+    if (defect && target === 'tests/edges.test.mjs') Object.assign(candidate, {
+      title: 'HEAD test snapshot tests/edges.test.mjs reports a false count', impact: 'wrong count', observed_behavior: 'count mismatch',
+    });
+    runner.run = async (agent, name, task) => {
+      if (name.startsWith('RiskHunter')) informed = task.includes('FOLLOWING_SOURCE') && task.includes(target);
+      const answer = await run(agent, name, task);
+      if (name.startsWith('RiskHunter')) answer.evidence.data.candidates.push(candidate);
+      if (name === 'FindingVerifier') {
+        if (defect) answer.evidence.data.confirmed_findings.push(candidate);
+        answer.evidence.data.decisions = [{ ...candidate, disposition: defect ? 'confirmed' : 'rejected' }];
+      }
+      return answer;
+    };
+    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: { OMP_REVIEW_KIT_JOURNAL: 'off' }, stageRunner: runner });
+    return { ...result.verdict, informed, calls };
   }
+  const missing = await review(header);
+  assert.equal(missing.pass, false);
+  assert.match(missing.reasons.join(' '), /UNDISCLOSED_TEST/);
+  const disclosed = await review(header + source);
+  assert.equal(disclosed.informed, true);
+  assert.equal(disclosed.pass, true, disclosed.reasons.join('; '));
+  assert.equal((await review(header + source, true)).pass, false);
+  assert.equal((await review(header + source.replace('reads edge', 'other test'))).pass, false);
+
+  const forecast = 'tests/forecast.test.mjs';
+  const section = ['## Forecast', 'Behavior: internal-test', `Covers: ${forecast}`];
+  const cold = '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}';
+  const fenced = [...section, `Measured test source snapshot (following code change): the rows below measure ${forecast} as it lands in the next code commit.`,
+    '```js', "test('cold forecast', () => assert.equal(forecast(), 0));", '```', cold].join('\n');
+  const clean = await review(fenced, false, forecast);
+  assert.equal(clean.informed, true);
+  assert.equal(clean.pass, true, clean.reasons.join('; '));
+  assert.ok(clean.calls.includes('FindingVerifier'));
+  assert.ok(!clean.calls.includes('Evidence'));
+  const confirmed = await review(fenced, true, forecast);
+  assert.equal(confirmed.pass, false);
+  assert.match(confirmed.reasons.join(' '), /verifier confirmed 1 finding/u);
+  const absent = await review([...section, cold].join('\n'), true, forecast);
+  assert.equal(absent.pass, false);
+  assert.match(absent.reasons.join(' '), /UNDISCLOSED_TEST/u);
 });
 
-test('Given PASS rows without the snapshot disclosure, When the verifier confirms the same Covers mismatch, Then the bootstrap still blocks', async () => {
-  const records = [
-    '## Forecast',
-    'Behavior: internal-test',
-    'Covers: tests/forecast.test.mjs',
-    '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}',
-  ].join('\n');
-  const repo = await bootstrapRepoWithRecords(records);
-  const parent = await mkdtemp(path.join(tmpdir(), 'native-review-evidence-parent-'));
+test('Given newly staged internal-test PASS rows, When their target is non-JS or not a concrete test path, Then the bootstrap gate fails closed', async () => {
+  const repo = await mkdtemp(path.join(tmpdir(), 'native-review-bootstrap-targets-'));
   try {
-    const result = await runNativeReview({ repo, kitRoot: KIT_ROOT, parentDir: parent, env: {}, stageRunner: disclosedSnapshotRunner([]) });
-    assert.equal(result.verdict.pass, false);
-    assert.match(result.verdict.reasons.join(' '), /verifier confirmed 1 finding/);
+    git(repo, ['init', '-q']);
+    git(repo, ['config', 'user.email', 'test@example.invalid']);
+    git(repo, ['config', 'user.name', 'native review evidence test']);
+    git(repo, ['config', 'core.hooksPath', path.join(repo, 'no-hooks')]);
+    await mkdir(path.join(repo, 'tests'), { recursive: true });
+    await writeFile(path.join(repo, 'tests', 'test_real.py'), 'def test_real():\n    assert True\n');
+    await writeFile(path.join(repo, 'tests', 'skipped.test.mjs'),
+      'import { it, describe } from "node:test";\n'
+      + 'it.skip("skipped test", () => {});\n'
+      + 'describe.skip("skipped suite", () => { it("nested skipped", () => {}); });\n'
+      + 'it("active test", () => {});\n');
+    git(repo, ['add', 'tests/test_real.py', 'tests/skipped.test.mjs']);
+    git(repo, ['commit', '-q', '-m', 'base']);
+    const headOid = git(repo, ['rev-parse', 'HEAD']).trim();
+    const env = { ...process.env, ...(fixtureGitEnv ?? {}) };
+    const inspect = async records => {
+      const sections = parseRecordSections(records);
+      return inspectBootstrap({ repo, env, headOid, baseEvidence: null, stagedEvidence: { status: 'valid', records, sections } });
+    };
+    const real = await inspect('## Real\nBehavior: internal-test\nCovers: tests/test_real.py\n{"scenario":"real","unit":"1","test_name":"test_real","outcome":"PASS","assertions":{"ok":true}}\n');
+    assert.deepEqual(real.reasons, [], 'an existing Python test definition in HEAD is still verifiable');
+    const missing = await inspect('## Missing\nBehavior: internal-test\nCovers: tests/test_missing.py\n{"scenario":"fabricated","unit":"1","test_name":"test_fabricated","outcome":"PASS","assertions":{"charge":1}}\n');
+    assert.match(missing.reasons.join(' '), /UNDISCLOSED_TEST/u, 'a missing Python test is not skipped as if it were a non-JS file');
+    const glob = await inspect('## Glob\nBehavior: internal-test\nCovers: tests/*.py\n{"scenario":"glob","unit":"1","test_name":"test_real","outcome":"PASS","assertions":{"ok":true}}\n');
+    assert.match(glob.reasons.join(' '), /UNDISCLOSED_TEST/u, 'a glob Covers entry is not a checkable target');
+    const malformed = await inspect('## Malformed\nBehavior: internal-test\nCovers: tests/readme.txt\n{"scenario":"txt","unit":"1","test_name":"test_missing","outcome":"PASS","assertions":{"ok":true}}\n');
+    assert.match(malformed.reasons.join(' '), /UNDISCLOSED_TEST/u, 'a non-test path fails closed instead of being skipped');
+    for (const testName of ['skipped test', 'nested skipped']) {
+      const skipped = await inspect(`## Skipped\nBehavior: internal-test\nCovers: tests/skipped.test.mjs\n{"scenario":"${testName}","unit":"1","test_name":"${testName}","outcome":"PASS","assertions":{"ok":true}}\n`);
+      assert.match(skipped.reasons.join(' '), /UNDISCLOSED_TEST/u, `${testName} is not an active test definition`);
+    }
+    const active = await inspect('## Active\nBehavior: internal-test\nCovers: tests/skipped.test.mjs\n{"scenario":"active","unit":"1","test_name":"active test","outcome":"PASS","assertions":{"ok":true}}\n');
+    assert.deepEqual(active.reasons, [], 'an active test definition in HEAD remains verifiable');
+    const baseRecords = '## Existing\nBehavior: internal-test\nCovers: tests/skipped.test.mjs\n'
+      + JSON.stringify({ scenario: 'old', unit: '1', test_name: 'old admitted test', outcome: 'PASS', assertions: { ok: true } }) + '\n';
+    const appendedRecords = baseRecords
+      + JSON.stringify({ scenario: 'active', unit: '1', test_name: 'active test', outcome: 'PASS', assertions: { ok: true } }) + '\n';
+    const carried = await inspectBootstrap({ repo, env, headOid,
+      baseEvidence: { status: 'valid', records: baseRecords, sections: parseRecordSections(baseRecords) },
+      stagedEvidence: { status: 'valid', records: appendedRecords, sections: parseRecordSections(appendedRecords) } });
+    assert.deepEqual(carried.reasons, [], 'appending a row does not re-open an already admitted base row');
+    const rejected = await inspectBootstrap({ repo, env, headOid, baseEvidence: null,
+      stagedEvidence: { status: 'failed', reason: 'staged owner waiver is not accepted; commit the waiver to the base revision' } });
+    assert.match(rejected.reasons.join(' '), /staged owner waiver is not accepted/u,
+      'an invalid evidence-only staged pair cannot pass through bootstrap');
+    const undeclared = '## No behavior\n'
+      + JSON.stringify({ scenario: 'x', unit: '1', test_name: 'ghost', outcome: 'PASS', assertions: { flag: true } }) + '\n';
+    const hidden = await inspectBootstrap({ repo, env, headOid, baseEvidence: null,
+      stagedEvidence: { status: 'valid', records: undeclared, sections: parseRecordSections(undeclared) } });
+    assert.match(hidden.reasons.join(' '), /UNDISCLOSED_TEST: records line 2/u,
+      'an internal PASS row cannot hide in a section with no Behavior declaration');
+    for (const row of [{ scenario: 's', unit: '1', outcome: 'PASS', assertions: { x: 1 } },
+      { scenario: 's2', unit: '1', test_name: 123, outcome: 'PASS', assertions: { x: 1 } }]) {
+      const nameless = `## Missing test name\nBehavior: internal-test\n${JSON.stringify(row)}\n`;
+      const hiddenName = await inspectBootstrap({ repo, env, headOid, baseEvidence: null,
+        stagedEvidence: { status: 'valid', records: nameless, sections: parseRecordSections(nameless) } });
+      assert.match(hiddenName.reasons.join(' '), /UNDISCLOSED_TEST: records line 3/u,
+        'an internal PASS row without a string test_name fails closed');
+    }
   } finally {
-    await rm(repo, { recursive: true, force: true });
-    await rm(parent, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 

@@ -196,6 +196,8 @@ export default function initExtension(pi) {
 
         if (info.effectiveHook?.kitExpected) {
           lines.push(`Effective Hook: ${info.effectiveHook.effective ? `OK (git runs ${info.effectiveHook.hookPath}, ${info.effectiveHook.kind})` : `NOT REVIEWED (git runs ${info.effectiveHook.hookPath}: ${info.effectiveHook.kind})`}`);
+          const merge = info.effectiveHook.mergeHook;
+          if (merge) lines.push(`Pre-merge-commit Hook: ${merge.effective ? 'OK' : 'NOT REVIEWED'} (${merge.hookPath}: ${merge.kind})`);
         }
 
         if (info.conflictReason) {

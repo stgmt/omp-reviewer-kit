@@ -5,25 +5,22 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { GitContext, GIT_BUFFER } from './git-context.mjs';
 
 const execFileAsync = promisify(execFile);
-const GIT_BUFFER = 512 * 1024 * 1024;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const isGitOid = value => typeof value === 'string' && OBJECT_ID.test(value);
 
 /** Git always receives the caller's environment, including a commit hook's alternate index. */
-export async function runStagedGit(repo, env, args, maxBuffer = GIT_BUFFER) {
-  const command = execFileAsync('git', [
-    '--no-replace-objects', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args,
-  ], {
-    cwd: repo,
-    env,
-    encoding: 'buffer',
-    maxBuffer,
-    windowsHide: true,
-  });
-  command.child.stdin.end();
-  return (await command).stdout;
+export async function runStagedGit(...args) {
+  // Keep the positional call sites working while all invocation policy lives in GitContext.
+  const legacy = typeof args[0] === 'string';
+  const context = legacy
+    ? GitContext.from({ repo: args[0], env: args[1] })
+    : GitContext.from(args[0]);
+  const gitArgs = legacy ? args[2] : args[1];
+  const maxBuffer = legacy ? args[3] : args[2];
+  return context.run(gitArgs, maxBuffer ?? GIT_BUFFER);
 }
 
 function objectId(stdout) {

@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { writeJsonAtomic } from '../infra/atomic-json-file.mjs';
-import { runStagedGit } from '../infra/git-index-identity.mjs';
+import { StagedTree } from '../infra/staged-tree.mjs';
+import { CommitSnapshot } from '../domain/commit-snapshot.mjs';
 import { externalStorage, repoIdentity } from '../infra/repo-identity.mjs';
 import { sameCommitContextScope } from './commit-context.mjs';
 import { sha256 } from '../native/evidence/manifest.mjs';
@@ -23,15 +24,6 @@ const exact = (value, keys) => value && typeof value === 'object' && !Array.isAr
   && keys.length === Object.keys(value).length && keys.every(key => Object.hasOwn(value, key));
 const words = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-// Resolve regular blobs by mode and exact path. Neither Git filters nor symlink targets are evidence.
-async function frozenLines({ repo, treeOid }, env, file) {
-  const entry = await runStagedGit(repo, env, ['--literal-pathspecs', 'ls-tree', '-z', treeOid, '--', file]);
-  const match = /^100(?:644|755) blob ([a-f0-9]+)\t([^\0]+)\0$/u.exec(entry.toString('utf8'));
-  if (match?.[2] !== file) return [];
-  const bytes = await runStagedGit(repo, env, ['cat-file', 'blob', match[1]], 4 * 1024 * 1024);
-  return bytes.includes(0) ? [] : new TextDecoder('utf-8', { fatal: true }).decode(bytes).split(/\r?\n/u);
-}
-
 function citations(evidence) {
   if (!Array.isArray(evidence) || !evidence.length) fail('EVIDENCE', 'expected at least one frozen-tree citation');
   return Array.from(evidence, ref => {
@@ -45,8 +37,9 @@ function citations(evidence) {
 }
 
 async function checkEvidence(scope, env, evidence, cache = new Map()) {
+  const tree = StagedTree.from({ repo: scope.repo, env, treeOid: scope.treeOid });
   for (const ref of evidence) {
-    if (!cache.has(ref.path)) cache.set(ref.path, await frozenLines(scope, env, ref.path).catch(() => []));
+    if (!cache.has(ref.path)) cache.set(ref.path, await tree.lines(ref.path).catch(() => []));
     if (!cache.get(ref.path)[ref.line - 1]?.includes(ref.quote)) {
       fail('EVIDENCE', `cannot verify quote at ${ref.path}:${ref.line} in frozen tree`);
     }
@@ -54,21 +47,21 @@ async function checkEvidence(scope, env, evidence, cache = new Map()) {
 }
 
 function scopeIdentity(scope) {
-  const { repo, headOid, treeOid } = scope ?? {};
+  const { repo, headOid, treeOid, mergeHead } = scope ?? {};
   const key = repoIdentity(repo);
-  if (!key || !path.isAbsolute(repo) || !sameCommitContextScope(scope, { repo: key, headOid, treeOid })) {
+  if (!key || !path.isAbsolute(repo) || !sameCommitContextScope(scope, { repo: key, headOid, treeOid, mergeHead })) {
     fail('SCOPE', 'invalid frozen scope');
   }
-  return { repoIdentity: key, headOid, treeOid };
+  return { repoIdentity: key, headOid, treeOid, ...(mergeHead && { mergeHead }) };
 }
 
 function target(scope, env) {
   const identity = scopeIdentity(scope);
-  const { repoIdentity: key, headOid, treeOid } = identity;
+  const { repoIdentity: key } = identity;
   const root = path.resolve(env.OMP_REVIEW_KIT_OBJECTIONS_DIR || path.join(homedir(), '.omp', 'review-kit-objections'));
   let dir;
   try { dir = externalStorage(key, root); } catch (error) { fail('STORE', error.message); }
-  for (const id of [sha256(key), digest([protocol, key, headOid, treeOid])]) {
+  for (const id of [sha256(key), digest([protocol, key, ...new CommitSnapshot(identity).keyParts])]) {
     dir = path.join(dir, id);
     const existing = lstatSync(dir, { throwIfNoEntry: false });
     if (existing && (!existing.isDirectory() || repoIdentity(dir) === key)) fail('STORE', 'invalid storage directory');
@@ -94,10 +87,12 @@ function record(identity, runId, finding, { observation, counterfact, evidence }
 export async function submitObjection({ scope, env = process.env, source, findingId, objection }) {
   const { dir, identity } = target(scope, env);
   if (source?.verdict !== 'BLOCK' || !text(source.runId) || !Array.isArray(source.blockers)
-    || Object.keys(identity).some(key => source[key] !== identity[key])) {
+    || source.repoIdentity !== identity.repoIdentity || !new CommitSnapshot(identity).matches(source)) {
     fail('SOURCE', 'expected a BLOCK from this repository, HEAD and staged tree');
   }
   const matches = source.blockers.filter(item => item?.id === findingId);
+  const aliases = source.blockers.filter(item => item?.legacyId === findingId && item.id !== findingId);
+  if (aliases.length) fail('SOURCE', 'Use the exact address from this run: ' + [...matches, ...aliases].map(row => row.id).join(', '));
   if (!text(findingId) || matches.length !== 1) fail('SOURCE', 'missing or ambiguous blocker ID');
   if (!exact(objection, ['observation', 'counterfact', 'evidence'])) {
     fail('INPUT', 'expected observation, counterfact and evidence only');
@@ -178,6 +173,7 @@ async function checkAnswer(row, answer, scope, env, cache) {
 // Additive reasons only. Even a complete rebuttal never clears another gate's decision.
 export async function evaluateObjections({ objections, decisions, scope, env = process.env }) {
   const answers = Array.isArray(decisions) ? decisions : [];
+  const validated = [];
   const reasons = [];
   if (!Array.isArray(objections)) return { reasons: ['OBJECTION_INVALID: missing objection set'], answers };
   const ids = new Set(objections.map(row => row?.id));
@@ -196,11 +192,12 @@ export async function evaluateObjections({ objections, decisions, scope, env = p
       if (matches.length > 1) fail('DUPLICATE', `${row.id} has multiple answers`);
       const [answer] = matches;
       await checkAnswer(row, answer, scope, env, cache);
+      if (ids.size === objections.length) validated.push({ findingId: row.findingId, status: answer.status, receipt: row.hash });
       if (answer.status === 'upheld') fail('UPHELD', `${row.id} original finding upheld`);
       if (answer.status === 'unsettled') fail('UNSETTLED', `${row.id} remains unsettled`);
     } catch (error) {
       reasons.push(error.message);
     }
   }
-  return { reasons, answers };
+  return { reasons, answers, validated };
 }

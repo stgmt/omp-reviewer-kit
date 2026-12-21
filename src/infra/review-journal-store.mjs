@@ -4,10 +4,10 @@
 
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, rm, stat } from 'node:fs/promises';
 
 import { writeJsonAtomic } from './atomic-json-file.mjs';
-import { JOURNAL_DIR_ENV, JOURNAL_SCHEMA } from '../domain/review-journal.mjs';
+import { JOURNAL_DIR_ENV, JOURNAL_SCHEMA, STAGE_SCHEMA } from '../domain/review-journal.mjs';
 
 /** How many reviews the journal keeps. The newest review is never pruned. */
 export const KEEP_JOURNALS = 100;
@@ -105,7 +105,9 @@ export async function readStageEntry(root, key, id) {
  * Removes journals beyond the retention limits: the newest `keep` and everything younger than
  * `maxAgeDays` stay. A directory that does not hold this kit's journal is never touched — the root
  * may be a folder the owner shares with something else — and a journal that cannot be inspected is
- * left alone, so pruning never deletes what it cannot read.
+ * left alone, so pruning never deletes what it cannot read. A kit-shaped stage directory without a
+ * finished journal is pruned by age alone: recent ones are resume state for a killed run, aged
+ * ones are unreachable orphans whose key will never be asked for again.
  *
  * @param {string} root
  * @param {{ keep?: number, maxAgeDays?: number, now?: () => number }} [options]
@@ -119,6 +121,10 @@ export async function pruneJournals(root, { keep = KEEP_JOURNALS, maxAgeDays = M
     return 0;
   }
   const entries = [];
+  // Stage directories whose verdict never landed (killed run, infrastructure verdict): kit-shaped
+  // because they hold a `stages/` folder, but without a journal they were invisible to pruning and
+  // accumulated forever. They stay candidates only by age — a recent one is resume state.
+  const orphans = [];
   for (const dirent of names) {
     if (!dirent.isDirectory()) continue;
     const dir = path.join(root, dirent.name);
@@ -127,7 +133,31 @@ export async function pruneJournals(root, { keep = KEEP_JOURNALS, maxAgeDays = M
     let record;
     try {
       record = JSON.parse(await readFile(path.join(dir, 'journal.json'), 'utf8'));
-    } catch {
+    } catch (error) {
+      if (error.code !== 'ENOENT') continue;
+      try {
+        // Kit-shaped means a stage entry of this kit lives inside: a valid stage-schema record
+        // whose key is this directory's name. A foreign folder that merely holds a `stages/`
+        // directory of its own files must survive (verified by a verifier probe on a temp root).
+        const stagesDir = path.join(dir, 'stages');
+        const stagesInfo = await stat(stagesDir);
+        if (!stagesInfo.isDirectory()) continue;
+        const names = (await readdir(stagesDir)).filter(name => name.endsWith('.json')).sort().slice(0, 8);
+        let kitShaped = false;
+        for (const name of names) {
+          try {
+            const entry = JSON.parse(await readFile(path.join(stagesDir, name), 'utf8'));
+            if (entry?.schema === STAGE_SCHEMA && entry?.key === dirent.name) { kitShaped = true; break; }
+          } catch {
+            // One unreadable entry says nothing about the rest; keep looking.
+          }
+        }
+        if (!kitShaped) continue;
+        const info = await stat(dir);
+        orphans.push({ dir, mtimeMs: Math.max(info.mtimeMs, stagesInfo.mtimeMs) });
+      } catch {
+        // Not kit-shaped, or unreadable: never a deletion candidate.
+      }
       continue;
     }
     if (!record || record.schema !== JOURNAL_SCHEMA) continue;
@@ -150,6 +180,23 @@ export async function pruneJournals(root, { keep = KEEP_JOURNALS, maxAgeDays = M
       removed += 1;
     } catch {
       // Windows keeps a file open for a moment; the next review prunes again.
+    }
+  }
+  for (const orphan of orphans) {
+    if (orphan.mtimeMs >= cutoff) continue;
+    // A verdict may have landed during the scan. Even a dangling link is
+    // an existing entry, not proof that this run never published a journal.
+    try {
+      await lstat(path.join(orphan.dir, 'journal.json'));
+      continue;
+    } catch (error) {
+      if (error.code !== 'ENOENT') continue;
+    }
+    try {
+      await rm(orphan.dir, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      // Best effort, as above: the next review prunes again.
     }
   }
   return removed;

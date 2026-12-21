@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { PRE_MERGE_HOOK } from '../domain/hook-shim.mjs';
 
 /**
  * Files the kit vendors into target repositories. They are the review plugin
@@ -33,6 +34,7 @@ export async function loadCanonicalVendoredFiles({ env = process.env, home = hom
       for (const { target, source } of VENDORED_KIT_FILES) {
         files.set(target, await readFile(path.join(dir, source), 'utf8'));
       }
+      files.set('.githooks/pre-merge-commit', PRE_MERGE_HOOK);
       return files;
     } catch {
       // try the next candidate

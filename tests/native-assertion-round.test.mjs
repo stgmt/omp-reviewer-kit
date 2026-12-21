@@ -49,6 +49,22 @@ test('A new obligation on unchanged test bytes is advisory; changed bytes or a k
   const unknownTree = await markLateObligations({ env: process.env, evidenceResult: evidence([check({ field: 'writes2' })]),
     previous: { ...previous, treeOid: '0'.repeat(40) }, scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
   assert.equal(unknownTree.late, undefined, 'an unreadable previous tree never grants the advisory path');
+
+  // Full knew writes=A. A successful old observation cannot settle its contradiction.
+  const baseline = assertionLedger(evidence([check({ verdict: 'ok', observed: '0' })]), { ...scope, treeOid: previousTree });
+  const full = { ...previous, assertions: baseline };
+  const both = evidence([check({ verdict: 'conflict', observed: '1' }), check({ id: 'E2', field: 'writes2' })]);
+  for (const treeOid of [currentTree, editedTree]) {
+    const classify = source => markLateObligations({ env: process.env, evidenceResult: structuredClone(both),
+      previous: source, scope: { ...scope, treeOid }, snapshot: { treeOid }, onProgress: () => {} });
+    const direct = await classify(full);
+    const afterDelta = await classify({ treeOid, assertions: { entries: [] }, evidenceBaseline: {
+      treeOid: previousTree, entries: baseline.entries.map(({ id, identity, anchor }) => ({ id, identity, anchor })),
+    } });
+    assert.deepEqual(afterDelta, direct);
+    assert.deepEqual(afterDelta.checks.map(row => row.field), treeOid === editedTree ? ['writes', 'writes2'] : ['writes']);
+    assert.deepEqual((afterDelta.late ?? []).map(row => row.field), treeOid === editedTree ? [] : ['writes2']);
+  }
 });
 
 test('Only stable identities can be late, and the assertion metric counts changed test sites only', async t => {
@@ -113,6 +129,12 @@ test('Only stable identities can be late, and the assertion metric counts change
   assert.equal(contradicted.late, undefined, 'a known identity that now contradicts still blocks');
   assert.equal(contradicted.checks.length, 1);
   assert.equal(contradicted.checks[0].verdict, 'conflict');
+  const afterFix = await markLateObligations({ env: process.env,
+    evidenceResult: evidence([{ ...knownPassing, verdict: 'conflict', observed: '1' }]),
+    previous: { treeOid: currentTree, assertions: { entries: [] }, evidenceBaseline: { treeOid: previousBlank.treeOid, entries: [{ id: ledgerId }] } },
+    scope, snapshot: { treeOid: currentTree }, onProgress: () => {} });
+  assert.deepEqual(afterFix.checks, contradicted.checks);
+  assert.equal(afterFix.late, undefined);
 });
 
 function recheckSite(dir, file) {

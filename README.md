@@ -70,7 +70,28 @@ Example author input (replace the decision and source with the real agreement):
 
 After a fix, use `continue [deliveryId] [--context <file|->] [-m <message>]`. Reuse the task and message only if still accurate. Supply fresh context when intent, focus, evidence or scope changes. Use an explicit delivery ID when switching between deliveries, for example after a separate evidence commit. Do not retry unchanged findings.
 
-A correction answer is a delta: `status`, `resume` and `continue` report `delta.new`, `delta.stillPresent`, `delta.fixed` and friends, and `findings` lists only what changed since the previous round. `unchangedGroups` counts the rest; `status <deliveryId> --all` returns the full list. ESCALATE replays only unchanged bytes — change the staged tree or dispute a finding, then continue.
+A correction answer includes a delta and the complete `checklist`. `status <deliveryId> --all` includes unchanged findings. Collect all disputes **before** editing the index. RECEIVED means pending, not accepted. An overturned finding is not a repair. Conflicting checks require a targeted recheck, not a code edit. Neither a receipt, ESCALATE nor FULL_REVIEW authorizes a paid attempt. Stop after the agreed number of starts.
+
+Check `preflight` through the repository's own launcher before relying on new commands. An older installation may not support `close` or `cancel`. `cancel <deliveryId> <attempt>` competes with the final Git authorization; it does not guarantee that a provider stopped. After a late refusal check Git. The optional protected embedding requires a trusted owner to consume an operation fingerprint once under its current generation. It is not a global budget limit: older executors, unguarded entry points and independent Git clients are outside that boundary. Do not mix writers or downgrade during a delivery.
+
+### Limit starts from a trusted integration
+
+For `authorDelivery` calls, the owner can use `ownerBudget` from `src/infra/owner-budget.mjs`. Give it one existing private local directory outside the checkout for the entire allowance, including replacement deliveries. The integration, not the agent, controls that directory and the grant list. Do not initialize a missing ledger automatically.
+
+1. Inspect with `authorization: { inspect: true, deliveryId, generation, executor, allowedMode: 'fix' }`. Use a fresh generation for each policy change. Choose `full` for full review or `either` only if either cost is acceptable. A mode mismatch stops before model execution, without refund.
+2. After owner approval, call `budget.configure(previousGeneration, { generation, executor, limit, approved: [operation.fingerprint] })`. Use `null` only for first setup. The limit counts total starts, not tokens or money. Changing generation invalidates outstanding grants but preserves charges.
+3. Execute with the same authorization fields, `inspect: false`, the approved `fingerprint` and `consume: budget.consume`. Use `budget.status()` to reconcile `spent` attempts with delivery records. Never repeat automatically. A crash can leave `writer.lock`; stop writers and reconcile missing or ambiguous attempts before manual recovery. No provider refund is implied by cancellation. A running host requests cancellation of both active tasks on its next successful observation of the stop request.
+
+The trusted Node launcher can call `main(argv, owner)` from `scripts/review-application.mjs` directly for `commit` or `continue`. Supply `directory`, `executor`, `generation`, `deliveryId`, `allowedMode` and `inspect: true` in `owner`. Read the fingerprint from stdout, approve it through the separate owner ledger, then run in a fresh process with `inspect: false` and `fingerprint`. Context, input manifests and size checks run before reservation; the host checks the approved kit version and agent instructions again before running tasks and allowing Git. The ordinary CLI does not grant itself permissions. This integration is not a machine-wide limit.
+
+### When a review stops
+
+`state` describes delivery, not blame. On a blocked delivery, check `reviewState` and the complete `plan` before acting:
+
+- `REVIEW_INCOMPLETE`: the check did not finish. A timeout is not a request to change code. Inspect independent findings and run `evidence check --delivery <id>` for missing measurements.
+- `REVIEW_STALLED`: the same stage hit its deadline in successive attempts on the same submission. `continue` stops before spending another permission. A separate evidence commit does not reset a stalled code check. Ask the owner to investigate; do not make a cosmetic edit or open a replacement delivery to retry.
+- `EVIDENCE_GAP`: check the named measurements locally. `EXPLANATION_ONLY` is a hint to compare the wording with the source, not a verdict or permission to skip review.
+- `CODE_DEFECT`: inspect each substantive claim and fix or dispute it. `sharedSites` groups IDs to inspect together without assuming all claims on one line are identical.
 
 ### Prepare a change without running a model
 
@@ -124,9 +145,32 @@ agreement is unavailable. Optional `focus` rows (`path`, `scenario`) and `unknow
 The submitting agent reads its available task context; the kit does not collect conversations.
 
 If plain `git commit` stops at `CONTEXT_REQUIRED`, review has not started. Use `commit --context <file|-> -m <message>` with your intended message: the pre-commit hook cannot recover it. Check the index first, especially after a partial commit attempt. Context is not approval and does not change the review scope.
-If the staged tree, HEAD, or attachment changed before final admission, the hook reports
+If the staged tree, HEAD, merge parent, or attachment changed before final admission, the hook reports
 `CONTEXT_CHANGED` instead of allowing the commit. The report treats a task check as unproven
 without a verifier citation to an existing line of text in the staged tree.
+
+### Finish a merge
+
+Existing installations get `pre-merge-commit` automatically at OMP or Claude Code session
+start, before a guarded merge, or on the next author `commit` or `continue`. No repeat setup
+is needed. In a plain shell before the first automatic refresh, use `git merge --no-commit`
+to leave the merge pending for review. Git calls `pre-merge-commit` before
+publishing `MERGE_HEAD`, so it stops automatic merge commits with `MERGE_PENDING`. Git keeps
+the merge pending. Check `git status`, resolve and stage conflicts, then run:
+
+```sh
+node .omp/review-kit/run-review.mjs commit --context task.json
+```
+
+Omit `-m` to keep Git's merge message, or supply your own. The same command works after
+`git merge --no-commit`. The review covers the staged result against the first parent, not
+only conflict resolutions. Normal evidence and size limits apply. After BLOCK use `continue`;
+`resume` checks a lost attempt. A different merge parent needs a new context and delivery.
+`COMMITTED` requires the reviewed tree, branch and both parents in order.
+
+For `NO_REVIEWABLE_CHANGES`, inspect the index and finish with `git commit --no-edit`;
+the hook reports `SKIPPED` for an empty diff, not a review PASS. Fast-forwards create no
+commit. Octopus merges are refused; merge one branch at a time.
 
 ### Read the outcome and challenge a finding
 
@@ -318,7 +362,7 @@ When the staged `.omp/review-kit/run-review.mjs` is byte-identical (line endings
 
 **Hook ownership.** The hook template's second line carries a marker, `# omp-reviewer-kit hook-format v1 body-sha256:<digest>`, whose digest covers every other line. A hook whose body still matches its marker is the kit's own, whatever release wrote it, so a plugin update replaces an older kit hook without anyone listing past versions. A hook whose body was edited under an unchanged marker is a conflict and is left alone. A hook from a newer release is never downgraded. Maintainers run `node scripts/stamp-hook.mjs` after every edit of `templates/githooks/pre-commit`; `npm run check` fails until the marker matches the body and the hook format. In the kit repository itself the hook runs `scripts/run-review.mjs` directly.
 
-**Automatic propagation.** Setting up the hook remembers the repository as a small file in `~/.omp/review-kit-targets.json.d/`, next to the owner-edited `~/.omp/review-kit-targets.json` (`OMP_REVIEW_KIT_TARGETS` overrides the path; both are read, so a hand-written list of repositories works too). Whenever a session starts, in OMP or in Claude Code, every registered repository whose hook or runner is stale is repaired, so a plugin update reaches all of them. Repositories without the hook, with a foreign hook, or with a newer runner are left alone. `tp-*` and the release checkout are never registered. `OMP_REVIEW_KIT_AUTO_SYNC=0` switches the automatic repair off. Repairing rewrites only the two vendored files; a repository that tracks them commits the change through its own hook.
+**Automatic propagation.** Setting up the hook remembers the repository as a small file in `~/.omp/review-kit-targets.json.d/`, next to the owner-edited `~/.omp/review-kit-targets.json` (`OMP_REVIEW_KIT_TARGETS` overrides the path; both are read, so a hand-written list of repositories works too). OMP and Claude Code sessions repair stale installations in the current repository and check other registered repositories within a startup time budget. A missing merge gate is installed without rewriting a healthy pre-commit hook or staging files. Conflicting hooks and newer runners are not overwritten. `tp-*` and the release checkout are never registered. `OMP_REVIEW_KIT_AUTO_SYNC=0` switches automatic repair off.
 
 **Commits that skip the review.** `.githooks` protects a checkout only while git runs it, and another tool can silently point `core.hooksPath` somewhere else. Claude Code Agent Teams writes `<repo>/.git/hooks` into the shared config when it creates a worktree, after which `git commit` runs no review at all. The kit defends against that in four ways:
 
@@ -345,7 +389,7 @@ node scripts/review-runs.mjs --run <runId>   # one record in full
 node scripts/review-runs.mjs --follow <runId>  # watch a running review until it settles
 ```
 
-The command is read-only: it never writes a record, never stops a review and exits 1 when nothing matches. Inside OMP, `/reviewer-kit:runs` lists the runs of the current repository, and `/reviewer-kit:status` adds the last run's verdict and duration. Records are pruned on the next run: the newest 200 and anything from the last 30 days stay, a run that is still alive is never deleted, and a record of another schema is ignored rather than migrated.
+The command is read-only: it never writes a record, never stops a review and exits 1 when nothing matches. Inside OMP, `/reviewer-kit:runs` lists the runs of the current repository, and `/reviewer-kit:status` adds the last run's verdict and duration. Records are pruned on the next run: the newest 2000 and anything from the last 90 days stay, a run that is still alive is never deleted, and a record of another schema is ignored rather than migrated.
 
 ## Removed in 0.22.0
 

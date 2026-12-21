@@ -7,7 +7,6 @@ import path from 'node:path';
 
 import {
   buildRecordIndex,
-  disclosedFollowingSnapshot,
   filterEvidenceChecks,
   isSupportedScopePattern,
   loadBaseEvidence,
@@ -21,6 +20,30 @@ import {
   sha256,
   validateEvidenceCitations,
 } from '../src/native/evidence/manifest.mjs';
+import { inspectDisclosure } from '../src/native/evidence/disclosure.mjs';
+
+test('Given a fenced forecast disclosure, only the named test and the rows below its source belong to that section', () => {
+  const marker = 'Measured test source snapshot (following code change): the rows below measure tests/forecast.test.mjs as it lands in the next code commit.';
+  const code = "test('cold forecast', () => assert.equal(forecast(), 0));";
+  const row = '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}';
+  const records = ['## Forecast', 'Behavior: internal-test', 'Covers: tests/forecast.test.mjs', marker, '```js', code, '```', row].join('\n');
+  const [section] = parseRecordSections(records);
+  const { snapshots, issues } = inspectDisclosure(records);
+  assert.deepEqual(issues, []);
+  assert.deepEqual(snapshots, [{ path: 'tests/forecast.test.mjs', source: code + '\n', rows: [
+    { line: 8, scenario: 'cold', field: 'forecast', expected: 0, verified: false },
+  ] }]);
+  assert.equal(section.id, 'E-forecast-1');
+  assert.equal(section.observations.find(o => o.key === 'test_name').line, snapshots[0].rows[0].line);
+  for (const invalid of ['', null, records.replace(marker, 'Measured rows.'), records.replace('"PASS"', '"FAIL"'),
+    records.replace(code, ''), records.replace(code, '// ' + code), records.replace('```\n', ''),
+    records.replace(row, '```json\n' + row + '\n```'),
+    records.replace('Covers: tests/forecast', 'Covers: tests/other'), records.replace('measure tests/', 'measure ../tests/'),
+    records.replace('cold forecast', 'unrelated forecast'), records.replace(row, '').replace(marker, row + '\n' + marker),
+    records.replace(row, '').replace(code, code + '\n/*\n' + row + '\n*/')]) {
+    assert.deepEqual(inspectDisclosure(invalid).snapshots, [], invalid);
+  }
+});
 
 function git(repo, ...args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
@@ -952,31 +975,4 @@ test('Given two structured sections measuring one identity differently, When rec
     assert.match(settled.reason, /ambiguous measurement/u);
     assert.equal(settled.behavior_kind, 'internal-test', 'the behavior resolved from the section declaration travels with the answer');
   }
-});
-
-test('Given records disclosing a measured test source snapshot from the following code change, When detected, Then the disclosed paths are named for the bootstrap review', () => {
-  const records = [
-    '## Forecast',
-    'Behavior: internal-test',
-    'Covers: tests/forecast.test.mjs',
-    'Measured test source snapshot (following code change): the rows below measure tests/forecast.test.mjs as it lands in the next code commit.',
-    '```js',
-    "test('cold forecast', () => assert.equal(forecast(), 0));",
-    '```',
-    '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}',
-  ].join('\n');
-  const disclosed = disclosedFollowingSnapshot(records);
-  assert.deepEqual(disclosed?.testPaths, ['tests/forecast.test.mjs']);
-  assert.deepEqual(disclosed?.sections, ['E-forecast-1']);
-  // The same rows without the disclosure claim a test HEAD does not have.
-  assert.equal(disclosedFollowingSnapshot(records.replace('Measured test source snapshot (following code change): the rows below measure tests/forecast.test.mjs as it lands in the next code commit.', 'Measured rows.')), null);
-  // A disclosure with no PASS row, or with no reproduced source, proves nothing.
-  assert.equal(disclosedFollowingSnapshot(records.replace('"outcome":"PASS"', '"outcome":"FAIL"')), null);
-  assert.equal(disclosedFollowingSnapshot([
-    '## Forecast', 'Behavior: internal-test', 'Covers: tests/forecast.test.mjs',
-    'Measured test source snapshot (following code change).',
-    '{"scenario":"cold","unit":"1","test_name":"cold forecast","outcome":"PASS","assertions":{"forecast":0}}',
-  ].join('\n')), null);
-  assert.equal(disclosedFollowingSnapshot(''), null);
-  assert.equal(disclosedFollowingSnapshot(null), null);
 });

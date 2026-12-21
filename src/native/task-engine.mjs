@@ -185,6 +185,26 @@ export async function createReviewSession({ cwd, kitRoot, loadEngine = loadOmpEn
   return { tool, sessionFile };
 }
 
+// One read at a time for the whole delivery, including a silent provider and
+// synthesis outside the parallel batch. Abort requests do not settle billing.
+function watchDelivery(checkActive) {
+  if (!checkActive) return null;
+  const controller = new AbortController();
+  let active = 0, timer, checking = false;
+  async function poll() {
+    if (checking || controller.signal.aborted) return;
+    checking = true;
+    try { await checkActive(); }
+    catch (error) { controller.abort(error); }
+    finally { checking = false; }
+  }
+  return {
+    signal: controller.signal,
+    start() { if (++active === 1) timer = setInterval(poll, 2000); },
+    stop() { if (--active === 0) clearInterval(timer); },
+  };
+}
+
 /**
  * Runs one native task of the review in a session the host owns. The pipeline calls this once per
  * stage, so the host decides what runs and what is reused; OMP still resolves the model.
@@ -196,7 +216,8 @@ export async function createReviewSession({ cwd, kitRoot, loadEngine = loadOmpEn
  * }} input
  * @returns {Promise<{ sessionFile: string, run: (agent: string, name: string, task: string) => Promise<{ result: object|undefined, evidence: object }> }>}
  */
-export async function createStageRunner({ cwd, kitRoot, onProgress = () => {}, onEvent = () => {}, loadEngine = loadOmpEngine, stageTimeoutMs = resolveStageTimeout() }) {
+export async function createStageRunner({ cwd, kitRoot, onProgress = () => {}, onEvent = () => {}, loadEngine = loadOmpEngine, stageTimeoutMs = resolveStageTimeout(), beforeStage },
+  delivery = watchDelivery(beforeStage?.checkActive)) {
   const { tool, sessionFile } = await createReviewSession({ cwd, kitRoot, loadEngine });
   // One owner per TaskTool, event bus and artifact manager. A second native session is
   // created only if an independent task misses the journal while another slot is busy.
@@ -214,9 +235,11 @@ export async function createStageRunner({ cwd, kitRoot, onProgress = () => {}, o
     stageTimeoutMs: deadline,
     scoutProtocol: 'completion@1',
     parallelSlot() {
-      return sibling ??= createStageRunner({ cwd, kitRoot, onProgress, onEvent, loadEngine, stageTimeoutMs: deadline });
+      return sibling ??= createStageRunner({ cwd, kitRoot, onProgress, onEvent, loadEngine, stageTimeoutMs: deadline, beforeStage }, delivery);
     },
-    async run(agent, name, task, signal) {
+    async run(agent, name, task, batch) {
+      if (beforeStage) await beforeStage();
+      const signal = batch && delivery ? AbortSignal.any([batch, delivery.signal]) : batch ?? delivery?.signal;
       signal?.throwIfAborted();
       const controller = new AbortController();
       let stopped = false;
@@ -228,19 +251,26 @@ export async function createStageRunner({ cwd, kitRoot, onProgress = () => {}, o
       // Reject the wait even if a failing provider ignores the sibling cancellation.
       let cancel;
       const guarded = signal ? Promise.race([pending, new Promise((_, reject) => {
-        cancel = () => { controller.abort(); reject(signal.reason); };
-        signal.addEventListener('abort', cancel, { once: true });
+        cancel = () => { controller.abort(signal.reason); reject(signal.reason); };
+        if (signal.aborted) cancel();
+        else signal.addEventListener('abort', cancel, { once: true });
       })]) : pending;
-      const settled = await raceStageDeadline({
-        pending: guarded,
-        timeoutMs: deadline,
-        onTimeout: () => {
-          stopped = true;
-          controller.abort();
-          onProgress(`review: stage ${agent} reached the ${formatDuration(deadline)} deadline; stopped it`);
-        },
-      });
-      signal?.removeEventListener('abort', cancel);
+      delivery?.start();
+      let settled;
+      try {
+        settled = await raceStageDeadline({
+          pending: guarded,
+          timeoutMs: deadline,
+          onTimeout: () => {
+            stopped = true;
+            controller.abort();
+            onProgress(`review: stage ${agent} reached the ${formatDuration(deadline)} deadline; stopped it`);
+          },
+        });
+      } finally {
+        delivery?.stop();
+        signal?.removeEventListener('abort', cancel);
+      }
       signal?.throwIfAborted();
       if (settled.kind === 'result') {
         const result = settled.value?.details?.results?.[0];

@@ -55,11 +55,11 @@ test('Given a response being prepared for terminal admission, When it is publish
   await assert.rejects(async () => prepareResponse({ ...input, env, runId, response: {}, reportPath: 'r' }), /outside the repository/);
   draft.publish();
   const context = { task_id: 'billing', previous_run_id: runId };
-  const linked = await previousResponse({ ...input, context });
+  const linked = await previousResponse({ scope: input, env: input.env, context });
   assert.equal(linked.reportPath, 'report.md');
   assert.equal(linked.runId, runId);
-  assert.equal(await previousResponse({ ...input, context: { task_id: 'billing' } }), null);
-  await assert.rejects(previousResponse({ ...input, context: { ...context, task_id: 'other' } }), /task/);
+  assert.equal(await previousResponse({ scope: input, env: input.env, context: { task_id: 'billing' } }), null);
+  await assert.rejects(previousResponse({ scope: input, env: input.env, context: { ...context, task_id: 'other' } }), /task/);
   await assert.rejects(loadResponse({ ...input, repo: tmpdir(), runId }), /repository/);
   await assert.rejects(loadResponse({ ...input, runId: '../x' }), /invalid run id/);
 });

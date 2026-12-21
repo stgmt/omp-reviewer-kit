@@ -3,22 +3,19 @@
 // review cannot rewrite its own evidence. The records are raw observations (provider responses,
 // probe rows) and the manifest pins their hash; the reviewer compares a test's oracle with them.
 
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { canonicalFieldPath, canonicalMeasurementUnit, normalizeMissingFields, sameValue } from '../../domain/review-assertions.mjs';
+import { GitContext } from '../../infra/git-context.mjs';
+import { StagedTree } from '../../infra/staged-tree.mjs';
 
 export const EVIDENCE_SCHEMA = 'review-evidence@1';
 export const EVIDENCE_DIR = 'evidence';
 
 export function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
-}
-
-function git(repo, env, ...args) {
-  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, env: env ?? process.env });
 }
 
 function gitErrorText(error) {
@@ -114,9 +111,9 @@ export function scopeCoverage(scopePatterns, files) {
  * @param {string} repo
  * @returns {boolean}
  */
-function isUnbornHead(repo, env) {
+function isUnbornHead(git) {
   try {
-    git(repo, env, 'rev-parse', '--verify', 'HEAD');
+    git.textSync(['rev-parse', '--verify', 'HEAD']);
     return false;
   } catch (error) {
     // Only a repository that is readable but has no commit is an unborn HEAD. An unreadable path
@@ -160,20 +157,97 @@ function validateWaiver(manifestText, manifest) {
  * @param {{ repo: string, changedPaths: string[], env?: NodeJS.ProcessEnv, headOid?: string|null }} input
  * @returns {{ status: 'not-applicable', reason: string } | { status: 'missing', reason: string, changedPaths: string[], manifest?: object, uncovered?: string[] } | { status: 'failed', reason: string, manifest: object|null } | { status: 'waived', manifest: object, waiver: object, sha256: string } | { status: 'valid', manifest: object, records: string, sha256: string }}
  */
-export function loadBaseEvidence({ repo, changedPaths, env = process.env, headOid }) {
-  if (headOid === null || (headOid === undefined && isUnbornHead(repo, env))) {
+export class BaseRevision {
+  constructor(options = {}) {
+    this.git = GitContext.from({ repo: options.repo, env: options.env ?? process.env });
+    this.changedPaths = options.changedPaths;
+    this.headOid = options.headOid;
+  }
+
+  static from(value) {
+    return value instanceof BaseRevision ? value : new BaseRevision(value ?? {});
+  }
+
+  load() {
+    const { git, changedPaths, headOid } = this;
+    if (headOid === null || (headOid === undefined && isUnbornHead(git))) {
     return { status: 'not-applicable', baseSha: null, reason: 'the repository has no HEAD; evidence is committed before the change it measures' };
   }
   let baseSha = headOid;
   try {
-    baseSha ??= git(repo, env, 'rev-parse', '--verify', 'HEAD').trim();
+    baseSha ??= git.textSync(['rev-parse', '--verify', 'HEAD']).trim();
   } catch (error) {
     return { status: 'failed', reason: `evidence manifest unreadable: ${gitErrorText(error)}`, manifest: null };
   }
   if (typeof baseSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseSha)) {
     return { status: 'failed', reason: 'evidence manifest unreadable: invalid HEAD object id', manifest: null };
   }
-  return { ...readRevisionEvidence(repo, changedPaths, env, baseSha, { origin: 'base' }), baseSha };
+    return { ...readRevisionEvidence(git, changedPaths, baseSha, { origin: 'base' }), baseSha };
+  }
+
+  preview() {
+    const { git, changedPaths, headOid } = this;
+    const { repo, env } = git;
+    const files = (Array.isArray(changedPaths) ? changedPaths : []).map(file => String(file));
+    let loaded;
+    try {
+      loaded = new BaseRevision({ repo, changedPaths: files, env, headOid }).load();
+    } catch (error) {
+      return {
+        status: 'failed',
+        reason: `evidence preview unreadable: ${error instanceof Error ? error.message : String(error)}`,
+        baseSha: null,
+        coverage: scopeCoverage([], files),
+        uncovered: files,
+        unsupportedPatterns: [],
+        scope: [],
+        records: { name: null, sha256: null, manifestSha256: null, match: null },
+        sections: [],
+      };
+    }
+    const manifest = loaded?.manifest ?? null;
+    const scope = (Array.isArray(manifest?.scope) ? manifest.scope : []).map(pattern => String(pattern ?? ''));
+    const subjectPaths = files.filter(file => !file.startsWith('evidence/'));
+    const coverage = scopeCoverage(scope, subjectPaths);
+    let recordsText = typeof loaded?.records === 'string' ? loaded.records : null;
+    if (recordsText === null && manifest && typeof manifest.records === 'string') {
+      const recordsName = manifest.records;
+      if (path.posix.basename(recordsName) === recordsName && recordsName !== '..') {
+        try {
+          recordsText = git.textSync(['show', `${loaded.baseSha}:${EVIDENCE_DIR}/${recordsName}`]);
+        } catch {
+          recordsText = null;
+        }
+      }
+    }
+    const actualSha = typeof recordsText === 'string' ? sha256(recordsText) : null;
+    const manifestSha = typeof manifest?.sha256 === 'string' ? manifest.sha256 : null;
+    const sections = Array.isArray(loaded?.sections)
+      ? loaded.sections
+      : (typeof recordsText === 'string' ? buildRecordIndex(recordsText, manifest) : []);
+    return {
+      status: loaded?.status ?? 'failed',
+      reason: loaded?.reason ?? null,
+      baseSha: loaded?.baseSha ?? null,
+      coverage,
+      uncovered: coverage.filter(entry => !entry.covered).map(entry => entry.path),
+      unsupportedPatterns: scope.filter(pattern => !isSupportedScopePattern(pattern)),
+      scope,
+      records: {
+        name: manifest?.records ? path.posix.basename(String(manifest.records)) : null,
+        sha256: actualSha,
+        manifestSha256: manifestSha,
+        match: actualSha !== null && manifestSha !== null ? actualSha === manifestSha : null,
+      },
+      lint: typeof recordsText === 'string' ? lintRecords(recordsText) : [],
+      sections,
+      manifest,
+    };
+  }
+}
+
+export function loadBaseEvidence(input) {
+  return BaseRevision.from(input).load();
 }
 
 /**
@@ -182,17 +256,30 @@ export function loadBaseEvidence({ repo, changedPaths, env = process.env, headOi
  * the base revision. A staged waiver is never accepted: a waiver is an owner trust decision that
  * must already exist in the base.
  */
-export function loadStagedEvidence({ repo, treeOid, changedPaths, env = process.env }) {
+export class StagedEvidence {
+  constructor(options = {}) {
+    this.tree = StagedTree.from(options);
+    this.changedPaths = options.changedPaths;
+  }
+
+  load() {
+    const { treeOid } = this.tree;
+    const changedPaths = this.changedPaths;
   if (typeof treeOid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(treeOid)) {
     return { status: 'absent', reason: 'no staged tree object id', provenance: 'staged' };
   }
-  return readRevisionEvidence(repo, changedPaths, env, treeOid, { origin: 'staged', absentOnMissing: true });
+    return readRevisionEvidence(this.tree.git, changedPaths, treeOid, { origin: 'staged', absentOnMissing: true });
+  }
 }
 
-function readRevisionEvidence(repo, changedPaths, env, revision, { origin = 'base', absentOnMissing = false } = {}) {
+export function loadStagedEvidence(input) {
+  return new StagedEvidence(input).load();
+}
+
+function readRevisionEvidence(git, changedPaths, revision, { origin = 'base', absentOnMissing = false } = {}) {
   let manifestText;
   try {
-    manifestText = git(repo, env, 'show', `${revision}:${EVIDENCE_DIR}/manifest.json`);
+    manifestText = git.textSync(['show', `${revision}:${EVIDENCE_DIR}/manifest.json`]);
   } catch (error) {
     if (isMissingPathError(error)) {
       if (absentOnMissing) return { status: 'absent', reason: `evidence manifest absent at staged ${EVIDENCE_DIR}/manifest.json`, provenance: origin };
@@ -234,7 +321,7 @@ function readRevisionEvidence(repo, changedPaths, env, revision, { origin = 'bas
   }
   let records;
   try {
-    records = git(repo, env, 'show', `${revision}:${EVIDENCE_DIR}/${recordsName}`);
+    records = git.textSync(['show', `${revision}:${EVIDENCE_DIR}/${recordsName}`]);
   } catch {
     return { status: 'failed', reason: `evidence records missing at HEAD:${EVIDENCE_DIR}/${recordsName}`, manifest };
   }
@@ -601,36 +688,6 @@ export function lintRecords(recordsText) {
     }
   }
   return issues;
-}
-
-const FOLLOWING_SNAPSHOT_DISCLOSURE = /measured\s+test\s+source\s+snapshot|following\s+code\s+change/iu;
-
-/**
- * Whether measured records disclose a following-change test snapshot: PASS rows
- * that measure tests landing in the next code commit, with that test source
- * reproduced in the records themselves («Measured test source snapshot
- * (following code change)…»). Such rows are not claims about HEAD — the tests
- * cannot be in `Covers` of the evidence-only change that carries them — and
- * they stay available, by exact equality, to the reconciler of the following
- * code commit. A disclosure without a PASS row, or without any reproduced
- * source, proves nothing and returns null.
- *
- * @param {string} recordsText
- * @returns {{ testPaths: string[], sections: string[] } | null}
- */
-export function disclosedFollowingSnapshot(recordsText) {
-  const records = typeof recordsText === 'string' ? recordsText : '';
-  if (!records || !FOLLOWING_SNAPSHOT_DISCLOSURE.test(records)) return null;
-  const hasPassRow = /"outcome"\s*:\s*"PASS"/u.test(records) || /^outcome\s*=\s*PASS\b/mu.test(records);
-  if (!hasPassRow) return null;
-  const sections = parseRecordSections(records);
-  const testPaths = [...new Set(sections.flatMap(section => [
-    ...(section.covers ?? []), ...(section.test_path ? [section.test_path] : []),
-  ]))].sort();
-  const reproduced = testPaths.some(file => records.indexOf(file) !== records.lastIndexOf(file))
-    || /```/u.test(records);
-  if (!testPaths.length || !reproduced) return null;
-  return { testPaths, sections: sections.map(section => section.id) };
 }
 
 /**
@@ -1022,63 +1079,6 @@ export function filterEvidenceChecks(evidence, { changedPaths = [], sections = [
  * @param {{ repo: string, changedPaths: string[], env?: NodeJS.ProcessEnv, headOid?: string|null }} input
  * @returns {object}
  */
-export function previewBaseEvidence({ repo, changedPaths, env = process.env, headOid }) {
-  const files = (Array.isArray(changedPaths) ? changedPaths : []).map(file => String(file));
-  let loaded;
-  try {
-    loaded = loadBaseEvidence({ repo, changedPaths: files, env, headOid });
-  } catch (error) {
-    return {
-      status: 'failed',
-      reason: `evidence preview unreadable: ${error instanceof Error ? error.message : String(error)}`,
-      baseSha: null,
-      coverage: scopeCoverage([], files),
-      uncovered: files,
-      unsupportedPatterns: [],
-      scope: [],
-      records: { name: null, sha256: null, manifestSha256: null, match: null },
-      sections: [],
-    };
-  }
-  const manifest = loaded?.manifest ?? null;
-  const scope = (Array.isArray(manifest?.scope) ? manifest.scope : []).map(pattern => String(pattern ?? ''));
-  const subjectPaths = files.filter(file => !file.startsWith('evidence/'));
-  const coverage = scopeCoverage(scope, subjectPaths);
-  // A preview exists to diagnose a scope miss before the commit, so the records hash and the
-  // section index are read from the base revision even when the loaded status already stopped
-  // at coverage — the author sees the whole gate, not only its first refusal.
-  let recordsText = typeof loaded?.records === 'string' ? loaded.records : null;
-  if (recordsText === null && manifest && typeof manifest.records === 'string') {
-    const recordsName = manifest.records;
-    if (path.posix.basename(recordsName) === recordsName && recordsName !== '..') {
-      try {
-        recordsText = git(repo, env, 'show', `${loaded.baseSha}:${EVIDENCE_DIR}/${recordsName}`);
-      } catch {
-        recordsText = null;
-      }
-    }
-  }
-  const actualSha = typeof recordsText === 'string' ? sha256(recordsText) : null;
-  const manifestSha = typeof manifest?.sha256 === 'string' ? manifest.sha256 : null;
-  const sections = Array.isArray(loaded?.sections)
-    ? loaded.sections
-    : (typeof recordsText === 'string' ? buildRecordIndex(recordsText, manifest) : []);
-  return {
-    status: loaded?.status ?? 'failed',
-    reason: loaded?.reason ?? null,
-    baseSha: loaded?.baseSha ?? null,
-    coverage,
-    uncovered: coverage.filter(entry => !entry.covered).map(entry => entry.path),
-    unsupportedPatterns: scope.filter(pattern => !isSupportedScopePattern(pattern)),
-    scope,
-    records: {
-      name: manifest?.records ? path.posix.basename(String(manifest.records)) : null,
-      sha256: actualSha,
-      manifestSha256: manifestSha,
-      match: actualSha !== null && manifestSha !== null ? actualSha === manifestSha : null,
-    },
-    lint: typeof recordsText === 'string' ? lintRecords(recordsText) : [],
-    sections,
-    manifest,
-  };
+export function previewBaseEvidence(input) {
+  return BaseRevision.from(input).preview();
 }

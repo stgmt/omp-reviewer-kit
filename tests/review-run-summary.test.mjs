@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 
 import {
   RUN_SCHEMA,
+  classifyFallbackError,
   formatDuration,
   isTerminalRun,
   normalizeRunRecord,
@@ -129,4 +130,59 @@ test('Given a stage with provider failure fields, When it is normalized, Then th
   assert.equal(bare.providerError, null);
   assert.deepEqual(bare.attemptedModels, []);
   assert.equal(bare.fallbackChainLength, null);
+});
+
+test('Given round-economics fields on a record, When it is normalized, Then enums survive and unknown values never become confident', () => {
+  const normalized = normalizeRunRecord({
+    runId: 'run-eco',
+    state: 'blocked',
+    verdict: 'BLOCK',
+    blockKind: 'evidence',
+    causeKinds: ['evidence', 'finding', 'evidence', 'made-up-kind', 42],
+    fixEligibility: { eligible: false, reason: 'too-many-paths', deltaPaths: 12, deltaBytes: 400_000 },
+    reviewer: { fallbackApplied: true, fallbackChainLength: 6, fallbackErrorClass: 'usage-limit' },
+  });
+  assert.equal(normalized.blockKind, 'evidence');
+  assert.deepEqual(normalized.causeKinds, ['evidence', 'finding']);
+  assert.deepEqual(normalized.fixEligibility, { eligible: false, reason: 'too-many-paths', deltaPaths: 12, deltaBytes: 400_000 });
+  assert.equal(normalized.reviewer.fallbackChainLength, 6);
+  assert.equal(normalized.reviewer.fallbackErrorClass, 'usage-limit');
+
+  const malformed = normalizeRunRecord({
+    blockKind: 'made-up',
+    causeKinds: 'evidence',
+    fixEligibility: { eligible: 'no', reason: 'bogus-reason', deltaPaths: -1, deltaBytes: '12' },
+    reviewer: { fallbackChainLength: 'six', fallbackErrorClass: 'secret-url-text' },
+  });
+  assert.equal(malformed.blockKind, null);
+  assert.deepEqual(malformed.causeKinds, []);
+  assert.deepEqual(malformed.fixEligibility, { eligible: null, reason: 'unknown', deltaPaths: null, deltaBytes: null });
+  assert.equal(malformed.reviewer.fallbackChainLength, null);
+  assert.equal(malformed.reviewer.fallbackErrorClass, null);
+
+  const cleanFix = normalizeRunRecord({ blockKind: 'full-review-required', fixEligibility: { eligible: true, reason: null, deltaPaths: 2, deltaBytes: 900 } });
+  assert.equal(cleanFix.blockKind, 'full-review-required');
+  assert.deepEqual(cleanFix.fixEligibility, { eligible: true, reason: null, deltaPaths: 2, deltaBytes: 900 });
+});
+
+test('Given a record written before the round-economics fields, When it is normalized, Then the new fields read as empty, never invented', () => {
+  const normalized = normalizeRunRecord({ runId: 'run-old', state: 'passed', verdict: 'PASS' });
+  assert.equal(normalized.blockKind, null);
+  assert.deepEqual(normalized.causeKinds, []);
+  assert.equal(normalized.fixEligibility, null);
+  assert.equal(normalized.reviewer.fallbackChainLength, null);
+  assert.equal(normalized.reviewer.fallbackErrorClass, null);
+});
+
+test('Given provider error text, When it is classified, Then only the class crosses the record boundary', () => {
+  assert.equal(classifyFallbackError('429 OpenCode Go usage limit reached (monthly, resets in 2 days)'), 'usage-limit');
+  assert.equal(classifyFallbackError('429 Too Many Requests'), 'rate-limit');
+  assert.equal(classifyFallbackError('401 Unauthorized: invalid api key'), 'authentication');
+  assert.equal(classifyFallbackError('403 Forbidden'), 'authentication');
+  assert.equal(classifyFallbackError('503 provider unavailable'), 'provider');
+  assert.equal(classifyFallbackError('connection reset by peer'), 'provider');
+  assert.equal(classifyFallbackError('something odd happened'), 'unknown');
+  assert.equal(classifyFallbackError(null), null);
+  assert.equal(classifyFallbackError(''), null);
+  assert.equal(classifyFallbackError(429), null);
 });

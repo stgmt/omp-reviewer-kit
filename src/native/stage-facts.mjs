@@ -1,8 +1,25 @@
 // A compact join over the host checklist and the Scout's existing evidence, not
 // another inventory of the snapshot. No match here ever decides a coverage gap.
 import { sanitizePromptToken } from '../domain/prompt-token.mjs';
+import { StageInputs } from './stage-inputs.mjs';
 
 const list = value => Array.isArray(value) ? value : [];
+
+// Repository-wide absence cannot coexist with a runnable entry. Conversely a
+// repository runner need not cover every runtime, even within a single file.
+export function harnessKnown(data) {
+  if (!['present', 'absent'].includes(data?.test_harness)) return false;
+  const answers = new Map();
+  for (const row of list(data.coverage_map)) {
+    if (!['present', 'absent'].includes(row?.test_harness)) continue;
+    if (data.test_harness === 'absent' && row.test_harness === 'present') return false;
+    if (!row.file_path || !row.behavior || !row.line_start || !row.line_end) continue;
+    const key = JSON.stringify([row.file_path, row.line_start, row.line_end, row.behavior, row.file_class, row.runtime]);
+    if (answers.has(key) && answers.get(key) !== row.test_harness) return false;
+    answers.set(key, row.test_harness);
+  }
+  return true;
+}
 
 function uncompletedPaths(paths, scout) {
   const completed = new Set(list(scout?.completion?.completed_paths));
@@ -10,20 +27,75 @@ function uncompletedPaths(paths, scout) {
   return paths.filter(path => !completed.has(path) || !declared.has(path));
 }
 
-// Legacy embedders predate Scout completion. The native runner always requires
-// the current protocol, including for entries restored from older journals.
-export function scoutComplete(paths, data, protocol) {
-  if (!paths) return true;
-  if (protocol === 'legacy' && !Object.hasOwn(data ?? {}, 'completion') && !Object.hasOwn(data ?? {}, 'change_goal')) return true;
-  const completion = data?.completion;
+// Foreign paths may be arbitrary model text: identify them by 1-based position.
+// Only missing paths come from the trusted list of staged relative paths.
+function pathInspection(expected, actual) {
+  const seen = new Set(), extra = [], duplicates = [];
+  list(actual).forEach((value, i) => {
+    if (!expected.has(value)) extra.push(i + 1);
+    if (seen.has(value)) duplicates.push(i + 1);
+    seen.add(value);
+  });
+  return { count: Array.isArray(actual) ? actual.length : null,
+    missing: [...expected].filter(path => !seen.has(path)), extra, duplicates };
+}
+
+export function scoutInspection(paths, data, protocol) {
+  const expected = new Set(paths);
+  const changed = pathInspection(expected, data?.changed_paths);
+  const completed = pathInspection(expected, data?.completion?.completed_paths);
+  const unresolved = data?.completion?.unresolved;
+  const issues = [];
   const text = value => typeof value === 'string' && value.trim().length > 0;
   const substantive = list(data?.invariants).some(text) || list(data?.test_evidence).some(text)
     || list(data?.coverage_map).some(row => text(row?.behavior)) || list(data?.non_coverable_items).some(row => text(row?.reason))
     || list(data?.claims).some(row => text(row?.claim)) || list(data?.declared_checks).some(row => text(row?.selector));
-  return text(data?.change_goal) && substantive && list(data?.changed_paths).length === paths.length
-    && list(completion?.completed_paths).length === paths.length
-    && Array.isArray(completion?.unresolved) && !completion.unresolved.length
-    && uncompletedPaths(paths, data).length === 0;
+  const known = harnessKnown(data);
+  if (!known) issues.push(['present', 'absent'].includes(data?.test_harness) ? 'harness-conflict' : 'harness-unknown');
+  if (!text(data?.change_goal)) issues.push('empty-goal');
+  if (!substantive) issues.push('missing-observation');
+  for (const [name, report] of Object.entries({ changed, completed })) {
+    if (report.count === null) issues.push(`${name}-invalid`);
+    if (report.missing.length) issues.push(`${name}-missing`);
+    if (report.extra.length) issues.push(`${name}-extra`);
+    if (report.duplicates.length) issues.push(`${name}-duplicate`);
+  }
+  if (!Array.isArray(unresolved)) issues.push('missing-resolution');
+  else if (unresolved.length) issues.push('unresolved');
+  // Only legacy embedders without a completion claim may omit the field.
+  // Keep the diagnostics visible there, but do not impose new obligations.
+  const legacy = protocol === 'legacy' && !Object.hasOwn(data ?? {}, 'completion') && !Object.hasOwn(data ?? {}, 'change_goal');
+  const complete = legacy ? !Object.hasOwn(data ?? {}, 'test_harness') || known : issues.length === 0;
+  return { complete, legacy, expected: paths.length, changed, completed, issues,
+    reviewedCount: Array.isArray(data?.reviewed_paths) ? data.reviewed_paths.length : null,
+    unresolvedCount: Array.isArray(unresolved) ? unresolved.length : null };
+}
+
+export function scoutComplete(paths, data, protocol) {
+  return !paths || scoutInspection(paths, data, protocol).complete;
+}
+
+// Shadow only. A shared source range is not a shared behavior. An old skip
+// without a behavior can answer only a single unambiguous question.
+export function coverageHandoff(...args) {
+  const options = args.length === 1 && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
+    ? args[0] : { scout: args[0], hunters: args[1], profile: args[2] };
+  const { scout, hunters, profile } = StageInputs.from(options);
+  if (profile !== 'full') return [];
+  const rows = list(scout?.coverage_map);
+  const data = list(hunters).find(h => h.lane === 'correctness')?.data;
+  const same = (a, b) => a?.file_path === b?.file_path && a?.line_start === b?.line_start && a?.line_end === b?.line_end;
+  return rows.map((row, i) => {
+    const id = `scout-${i + 1}`;
+    const unique = rows.filter(other => same(row, other)).length === 1;
+    const applies = answer => same(row, answer) && (answer?.behavior === row?.behavior || (!answer?.behavior && unique));
+    const gaps = list(data?.coverage_gaps).filter(applies);
+    const skips = list(data?.suppressed_coverage_items).filter(item => applies(item) && item?.ground?.trim?.());
+    const status = typeof row?.covering_test === 'string' && row.covering_test.trim() ? 'test-cited'
+      : gaps.length + skips.length > 1 ? 'duplicate' : gaps.length ? 'gap' : skips.length ? 'excluded' : 'missing';
+    return { id, path: row?.file_path, behavior: row?.behavior, status, gaps: gaps.map(gap => gap.coverage_id),
+      grounds: skips.map(skip => skip.ground), test: row?.covering_test ?? null };
+  });
 }
 
 export function discoveryLines({ context, coveragePlan, fixRound }, scout) {

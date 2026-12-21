@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
+  RUN_RECORD_KEEP,
+  RUN_RECORD_KEEP_DAYS,
   isRunAlive,
   latestRunRecord,
   pruneRuns,
@@ -164,6 +166,19 @@ test('Given a record whose runner is gone, When liveness is asked, Then it is no
     throw error;
   };
   assert.equal(isRunAlive({ state: 'running', runnerPid: 1 }, { kill: denied }), true, 'a foreign process still exists');
+});
+
+test('Given default retention, When the limits are read, Then a baseline survives weeks of dogfood instead of two days', async () => {
+  assert.equal(RUN_RECORD_KEEP, 2000);
+  assert.equal(RUN_RECORD_KEEP_DAYS, 90);
+  await withRuns(async dir => {
+    await writeRunRecord(record({ runId: 'run-newest', startedAt: '2026-11-01T00:00:00.000Z' }), { dir });
+    await writeRunRecord(record({ runId: 'run-40d', startedAt: '2026-09-22T00:00:00.000Z' }), { dir });
+    await writeRunRecord(record({ runId: 'run-100d', startedAt: '2026-07-24T00:00:00.000Z' }), { dir });
+    const removed = await pruneRuns({ dir, now: Date.parse('2026-11-01T00:00:00.000Z') });
+    assert.equal(removed, 1, 'only the record beyond the 90-day default window goes');
+    assert.deepEqual((await readRunRecords({ dir })).map(entry => entry.runId), ['run-newest', 'run-40d']);
+  });
 });
 
 test('Given a newest record older than the window, When retention runs, Then the newest record is still kept', async () => {

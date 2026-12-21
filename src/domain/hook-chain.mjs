@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MERGE_REFUSAL } from './hook-shim.mjs';
 
 // Husky (v9) owns core.hooksPath and generates "<hooksDir>/pre-commit" as a two-line shim that
 // sources its sibling "h"; that "h" always ends with `exit`, so a block appended after the source
@@ -16,11 +17,7 @@ export const CHAIN_FORMAT = 1;
 
 const normalize = (text) => String(text).replace(/\r\n/g, '\n');
 
-const BODY = [
-  '# Runs the staged-change review after the host hook. This block is rewritten by omp-reviewer-kit; do not edit it.',
-  '__omp_review_kit_exit() {',
-  '  __omp_review_kit_rc=$?',
-  '  if [ "$__omp_review_kit_rc" -eq 0 ]; then',
+const REVIEW = [
   '    __omp_review_kit_root=$(git rev-parse --show-toplevel 2>/dev/null) || __omp_review_kit_root=$(pwd)',
   '    if [ ! -f "$__omp_review_kit_root/.omp/review-kit/run-review.mjs" ]; then',
   '      echo "reviewer-kit: .omp/review-kit/run-review.mjs is missing; refusing to commit unreviewed" >&2',
@@ -28,11 +25,22 @@ const BODY = [
   '    else',
   '      node "$__omp_review_kit_root/.omp/review-kit/run-review.mjs" || __omp_review_kit_rc=$?',
   '    fi',
-  '  fi',
-  '  exit "$__omp_review_kit_rc"',
-  '}',
-  'trap __omp_review_kit_exit EXIT',
 ];
+
+function chainBody(merge) {
+  return [
+    merge ? '# Stops an automatic merge for review after the host hook. Managed by omp-reviewer-kit.'
+      : '# Runs the staged-change review after the host hook. This block is rewritten by omp-reviewer-kit; do not edit it.',
+    '__omp_review_kit_exit() {',
+    '  __omp_review_kit_rc=$?',
+    '  if [ "$__omp_review_kit_rc" -eq 0 ]; then',
+    ...(merge ? MERGE_REFUSAL.map(line => '    ' + line) : REVIEW),
+    '  fi',
+    '  exit "$__omp_review_kit_rc"',
+    '}',
+    'trap __omp_review_kit_exit EXIT',
+  ];
+}
 
 function bodyDigest(body) {
   return createHash('sha256').update(body.join('\n').trimEnd()).digest('hex');
@@ -42,13 +50,15 @@ function bodyDigest(body) {
  * The block exactly as it is inserted into a foreign hook.
  *
  * @param {'\n'|'\r\n'} [eol]
+ * @param {boolean} [merge]
  * @returns {string}
  */
-export function renderChainBlock(eol = '\n') {
-  const digest = bodyDigest(BODY);
+export function renderChainBlock(eol = '\n', merge = false) {
+  const body = chainBody(merge);
+  const digest = bodyDigest(body);
   return [
     `# >>> omp-reviewer-kit chain v${CHAIN_FORMAT} body-sha256:${digest}`,
-    ...BODY,
+    ...body,
     `# <<< omp-reviewer-kit chain v${CHAIN_FORMAT}`,
   ].join(eol) + eol;
 }
@@ -85,6 +95,13 @@ export function isOwnedChain(text) {
   return readChainBlock(text)?.owned === true;
 }
 
+/** A regular pre-commit block, even with a valid digest, cannot defer a merge. */
+export function isMergeChain(text) {
+  const block = readChainBlock(text);
+  return block?.owned === true && block.start === (text.startsWith('#!') ? 1 : 0)
+    && withChainBlock(text, true).action === 'unchanged';
+}
+
 /** True when an installed block must not be replaced by this release's: unedited and of a newer format. */
 export function isChainNewer(text) {
   const block = readChainBlock(text);
@@ -97,10 +114,11 @@ export function isChainNewer(text) {
  * byte-identical. An edited block is refused: the kit does not overwrite lines it did not write.
  *
  * @param {string} text
+ * @param {boolean} [merge]
  * @returns {{ text: string, action: 'inserted'|'replaced'|'unchanged'|'newer' }}
  * @throws when a marker is present but its body no longer matches it
  */
-export function withChainBlock(text) {
+export function withChainBlock(text, merge = false) {
   const source = String(text);
   const eol = source.includes('\r\n') ? '\r\n' : '\n';
   const block = readChainBlock(source);
@@ -109,7 +127,7 @@ export function withChainBlock(text) {
   }
   if (block !== null && block.format > CHAIN_FORMAT) return { text: source, action: 'newer' };
 
-  const canonical = renderChainBlock(eol);
+  const canonical = renderChainBlock(eol, merge);
   const canonicalLines = canonical.slice(0, -eol.length).split(eol);
   const lines = source.split(/\r?\n/);
 
