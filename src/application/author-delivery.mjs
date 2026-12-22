@@ -497,7 +497,7 @@ async function attempt(input, request, prior) {
     if (!context.previous_run_id && auth.allowedMode === 'fix') return { state: 'REFUSED', reason: 'REVIEW_SCOPE_CHANGED' };
     if ((!context.previous_run_id || auth.allowedMode === 'full') && preview.unit?.over
       && /^(?:1|true|on)$/i.test(String(env.OMP_REVIEW_KIT_ENFORCE_UNIT ?? '').trim())) {
-      return { state: 'REFUSED', reason: 'review-unit-too-large', actions: ['SPLIT_CHANGE'], split: preview.unit.suggestion };
+      return { state: 'REFUSED', reason: 'review-unit-too-large', actions: ['SPLIT_CHANGE'] };
     }
     const { receipts, reviewer, ...operation } = await operationFor(input, request, prior, scope, ref, context);
     if (!reviewer) return { state: 'REFUSED', reason: 'STALE_OPERATION', deliveryId: id };

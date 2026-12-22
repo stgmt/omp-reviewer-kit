@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_PATHS, DEFAULT_UNIT, UNIT_REASONS, assessDiff, assessUnit, formatDiffSize, formatSplitSuggestion, formatUnitSuggestion, readDiffBudget, readUnitBudget, suggestSplit, suggestSplitByLoad } from '../src/domain/diff-budget.mjs';
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_PATHS, DEFAULT_UNIT, SPLIT_GUIDANCE, UNIT_REASONS, assessDiff, assessUnit, formatDiffSize, formatSplitSuggestion, formatUnitMessage, readDiffBudget, readUnitBudget, suggestSplit } from '../src/domain/diff-budget.mjs';
 
 test('Given no configuration, When the budget is read, Then it is the documented default', () => {
   assert.deepEqual(readDiffBudget({ env: {} }), { ok: true, enabled: true, maxPaths: DEFAULT_MAX_PATHS, maxBytes: DEFAULT_MAX_BYTES, raw: '' });
@@ -64,8 +64,10 @@ test('Given 46 paths over a 40-path budget, When a split is suggested, Then chun
   assert.match(suggestion.chunks[0].label, /gateway/);
   assert.match(suggestion.chunks[1].label, /web/);
   const lines = formatSplitSuggestion(suggestion);
-  assert.match(lines[0], /46 path\(s\) in 2 commit\(s\) of at most 40 paths each/);
-  assert.match(lines[1], /commit 1: 30 path\(s\)/);
+  assert.match(lines[0], /46 path\(s\) in 2 group\(s\) of at most 40 paths each/);
+  assert.match(lines[1], /group 1: 30 path\(s\)/);
+  assert.equal(lines.at(-1), SPLIT_GUIDANCE);
+  assert.equal(lines.length, 4);
 });
 
 test('Given one directory larger than the budget, When a split is suggested, Then it is chunked in order at the budget', () => {
@@ -159,105 +161,31 @@ test('Given negative or missing measurements, When the diff is assessed, Then th
   assert.deepEqual(assessUnit({}, unit).metrics, { paths: 0, kilobytes: 0, assertions: 0 });
 });
 
-test('Given no ceiling or no paths, When a split is suggested by load, Then none is offered', () => {
-  assert.equal(suggestSplitByLoad([], [1], { maxPaths: 10 }), null);
-  assert.equal(suggestSplitByLoad(['a.mjs'], [1]), null);
-  assert.equal(suggestSplitByLoad(['a.mjs'], [1], { maxPaths: 0, maxBytes: 0 }), null);
-  assert.equal(suggestSplitByLoad(null, null, { maxBytes: 1_000 }), null);
-  assert.deepEqual(formatUnitSuggestion(null, null), []);
-  assert.deepEqual(formatUnitSuggestion(null, { chunks: [] }), []);
+test('Given no assessment, When the review-unit message is built, Then it is empty', () => {
+  assert.deepEqual(formatUnitMessage(null), []);
+  assert.deepEqual(formatUnitMessage(undefined), []);
 });
 
-test('Given the same input twice, When a split is suggested by load, Then both suggestions are deep-equal', () => {
-  const paths = [
-    ...Array.from({ length: 9 }, (_, i) => `src/domain/module_${i}.mjs`),
-    ...Array.from({ length: 5 }, (_, i) => `tests/module_${i}.test.mjs`),
-    ...Array.from({ length: 3 }, (_, i) => `docs/page_${i}.md`),
-    ...Array.from({ length: 2 }, (_, i) => `package_${i}.json`),
-  ];
-  const sizes = paths.map((_, i) => (i * 7_919) % 90_000);
-  const first = suggestSplitByLoad(paths, sizes, { maxPaths: 10, maxBytes: 200_000, maxExecutableBytes: 120_000 });
-  const second = suggestSplitByLoad(paths, sizes, { maxPaths: 10, maxBytes: 200_000, maxExecutableBytes: 120_000 });
-  assert.ok(first);
-  assert.deepEqual(second, first);
-  assert.equal(first.totalPaths, paths.length);
-  assert.equal(first.totalBytes, sizes.reduce((sum, size) => sum + size, 0));
-  const placed = first.chunks.flatMap(chunk => chunk.paths);
-  assert.equal(placed.length, paths.length);
-  assert.deepEqual([...placed].sort(), [...paths].sort());
-});
-
-test('Given files that fit the path budget but not the byte budget, When a split is suggested by load, Then the bytes force two chunks', () => {
-  const paths = ['src/a.mjs', 'src/b.mjs', 'src/c.mjs', 'src/d.mjs', 'docs/x.md', 'docs/y.md', 'docs/z.md', 'docs/w.md'];
-  const sizes = [3_000, 3_000, 3_000, 3_000, 1_000, 1_000, 1_000, 1_000];
-  assert.equal(suggestSplitByLoad(paths, sizes, { maxPaths: 10 }).chunks.length, 1);
-  const byLoad = suggestSplitByLoad(paths, sizes, { maxPaths: 10, maxBytes: 10_000 });
-  assert.deepEqual(byLoad.chunks.map(chunk => chunk.count), [3, 5]);
-  assert.ok(byLoad.chunks.every(chunk => chunk.bytes <= 10_000), JSON.stringify(byLoad.chunks.map(chunk => chunk.bytes)));
-  assert.equal(byLoad.totalBytes, 16_000);
-  assert.deepEqual(byLoad.chunks.flatMap(chunk => chunk.paths).sort(), [...paths].sort());
-});
-
-test('Given more paths than the path ceiling, When a split is suggested by load, Then every chunk fits it and no path is lost', () => {
-  const paths = Array.from({ length: 12 }, (_, i) => `src/file_${String(i).padStart(2, '0')}.mjs`);
-  const suggestion = suggestSplitByLoad(paths, paths.map(() => 10), { maxPaths: 5 });
-  assert.deepEqual(suggestion.chunks.map(chunk => chunk.count), [5, 5, 2]);
-  assert.deepEqual(suggestion.chunks.flatMap(chunk => chunk.paths), paths);
-  assert.equal(suggestion.maxPaths, 5);
-  assert.equal(suggestion.maxBytes, null);
-});
-
-test('Given one file larger than the byte budget, When a split is suggested by load, Then it keeps a chunk of its own and is never sliced', () => {
-  const paths = ['src/huge.mjs', 'src/small.mjs', 'tests/small.test.mjs'];
-  const sizes = [500_000, 100, 200];
-  const suggestion = suggestSplitByLoad(paths, sizes, { maxPaths: 10, maxBytes: 200_000 });
-  const oversized = suggestion.chunks.filter(chunk => chunk.oversized);
-  assert.deepEqual(oversized, [{ index: 1, label: 'src (executable)', count: 1, bytes: 500_000, oversized: true, paths: ['src/huge.mjs'] }]);
-  assert.equal(suggestion.chunks.length, 2);
-  assert.equal(suggestion.chunks[1].oversized, false);
-  assert.deepEqual([...suggestion.chunks[1].paths].sort(), ['src/small.mjs', 'tests/small.test.mjs']);
-});
-
-test('Given sizes for some paths only, When a split is suggested by load, Then a missing or negative size counts as zero', () => {
-  const paths = ['src/a.mjs', 'src/b.mjs', 'src/c.mjs'];
-  const sizes = new Map([['src/a.mjs', 150_000], ['src/b.mjs', -5]]);
-  const suggestion = suggestSplitByLoad(paths, sizes, { maxPaths: 10, maxBytes: 200_000 });
-  assert.equal(suggestion.totalBytes, 150_000);
-  assert.deepEqual(suggestion.chunks.map(chunk => [chunk.count, chunk.bytes]), [[3, 150_000]]);
-  assert.deepEqual(suggestion.chunks[0].paths, paths);
-});
-
-test('Given many chunks, When the unit suggestion is formatted, Then it stops at 8 lines and drops no path into the tail', () => {
+test('Given a review unit over its limits, When the message is built, Then it reports only the measured load and the contract-boundary rule', () => {
   const unit = readUnitBudget({ env: {} });
   const assessment = assessUnit({ paths: 17, bytes: 412_000, assertions: 68 }, unit);
-  const chunks = Array.from({ length: 10 }, (_, i) => ({
-    index: i + 1,
-    label: `group_${i} (executable)`,
-    count: 1,
-    bytes: 1_000 * (i + 1),
-    oversized: false,
-    paths: [`hidden/chunk_${i}.mjs`],
-  }));
-  const lines = formatUnitSuggestion(assessment, { chunks, totalPaths: 10, totalBytes: 55_000, maxPaths: 10, maxBytes: 200 });
-  assert.equal(lines.length, 8);
-  assert.equal(lines[0], 'review unit: 17 path(s), 412 KB, 68 obligation(s) — over 10/200/40');
-  assert.equal(lines[1], '  chunk 1: 1 path(s), 1 KB — group_0 (executable) (hidden/chunk_0.mjs)');
-  assert.equal(lines.at(-1), '  … (+4 more chunk(s))');
+  const lines = formatUnitMessage(assessment);
+  assert.deepEqual(lines, [
+    'review unit: 17 path(s), 412 KB, 68 obligation(s) — over 10/200/40',
+    SPLIT_GUIDANCE,
+  ]);
   const text = lines.join('\n');
-  for (let i = 6; i < 10; i += 1) {
-    assert.ok(!text.includes(`hidden/chunk_${i}.mjs`), `dropped chunk ${i + 1} leaks no path`);
-    assert.ok(!text.includes(`chunk ${i + 1}:`), `dropped chunk ${i + 1} leaks no line`);
-  }
+  assert.doesNotMatch(text, /chunk|commit \d|\.mjs/u);
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(text), 'no emoji');
 });
 
-test('Given a disabled or a satisfied unit, When the unit suggestion is formatted, Then the first line says so', () => {
+test('Given a disabled or a satisfied unit, When the review-unit message is built, Then one line says so and no splitting rule is added', () => {
   const off = readUnitBudget({ env: { OMP_REVIEW_KIT_MAX_UNIT: 'off' } });
-  assert.deepEqual(formatUnitSuggestion(assessUnit({ paths: 2, bytes: 1_000 }, off), null), [
+  assert.deepEqual(formatUnitMessage(assessUnit({ paths: 2, bytes: 1_000 }, off)), [
     'review unit: 2 path(s), 1 KB, 0 obligation(s) — unit check off',
   ]);
   const unit = readUnitBudget({ env: {} });
-  assert.deepEqual(formatUnitSuggestion(assessUnit({ paths: 2, bytes: 1_000, assertions: 3 }, unit), null), [
+  assert.deepEqual(formatUnitMessage(assessUnit({ paths: 2, bytes: 1_000, assertions: 3 }, unit)), [
     'review unit: 2 path(s), 1 KB, 3 obligation(s) — within 10/200/40',
   ]);
 });

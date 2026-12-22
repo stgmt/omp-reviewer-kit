@@ -17,7 +17,7 @@ import { repoReportsDir } from '../infra/filesystem-report-store-adapter.mjs';
 import { prepareAtomicFile } from '../infra/atomic-json-file.mjs';
 import { formatDuration } from '../domain/review-run-summary.mjs';
 import { createRunRecorder, formatStageEvent } from './review-telemetry.mjs';
-import { formatDiffSize, formatSplitSuggestion, formatUnitSuggestion } from '../domain/diff-budget.mjs';
+import { formatDiffSize, formatSplitSuggestion, formatUnitMessage } from '../domain/diff-budget.mjs';
 import { runNativeReview } from './native-review.mjs';
 import { readPreparedCommitContext, sameCommitContextScope } from '../application/commit-context.mjs';
 import { captureMergeIdentity } from './snapshot.mjs';
@@ -166,7 +166,7 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
         : refused.reason === 'review-unit-too-large'
           ? `review: review unit too large (${refused.paths} paths, ${formatDiffSize(refused.bytes)}; unit ${refused.maxPaths} paths, ${formatDiffSize(refused.maxBytes)}) — this owner enforces the unit; the diff was not reviewed`
           : `review: diff too large (${refused.paths} paths, ${formatDiffSize(refused.bytes)}; budget ${refused.maxPaths} paths, ${formatDiffSize(refused.maxBytes)})`);
-      if (refused.unit) for (const line of formatUnitSuggestion(refused.unit, refused.unit.suggestion)) log(`review: ${line}`);
+      if (refused.unit) for (const line of formatUnitMessage(refused.unit)) log(`review: ${line}`);
       for (const line of formatSplitSuggestion(refused.suggestion)) log(`review: ${line}`);
       await observe(() => run.complete({ result }));
       logRunRecord(log, run);
@@ -176,10 +176,10 @@ export async function main(argv, { env = process.env, stderr = process.stderr, s
     log(budget && budget.maxPaths !== null
       ? `review: diff ${budget.paths} paths, ${formatDiffSize(budget.bytes)} (budget ${budget.maxPaths} paths, ${formatDiffSize(budget.maxBytes)})`
       : `review: diff ${budget?.paths ?? 'unknown'} paths, ${formatDiffSize(budget?.bytes)} (budget off)`);
-    // A review unit is a recommendation: it never refuses a commit by itself,
-    // and its suggested split is printed so the next change starts smaller.
+    // A review unit is a measurement: it never refuses a commit by itself, and over the unit
+    // it prints the contract-boundary rule instead of an arbitrary commit plan.
     if (unit?.invalid) log(`review: ${unit.invalid}; the review unit is disabled for this run`);
-    if (unit?.over) for (const line of formatUnitSuggestion(unit, unit.suggestion)) log(`review: ${line}`);
+    if (unit?.over) for (const line of formatUnitMessage(unit)) log(`review: ${line}`);
     log(`review: reviewer role=${provenance.role ?? 'none'} model=${provenance.model ?? 'none'}`);
     log(`review: reviewer fallback=${fallback?.applied ? 'applied' : 'not-applied'} candidates=${fallback?.chainLength ?? 'unknown'}`);
     for (const stage of stages) {

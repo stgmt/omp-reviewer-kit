@@ -31,7 +31,7 @@ import { coverageHandoff, harnessKnown } from './stage-facts.mjs';
 import { settleFindings, settlementAnswers } from '../domain/finding-settlement.mjs';
 import { readFallbackEvidence, readStageTranscript } from './fallback-evidence.mjs';
 import { evidenceAdmission, POLICY_DIGEST, reviewBudget } from '../domain/review-policy.mjs';
-import { assessUnit, readUnitBudget, suggestSplitByLoad } from '../domain/diff-budget.mjs';
+import { assessUnit, readUnitBudget } from '../domain/diff-budget.mjs';
 import { classifyFilePath, reviewProfileFor, riskLanesFor } from '../domain/file-class.mjs';
 import { fixRoundEligibility, fixRoundScope, fixRoundVerdict } from '../domain/fix-round-scope.mjs';
 import { sanitizePromptToken } from '../domain/prompt-token.mjs';
@@ -196,20 +196,15 @@ export async function runNativeReview({
     // The budget is decided before any model runs: a stage that cannot finish is a cost, not a verdict.
     const budget = reviewBudget(changedPaths, patchBytes, env);
     if (budget.refused) return { staged: true, refused: budget };
-    // The review unit is the measured size of a review that finishes well. It recommends a split
-    // and, only when the owner enforces it, refuses — a new ceiling never arrives switched on.
+    // The review unit is the measured size of a review that finishes well. Over the unit the
+    // message carries only the measurement and the contract-boundary rule, and only when the
+    // owner enforces it does the unit refuse — a new ceiling never arrives switched on.
     const unitConfig = readUnitBudget({ env });
     const assertionSites = await countChangedAssertions({ dir, paths: changedPaths });
     let unit = assessUnit({ paths: changedPaths.length, bytes: patchBytes, assertions: assertionSites }, unitConfig);
     // A malformed unit value is surfaced, never mistaken for "off": the owner
     // configured something and must see that it was not understood.
     if (!unitConfig.ok) unit = { ...unit, invalid: unitConfig.error };
-    if (unit.over) {
-      unit = { ...unit, suggestion: suggestSplitByLoad(changedPaths, new Map(pathBytes.map(row => [row.path, row.bytes])), {
-        maxPaths: unit.limits?.paths ?? null,
-        maxBytes: unit.limits?.kilobytes ? unit.limits.kilobytes * 1_000 : null,
-      }) };
-    }
     if (unit.over && /^(?:1|true|on)$/i.test(String(env.OMP_REVIEW_KIT_ENFORCE_UNIT ?? '').trim())) {
       return { staged: true, refused: { refused: true, reason: 'review-unit-too-large',
         paths: changedPaths.length, bytes: patchBytes,

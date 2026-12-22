@@ -8,7 +8,7 @@ import { coveragePlan } from '../src/domain/coverage-plan.mjs';
 import { inspectInputManifests } from '../src/native/input-manifest.mjs';
 import { MAX_COMMIT_CONTEXT_BYTES, commitContextTemplate, findAncestorContext, requestCommitContext, showCommitContexts, submitCommitContext, validateCommitContext } from '../src/application/commit-context.mjs';
 import { loadStagedEvidence, previewBaseEvidence } from '../src/native/evidence/manifest.mjs';
-import { assessUnit, formatDiffSize, formatSplitSuggestion, formatUnitSuggestion, readUnitBudget, suggestSplitByLoad } from '../src/domain/diff-budget.mjs';
+import { assessUnit, formatDiffSize, formatSplitSuggestion, formatUnitMessage, readUnitBudget, SPLIT_GUIDANCE } from '../src/domain/diff-budget.mjs';
 import { evidenceAdmission, requirements, reviewBudget, POLICY_DIGEST } from '../src/domain/review-policy.mjs';
 import { reviewProfileFor, riskLanesFor } from '../src/domain/file-class.mjs';
 import { CommitSnapshot } from '../src/domain/commit-snapshot.mjs';
@@ -204,39 +204,13 @@ export async function readiness(scope, env, current, contextFile) {
   if (manifests?.problems.length) actions.push('FIX_INPUT_MANIFEST');
   if (needsContext) actions.push('SUBMIT_CONTEXT');
   const valid = admission.ok && !evidenceOnlyFailure && !budget.refused && !problems.length;
-  // The review unit is advisory here: it names the comfortable size and a split,
-  // and never adds an action of its own.
+  // The review unit is advisory here: it names the comfortable size and the
+  // contract-boundary rule, and never adds an action of its own.
   const unitConfig = readUnitBudget({ env });
-  const sizes = await stagedPathSizes(scope, env);
   const assertionSites = await stagedAssertionSites(scope, env);
   let unit = assessUnit({ paths: scope.paths.length, bytes: budget.bytes ?? 0, assertions: assertionSites }, unitConfig);
   if (!unitConfig.ok) unit = { ...unit, invalid: unitConfig.error };
-  if (unit.over) {
-    unit = { ...unit, suggestion: suggestSplitByLoad(scope.paths, sizes, {
-      maxPaths: unit.limits?.paths ?? null,
-      maxBytes: unit.limits?.kilobytes ? unit.limits.kilobytes * 1_000 : null,
-    }) };
-  }
   return { ...inspection, manifests, context, contextSubmitted, actions, unit, valid, ok: valid && !needsContext, evidenceOnlyFailure };
-}
-
-// Per-path sizes of the staged tree, so a split can pack by bytes as well as by
-// count before any snapshot is materialized. A tree that cannot be listed yields
-// an empty map: the split then packs by count, never by an invented size.
-async function stagedPathSizes(scope, env) {
-  try {
-    const listing = await runStagedGit(scope.repo, env, ['ls-tree', '-r', '-z', '-l', scope.treeOid]);
-    const sizes = new Map();
-    for (const row of listing.toString('utf8').split('\0')) {
-      const tab = row.indexOf('\t');
-      if (tab < 0) continue;
-      const size = Number(row.slice(0, tab).split(/ +/u)[3]);
-      if (Number.isFinite(size)) sizes.set(row.slice(tab + 1), size);
-    }
-    return sizes;
-  } catch {
-    return new Map();
-  }
 }
 
 // Assertion call sites among the staged test files, read from the staged tree so
@@ -389,7 +363,7 @@ async function reportPreflight(input) {
     state: inspectionState(scope, deliveries, ok),
     risks: riskSummary(entries, checklist),
     checks: localChecks(inspection, current, manifests),
-    ok, manifests, unit, unitSuggestion: unit?.over ? formatUnitSuggestion(unit, unit.suggestion) : [],
+    ok, manifests, unit, unitSuggestion: unit?.over ? formatUnitMessage(unit) : [],
     profile, coveragePlan: checklist,
     actions,
     policyDigest: POLICY_DIGEST, headOid: scope.headOid, treeOid: scope.treeOid,
@@ -401,7 +375,7 @@ async function reportPreflight(input) {
     budget: { suggestion: null, ...budget, exceeded }, context,
     splitAdvice: unit.over || exceeded.length ? {
       required: unit.refused || exceeded.length > 0,
-      guidance: 'Split by contract. Keep implementation, callers, all format readers, failure handling, tests and required migration together. Size chunks are estimates, not safe commit boundaries.',
+      guidance: SPLIT_GUIDANCE,
       cost: 'An indivisible contract may require a larger review and more verification work. Hard limits still apply.',
     } : null,
     notChecked: [...(context.checked || !scope.paths.length ? [] : ['context']), 'model review'],

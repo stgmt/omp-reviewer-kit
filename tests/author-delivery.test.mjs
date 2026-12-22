@@ -1251,7 +1251,10 @@ test('Given an owner-managed launcher, the agent cannot grant itself a second st
       execFileSync('git', ['add', 'extra.js'], { cwd, env });
       env.OMP_REVIEW_KIT_MAX_UNIT = '1/200';
       env.OMP_REVIEW_KIT_ENFORCE_UNIT = '1';
-      assert.equal(invoke({ ...owner, inspect: true }).reason, 'review-unit-too-large');
+      const unitRefused = invoke({ ...owner, inspect: true });
+      assert.equal(unitRefused.reason, 'review-unit-too-large');
+      assert.deepEqual(unitRefused.actions, ['SPLIT_CHANGE']);
+      assert.equal(Object.hasOwn(unitRefused, 'split'), false);
       delete env.OMP_REVIEW_KIT_ENFORCE_UNIT;
     }
     const plan = invoke({ ...owner, inspect: true });

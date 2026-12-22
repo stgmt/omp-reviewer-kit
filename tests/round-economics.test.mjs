@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { suggestSplitByLoad, DEFAULT_UNIT } from '../src/domain/diff-budget.mjs';
+import { DEFAULT_UNIT } from '../src/domain/diff-budget.mjs';
 import { prepareResponse } from '../src/infra/review-session.mjs';
 import { runNativeReview } from '../src/native/native-review.mjs';
 import { captureStagedScope } from '../src/native/snapshot.mjs';
@@ -170,14 +170,21 @@ test('E3: Given frozen Scout outputs, when factoring the path prefix, then retai
   }
 });
 
-test('E4: Given six contracts, when reviewing each suggested part separately, then account for every part and identify severed checks', async () => {
+test('E4: Given a layer-wise split of six contracts, when reviewing each part separately, then account for every part and identify severed checks', async () => {
   assert.deepEqual([baseline.deliveries.length, baseline.deliveries.filter(d => d.state === 'COMMITTED').length,
     finished.length, baseline.attempts.length, total(finished, 'durationMs')], [2, 1, 20, 21, 61508310]);
   const pairs = Array.from({ length: 6 }, (_, i) => [`producer/${i}.js`, `reader/${i}.js`]);
   const paths = pairs.flat();
   const contracts = new Map(pairs.flatMap(([writer, reader], i) => [[writer, 2], [reader, i === 5 ? 1 : 2]]));
-  const split = suggestSplitByLoad(paths, paths.map(() => 100), { maxPaths: DEFAULT_UNIT.paths });
-  for (const [parts, expected] of [[[paths], [1, 6, 1]], [split.chunks.map(c => c.paths), [2, 4, 0]],
+  // Freeze the old path-prefix split as a counterexample: it packed every producer before the
+  // readers, severing the last two producer/reader pairs and hiding the only real conflict.
+  const producers = pairs.map(([writer]) => writer);
+  const readers = pairs.map(([, reader]) => reader);
+  const layerSplit = [
+    [...producers, ...readers.slice(0, DEFAULT_UNIT.paths - producers.length)],
+    readers.slice(DEFAULT_UNIT.paths - producers.length),
+  ];
+  for (const [parts, expected] of [[[paths], [1, 6, 1]], [layerSplit, [2, 4, 0]],
     [[paths.slice(0, 6), paths.slice(6)], [2, 6, 1]]]) {
     assert.deepEqual(parts.flat().sort(), [...paths].sort());
     let runs = 0;
