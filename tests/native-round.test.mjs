@@ -191,7 +191,7 @@ test('Given valid base evidence, When a fix round has no test change, Then the e
   assert.equal(calls.slice(beforeFix).some(call => call.name === 'Evidence'), false, 'the evidence stage did not run');
 });
 
-test('Given an enforced review unit, When the change is over it the review refuses before any model, and a within-unit change still runs', async t => {
+test('Given an enforced review unit, When the change is over it the review refuses before any model, and an advisory over-unit change still runs without a split plan', async t => {
   const { repo, env, review, calls } = await fixture(t);
   env.OMP_REVIEW_KIT_MAX_UNIT = '2/200/40';
   env.OMP_REVIEW_KIT_ENFORCE_UNIT = '1';
@@ -204,12 +204,16 @@ test('Given an enforced review unit, When the change is over it the review refus
   assert.equal(refused.refused.maxPaths, 2);
   assert.equal(refused.refused.maxBytes, 200_000);
   assert.equal(refused.refused.unit.metrics.paths, 3, 'app.js plus the two added files');
+  assert.equal(Object.hasOwn(refused.refused, 'split'), false);
+  assert.equal(Object.hasOwn(refused.refused.unit, 'suggestion'), false);
   assert.equal(calls.length, 0, 'no stage ran');
   env.OMP_REVIEW_KIT_ENFORCE_UNIT = 'off';
-  env.OMP_REVIEW_KIT_MAX_UNIT = '3/200/40';
+  env.OMP_REVIEW_KIT_MAX_UNIT = '2/200/40';
   const advisory = await review();
   assert.equal(advisory.refused, undefined);
-  assert.equal(advisory.unit.over, false, 'three paths are within the raised unit');
+  assert.equal(advisory.unit.over, true, 'three paths are over the advisory unit');
+  assert.equal(Object.hasOwn(advisory.unit, 'suggestion'), false);
+  assert.equal(calls.some(call => call.name === 'Synthesis'), true, 'an advisory over-unit review still runs');
 });
 
 test('Given relative review roots in a repository subdirectory, When the native process changes cwd, Then it sees the same receipt and journal roots', async t => {

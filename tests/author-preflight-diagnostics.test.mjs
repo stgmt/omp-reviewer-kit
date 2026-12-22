@@ -7,6 +7,7 @@ import path from 'node:path';
 import { actualLauncher } from './support/launcher-context-fixture.mjs';
 import { deliveryStore, newDeliveryId } from '../src/infra/author-delivery-store.mjs';
 import { showCommitContexts, submitCommitContext } from '../src/application/commit-context.mjs';
+import { SPLIT_GUIDANCE } from '../src/domain/diff-budget.mjs';
 
 const kit = path.resolve(path.dirname(actualLauncher), '..');
 
@@ -88,6 +89,9 @@ test('preflight reports every independent obstacle including skipped hints and b
   assert.equal(out.unit.enforced, false);
   assert.equal(out.unit.over, true);
   assert.equal(out.unit.refused, false);
+  assert.equal(Object.hasOwn(out.unit, 'suggestion'), false);
+  assert.equal(out.unitSuggestion.length, 2);
+  assert.equal(out.unitSuggestion[1], SPLIT_GUIDANCE);
   assert.equal(out.coveragePlan.partial, true);
   assert.equal(out.coveragePlan.omittedChecks, 6);
   assert.equal(out.coveragePlan.checks.length, 4);
@@ -103,6 +107,9 @@ test('preflight reports every independent obstacle including skipped hints and b
   const enforced = cli('preflight', 1);
   assert.equal(enforced.budget.refused, false);
   assert.equal(enforced.unit.refused, true);
+  assert.equal(Object.hasOwn(enforced.unit, 'suggestion'), false);
+  assert.equal(enforced.unitSuggestion[1], SPLIT_GUIDANCE);
+  assert.equal(enforced.splitAdvice.required, true);
   assert.ok(enforced.actions.includes('SPLIT_CHANGE'));
 });
 
@@ -181,11 +188,16 @@ test('only an explicitly enforced unit prevents otherwise ready inputs; a broken
   assert.equal(ready.checks.context, 'ok');
   assert.equal(ready.state, 'INPUTS_READY');
   assert.equal(ready.unit.over, true);
+  assert.equal(Object.hasOwn(ready.unit, 'suggestion'), false);
+  assert.equal(ready.unitSuggestion[1], SPLIT_GUIDANCE);
   assert.deepEqual(ready.actions, []);
   env.OMP_REVIEW_KIT_ENFORCE_UNIT = 'true';
   const refused = cli('preflight', 1);
   assert.equal(refused.ok, false);
   assert.deepEqual(refused.actions, ['SPLIT_CHANGE']);
+  assert.equal(Object.hasOwn(refused.unit, 'suggestion'), false);
+  assert.equal(refused.unitSuggestion[1], SPLIT_GUIDANCE);
+  assert.equal(refused.splitAdvice.required, true);
   env.OMP_REVIEW_KIT_ENFORCE_UNIT = 'off';
   env.OMP_REVIEW_KIT_MAX_DIFF = 'invalid';
   assert.deepEqual(cli('preflight', 1).actions, ['FIX_BUDGET']);

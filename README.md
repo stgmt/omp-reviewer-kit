@@ -97,7 +97,7 @@ The trusted Node launcher can call `main(argv, owner)` from `scripts/review-appl
 
 Use these optional checks independently. `requirements` lists applicable rules; `prepare` returns the frozen request, an advisory coverage plan and the review unit. `evidence init` prepares evidence files; `evidence preview [--paths a.mjs,b.mjs]` checks base coverage; `evidence check --delivery <id>` verifies working-tree record rows against the last answer without a model.
 
-The review unit (`OMP_REVIEW_KIT_MAX_UNIT`, default `10/200/40` paths/KB/assertion sites) names the measured size of a review that finishes well and prints a load-aware split grouped by intent and packed by paths and bytes. It is advisory; `OMP_REVIEW_KIT_ENFORCE_UNIT=1` makes it refuse with `review-unit-too-large`, like the diff budget.
+The review unit (`OMP_REVIEW_KIT_MAX_UNIT`, default `10/200/40` paths/KB/assertion sites) names the measured size of a review that finishes well. When a change is over it, the kit prints the measured load and one rule: split only along a contract boundary, keeping implementation, consumers, readers, tests and required migration together. It prints no commit plan. It is advisory; `OMP_REVIEW_KIT_ENFORCE_UNIT=1` makes it refuse with `review-unit-too-large`, without a split list.
 
 ```sh
 node .omp/review-kit/run-review.mjs requirements

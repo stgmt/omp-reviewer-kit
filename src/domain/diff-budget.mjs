@@ -5,8 +5,9 @@
 //
 // Two ceilings share this module and they are not the same kind of thing. The hard budget
 // (`readDiffBudget`/`assessDiff`) refuses a diff: past its limits the host stops before a model
-// runs. The review unit (`readUnitBudget`/`assessUnit`) is soft: a diff past it is still reviewed,
-// and the host recommends splitting it, because measured review cost grows with the unit itself
+// runs and prints a coarse split estimate. The review unit (`readUnitBudget`/`assessUnit`) is
+// soft: a diff past it is still reviewed, and the host reports the measured load with advice to
+// split only along a contract boundary, because measured review cost grows with the unit itself
 // rather than with how bad the change is.
 
 import { classifyFilePath } from './file-class.mjs';
@@ -46,6 +47,12 @@ export const UNIT_REASONS = Object.freeze({
 });
 
 /**
+ * The rule printed when measured load is over the review unit, or when the hard budget needs a
+ * split. It is one constant so the host log and preflight JSON cannot drift apart.
+ */
+export const SPLIT_GUIDANCE = 'Split only along a contract boundary: keep implementation, consumers, readers of every format, tests and required migration together. If you cannot name that boundary, do not split arbitrarily: review whole when the limit allows, or raise the limit with the owner.';
+
+/**
  * The budget from `OMP_REVIEW_KIT_MAX_DIFF`: empty for the default, `off` to disable the check, or
  * `<paths>` and `<paths>/<megabytes>`. Anything else is refused with the offending value.
  *
@@ -65,7 +72,7 @@ export function readDiffBudget({ env = process.env } = {}) {
 
 /**
  * The review unit from `OMP_REVIEW_KIT_MAX_UNIT`: empty for `DEFAULT_UNIT`, `off` to disable the
- * recommendation, or `<paths>/<kilobytes>[/<assertions>]` — the assertion count is optional and
+ * advisory measurement, or `<paths>/<kilobytes>[/<assertions>]` — the assertion count is optional and
  * falls back to `DEFAULT_UNIT.assertions`. Anything else is refused with the offending value, so a
  * typo can never silently become the default unit.
  *
@@ -191,127 +198,34 @@ export function suggestSplit(changedPaths, { maxPaths = null } = {}) {
 }
 
 /**
- * The split a review unit recommends: the changed paths grouped by intent — top directory plus
- * file class, the grouping `suggestSplit` uses — then packed greedily into chunks that fit both
- * `maxPaths` and `maxBytes`. Deterministic: the same paths and sizes always yield the same chunks
- * in the same order, so a test and a message read the same suggestion.
- *
- * Grouping by intent and not by directory, because one directory is not one intent: `src/` holds a
- * 112 KB module, its test and its document, which are three unrelated reviews, while one class in
- * one directory is one responsibility one review can settle. Ordering largest group first keeps the
- * heavy group from landing in the last, smallest chunk; inside a group the caller's order stands.
- *
- * A file larger than `maxBytes` is never sliced. A partial file is not a change anyone can stage,
- * so cutting its bytes would produce two reviews of one file, neither of which sees the whole; the
- * file gets a chunk of its own, marked `oversized`, so the caller can say so instead of reporting a
- * chunk that fits.
- *
- * `maxExecutableBytes`, when given, caps the `executable`-class bytes one chunk may carry: a chunk
- * of nothing but code costs more attention per byte than the same bytes of documentation. `test`
- * is a separate class in this kit and is not counted there.
- *
- * @param {string[]} changedPaths
- * @param {Array<number>|Map<string, number>} [pathBytes] byte size per path, parallel to
- *   `changedPaths` or keyed by path; a missing, negative or non-numeric size counts as 0
- * @param {{ maxPaths?: number|null, maxBytes?: number|null, maxExecutableBytes?: number|null }} [options]
- * @returns {{ chunks: Array<{ index: number, label: string, count: number, bytes: number, oversized: boolean, paths: string[] }>, totalPaths: number, totalBytes: number, maxPaths: number|null, maxBytes: number|null }|null} null when no positive ceiling is configured or there is no path to place
- */
-export function suggestSplitByLoad(changedPaths, pathBytes, { maxPaths = null, maxBytes = null, maxExecutableBytes = null } = {}) {
-  const paths = (Array.isArray(changedPaths) ? changedPaths : []).map(file => String(file)).filter(Boolean);
-  const pathCeiling = splitCeiling(maxPaths);
-  const byteCeiling = splitCeiling(maxBytes);
-  const executableCeiling = splitCeiling(maxExecutableBytes);
-  const pathLimit = pathCeiling === null ? null : Math.floor(pathCeiling);
-  if (paths.length === 0 || (pathLimit === null && byteCeiling === null)) return null;
-  const sizeAt = sizeLookup(pathBytes);
-  const members = paths.map((file, index) => {
-    const normalized = file.replaceAll('\\', '/');
-    const top = normalized.includes('/') ? normalized.split('/')[0] : '.';
-    const fileClass = classifyFilePath(normalized);
-    return { path: file, size: measure(sizeAt(index, file)), executable: fileClass === 'executable', label: `${top} (${fileClass})` };
-  });
-  const groups = new Map();
-  for (const member of members) {
-    if (!groups.has(member.label)) groups.set(member.label, []);
-    groups.get(member.label).push(member);
-  }
-  const ordered = [...groups.entries()]
-    .map(([label, group]) => ({ label, group, bytes: group.reduce((sum, member) => sum + member.size, 0) }))
-    .sort((a, b) => b.bytes - a.bytes || b.group.length - a.group.length || a.label.localeCompare(b.label));
-  const chunks = [];
-  let current = null;
-  const pushChunk = (members, oversized) => {
-    const labels = [...new Set(members.map(member => member.label))];
-    chunks.push({
-      index: chunks.length + 1,
-      label: labels.join(', '),
-      count: members.length,
-      bytes: members.reduce((sum, member) => sum + member.size, 0),
-      oversized,
-      paths: members.map(member => member.path),
-    });
-  };
-  const open = () => ({ members: [], bytes: 0, executableBytes: 0 });
-  const fits = (chunk, member) => {
-    if (pathLimit !== null && chunk.members.length + 1 > pathLimit) return false;
-    if (byteCeiling !== null && chunk.bytes + member.size > byteCeiling) return false;
-    return !(executableCeiling !== null && member.executable && chunk.executableBytes + member.size > executableCeiling);
-  };
-  const close = () => {
-    if (current === null || current.members.length === 0) { current = null; return; }
-    pushChunk(current.members, false);
-    current = null;
-  };
-  for (const { group } of ordered) {
-    for (const member of group) {
-      if (byteCeiling !== null && member.size > byteCeiling) {
-        close();
-        pushChunk([member], true);
-        continue;
-      }
-      // A member that fits an empty chunk is always placed there, even past the executable cap, so
-      // no path can be dropped; only an over-`maxBytes` file earns the `oversized` mark above.
-      if (current === null) current = open();
-      else if (!fits(current, member)) { close(); current = open(); }
-      current.members.push(member);
-      current.bytes += member.size;
-      if (member.executable) current.executableBytes += member.size;
-    }
-  }
-  close();
-  const totalBytes = members.reduce((sum, member) => sum + member.size, 0);
-  return { chunks, totalPaths: paths.length, totalBytes, maxPaths: pathLimit, maxBytes: byteCeiling };
-}
-
-/**
- * One bounded line per suggested chunk for a refusal message: how many paths, where they live,
- * and the first few names so the author can stage them without re-deriving the grouping.
+ * One bounded line per coarse split group for a hard-budget refusal message: how many paths,
+ * where they live, and the first few names so the author knows what was measured. The groups are
+ * estimates, not safe commit boundaries; the contract-boundary rule closes the message.
  *
  * @param {{ chunks: Array<{ index: number, label: string, count: number, paths: string[] }> }|null} suggestion
  * @returns {string[]}
  */
 export function formatSplitSuggestion(suggestion) {
   if (!suggestion || !Array.isArray(suggestion.chunks) || suggestion.chunks.length === 0) return [];
-  const lines = [`split suggestion: ${suggestion.totalPaths} path(s) in ${suggestion.chunks.length} commit(s) of at most ${suggestion.maxPaths} paths each`];
+  const lines = [`split estimate: ${suggestion.totalPaths} path(s) in ${suggestion.chunks.length} group(s) of at most ${suggestion.maxPaths} paths each`];
   for (const chunk of suggestion.chunks) {
     const sample = chunk.paths.slice(0, 3).join(', ');
     const more = chunk.paths.length > 3 ? `, … (+${chunk.paths.length - 3} more)` : '';
-    lines.push(`  commit ${chunk.index}: ${chunk.count} path(s) — ${chunk.label} (${sample}${more})`);
+    lines.push(`  group ${chunk.index}: ${chunk.count} path(s) — ${chunk.label} (${sample}${more})`);
   }
+  lines.push(SPLIT_GUIDANCE);
   return lines;
 }
 
 /**
- * The review-unit message: one line naming the observed load and the ceiling it crossed, then one
- * line per chunk, at most 8 lines in total. Past 7 chunks the list stops and counts the rest, so
- * the message never runs longer than a reader reads and never names a file it does not show. No
- * emoji.
+ * The review-unit message: one measured line naming the observed load and the ceiling it crossed,
+ * plus the contract-boundary rule when the unit is over. It names no files and suggests no commit
+ * plan; the measurement is the whole fact this module can prove. No emoji.
  *
  * @param {ReturnType<typeof assessUnit>|null} unit the `assessUnit` result
- * @param {ReturnType<typeof suggestSplitByLoad>|null} [suggestion]
  * @returns {string[]} no lines when there is no assessment to describe
  */
-export function formatUnitSuggestion(unit, suggestion) {
+export function formatUnitMessage(unit) {
   if (!unit || !unit.metrics) return [];
   const { metrics, limits } = unit;
   const ceiling = limits === null || limits === undefined
@@ -320,23 +234,8 @@ export function formatUnitSuggestion(unit, suggestion) {
   let verdict = ' — unit check off';
   if (ceiling !== null) verdict = `${unit.over ? ' — over ' : ' — within '}${ceiling}`;
   const lines = [`review unit: ${metrics.paths} path(s), ${formatKilobytes(metrics.kilobytes)}, ${metrics.assertions} obligation(s)${verdict}`];
-  const chunks = Array.isArray(suggestion?.chunks) ? suggestion.chunks : [];
-  // 8 lines total: the header, then either every chunk (up to 7) or 6 chunks and the counted tail.
-  const shown = chunks.length > 7 ? 6 : chunks.length;
-  for (let index = 0; index < shown; index += 1) lines.push(formatChunkLine(chunks[index]));
-  if (chunks.length > shown) lines.push(`  … (+${chunks.length - shown} more chunk(s))`);
+  if (unit.over) lines.push(SPLIT_GUIDANCE);
   return lines;
-}
-
-/** One chunk of a unit message: its load, its intent, and at most three names. */
-function formatChunkLine(chunk) {
-  const sample = chunk.paths.slice(0, 3).join(', ');
-  const more = chunk.paths.length > 3 ? `, … (+${chunk.paths.length - 3} more)` : '';
-  const oversized = chunk.oversized ? ' (oversized)' : '';
-  // A caller that knows only names (prepare, before the snapshot exists) has no
-  // byte sizes; saying "0 B" there would read as measured, so the load is omitted.
-  const load = chunk.bytes > 0 ? `, ${formatKilobytes(chunk.bytes / 1_000)}` : '';
-  return `  chunk ${chunk.index}: ${chunk.count} path(s)${load} — ${chunk.label}${oversized} (${sample}${more})`;
 }
 
 /**
@@ -382,16 +281,4 @@ function unitLimit(value) {
 // Whether a measurement is past a ceiling. No ceiling, no excess.
 function exceeds(metric, limit) {
   return typeof limit === 'number' && metric > limit;
-}
-
-// One split ceiling: a positive finite number, or null when that ceiling was not configured.
-function splitCeiling(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
-}
-
-// Resolve one path's byte size from the parallel array or the map the caller supplied.
-function sizeLookup(pathBytes) {
-  if (Array.isArray(pathBytes)) return index => pathBytes[index];
-  if (pathBytes && typeof pathBytes.get === 'function') return (_index, file) => pathBytes.get(file);
-  return () => undefined;
 }

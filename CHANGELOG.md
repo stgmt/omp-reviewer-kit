@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.51.0] - 2026-12-22
+### Changed
+- **Review unit reports measured load only.** A change over the review unit now prints the measured size and one contract-boundary rule (`SPLIT_GUIDANCE`) instead of a list of chunks grouped by path and file class. Advisory `prepare`/`preflight` output no longer carries `unit.suggestion`; `unitSuggestion` is the measured line plus the rule when over, and `splitAdvice.guidance` uses the same constant. With `OMP_REVIEW_KIT_ENFORCE_UNIT=1`, the `review-unit-too-large` refusal keeps `actions: ["SPLIT_CHANGE"]` but no longer returns `split`. Hard-budget refusals keep `budget.suggestion`; their text now labels coarse groups as estimates and closes with the same rule. Internal `suggestSplitByLoad` and its test-only `maxExecutableBytes` cap are removed. Consumers reading `unit.suggestion` or a unit refusal's `split` must stop relying on them.
 
 ## [0.50.0] - 2026-12-20
 

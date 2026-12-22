@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 
 import { submitCommitContext, validateCommitContext } from '../src/application/commit-context.mjs';
 import { sha256 } from '../src/native/evidence/manifest.mjs';
+import { SPLIT_GUIDANCE } from '../src/domain/diff-budget.mjs';
 import { copyReviewLauncher } from './support/launcher-context-fixture.mjs';
 
 function git(repo, ...args) {
@@ -259,6 +260,8 @@ test('Given a path budget of one, When preflight runs over two staged paths, The
   assert.equal(parsed.budget.suggestion.totalPaths, 2);
   assert.ok(parsed.budget.suggestion.chunks.every(chunk => chunk.count <= 1));
   assert.equal(parsed.budget.suggestion.chunks.reduce((sum, chunk) => sum + chunk.count, 0), 2);
+  assert.equal(parsed.splitAdvice.guidance, SPLIT_GUIDANCE);
+  assert.equal(parsed.splitAdvice.required, true);
 });
 
 test('Given billing scope, When preparing the change, Then IDs bind to the exact base and no ancestor is submitted implicitly', async t => {
@@ -355,7 +358,7 @@ test('Given a staged input manifest whose rows no longer match the frozen tree, 
   assert.ok(!clean.actions.includes('FIX_INPUT_MANIFEST'));
 });
 
-test('Given a change over the review unit, When prepare runs, Then the split packs by measured bytes and never invents a size', async t => {
+test('Given a change over the review unit, When prepare runs, Then it reports measured load and contract guidance with no commit plan', async t => {
   const launcher = await copiedLauncher(t);
   const repo = makeRepo();
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -366,10 +369,13 @@ test('Given a change over the review unit, When prepare runs, Then the split pac
   assert.equal(prepared.unit.over, true, JSON.stringify(prepared.unit));
   assert.ok(prepared.unit.reasons.includes('unit-too-many-kilobytes'), JSON.stringify(prepared.unit.reasons));
   assert.ok(prepared.unit.metrics.kilobytes > 2, 'the staged patch carries both files');
-  const chunks = prepared.unit.suggestion.chunks;
-  assert.equal(chunks.length, 2, JSON.stringify(chunks));
-  for (const chunk of chunks) assert.ok(chunk.bytes <= 1_000 && chunk.bytes > 0, JSON.stringify(chunk));
-  assert.ok(prepared.unitSuggestion.some(line => /chunk 1: 1 path\(s\), 900 B/u.test(line)), JSON.stringify(prepared.unitSuggestion));
+  assert.equal(Object.hasOwn(prepared.unit, 'suggestion'), false, JSON.stringify(prepared.unit));
+  assert.equal(prepared.unitSuggestion.length, 2, JSON.stringify(prepared.unitSuggestion));
+  assert.match(prepared.unitSuggestion[0], /^review unit: 2 path\(s\), \d+ KB, 0 obligation\(s\) — over 10\/1\/40$/u);
+  assert.equal(prepared.unitSuggestion[1], SPLIT_GUIDANCE);
+  assert.doesNotMatch(JSON.stringify(prepared.unitSuggestion), /chunk|a\.txt|b\.txt|commit \d/u);
+  assert.equal(prepared.splitAdvice.required, false);
+  assert.equal(prepared.splitAdvice.guidance, SPLIT_GUIDANCE);
 });
 
 test('Given staged test assertions and a malformed unit, When prepare runs, Then the metric is counted and the bad value is named', async t => {

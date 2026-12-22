@@ -35,7 +35,7 @@ If plain `git commit` stops at `CONTEXT_REQUIRED`, review did not start. Check t
 
 Use `requirements` for rules and `prepare` for the frozen request. Name the source of each requirement or prohibition; when no agreement is accessible, set `intent.status` to `unknown` and explain why. Optional `evidence_ids` identify sections of the base records, not proof. Verify suggested context against the staged change.
 
-`prepare` also reports the review unit: the measured comfortable size of one change (`OMP_REVIEW_KIT_MAX_UNIT`, default 10 paths / 200 KB / 40 assertion sites) with a split grouped by intent. A change far above it will cost a long round and many evidence obligations; prefer the split. The unit only refuses when the owner sets `OMP_REVIEW_KIT_ENFORCE_UNIT=1`.
+`prepare` also reports the review unit: the measured comfortable size of one change (`OMP_REVIEW_KIT_MAX_UNIT`, default 10 paths / 200 KB / 40 assertion sites). When a change is over it, the output prints the measured load and one rule: split only along a contract boundary, keeping implementation, consumers, readers, tests and required migration together; no commit plan is suggested. A change far above it will cost a long round and many evidence obligations; prefer a smaller coherent change, or split only where the contract boundary is real. The unit only refuses when the owner sets `OMP_REVIEW_KIT_ENFORCE_UNIT=1`.
 
 Read coveragePlan in `prepare`: test the relevant caller, deleted behavior, unusual inputs and second execution. Advisory leads are not proof. Optional `preview-coverage --context <file|->` spends model work on required evidence checks and the Scout. Matching stages can be reused; the hook still decides admission.
 
