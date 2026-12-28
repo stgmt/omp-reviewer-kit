@@ -28,7 +28,7 @@ const byHost = results => Object.fromEntries(results.map(result => [result.host,
 test('Given every host installed and current, When delivery runs, Then all three checks pass', () => {
   const exec = execFrom({
     'omp --version': 'omp/18.14.1',
-    'omp plugin upgrade omp-reviewer-kit': 'omp-reviewer-kit is up to date',
+    'omp plugin install github:stgmt/omp-reviewer-kit --force': '✓ Installed omp-reviewer-kit@0.28.0',
     'omp plugin list': '  omp-reviewer-kit@0.28.0',
     'claude --version': '2.0.0',
     'claude plugin update omp-reviewer-kit@omp-reviewer-kit': 'Plugin omp-reviewer-kit updated from 0.26.4 to 0.28.0',
@@ -160,11 +160,57 @@ test('Given the shipped hook still names a release, When delivery runs, Then the
 test('Given the installed kit is not the delivered version, When delivery runs, Then OMP is reported as not current', () => {
   const exec = execFrom({
     'omp --version': 'omp/18.14.1',
-    'omp plugin upgrade omp-reviewer-kit': 'omp-reviewer-kit is up to date (0.26.4)',
+    'omp plugin install github:stgmt/omp-reviewer-kit --force': '✓ Installed omp-reviewer-kit@0.26.4',
     'omp plugin list': '  omp-reviewer-kit@0.26.4',
   });
   const results = byHost(deliver({ version: '0.28.0', template: TEMPLATE, execFile: exec }));
   assert.equal(results.OMP.ok, false);
+});
+
+test('Given a marketplace entry that lags the release, When delivery runs, Then OMP is installed from GitHub and never upgraded through the entry', () => {
+  const calls = [];
+  const exec = (command, args) => {
+    calls.push([command, ...args].join(' '));
+    return execFrom({
+      'omp --version': 'omp/18.14.1',
+      'omp plugin install github:stgmt/omp-reviewer-kit --force': '✓ Installed omp-reviewer-kit@0.28.0',
+      'omp plugin list': '● omp-reviewer-kit@0.28.0\n  omp-reviewer-kit@omp-reviewer-kit (0.27.0) (user)',
+    })(command, args);
+  };
+  const results = byHost(deliver({ version: '0.28.0', template: TEMPLATE, execFile: exec }));
+  assert.equal(results.OMP.ok, true, results.OMP.detail);
+  assert.equal(calls.includes('omp plugin install github:stgmt/omp-reviewer-kit --force'), true);
+  assert.equal(calls.some(call => call.startsWith('omp plugin upgrade')), false, 'a lagging marketplace entry must never move the plugin');
+});
+
+test('Given a failed OMP install, When delivery runs, Then OMP is not reported as delivered and the install error is kept', () => {
+  const broken = new Error('network unreachable');
+  broken.code = 'EACCES';
+  const results = byHost(deliver({
+    version: '0.28.0', template: TEMPLATE,
+    execFile: execFrom({
+      'omp --version': 'omp/18.14.1',
+      'omp plugin install github:stgmt/omp-reviewer-kit --force': broken,
+      'omp plugin list': '  omp-reviewer-kit@0.28.0',
+    }),
+  }));
+  assert.equal(results.OMP.ok, false, 'a listed version cannot hide a failed install');
+  assert.match(results.OMP.detail, /network unreachable/);
+});
+
+test('Given a failed OMP install with no output, When delivery runs, Then the detail still says the install failed', () => {
+  const silent = new Error('   '); // probe trims the message to an empty output
+  silent.code = 'EACCES';
+  const results = byHost(deliver({
+    version: '0.28.0', template: TEMPLATE,
+    execFile: execFrom({
+      'omp --version': 'omp/18.14.1',
+      'omp plugin install github:stgmt/omp-reviewer-kit --force': silent,
+      'omp plugin list': '  omp-reviewer-kit@0.28.0',
+    }),
+  }));
+  assert.equal(results.OMP.ok, false);
+  assert.equal(results.OMP.detail, 'the OMP install failed');
 });
 
 test('Given an executable that reports a missing binary, When it is probed, Then the state is absent rather than failed', () => {

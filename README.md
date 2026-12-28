@@ -454,7 +454,7 @@ Before any model reads the diff, the review settles the producer/consumer pairs 
 
 ### Delivering an update
 
-Update the marketplace hosts with `node scripts/deliver.mjs`. It upgrades the OMP marketplace entry, updates the Claude Code plugin, and reports whether the shipped hook still names only the hook *format*.
+Update the marketplace hosts with `node scripts/deliver.mjs`. It installs the released OMP plugin from GitHub (never `omp plugin upgrade`: the marketplace entry can lag the release and move the plugin backwards), updates the Claude Code plugin, and reports whether the shipped hook still names only the hook *format*.
 
 For DSH Desktop, first verify the GitHub archive checksum, release identity and attestations. Extract the archive and point the command at the directory containing the package manifest. The installer checks the contents, **not** archive provenance. Review the preview before applying.
 
