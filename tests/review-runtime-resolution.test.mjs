@@ -131,6 +131,80 @@ test('Given different workspaces and OMP preferences, When kit agents start, The
     assert.deepEqual(active, ['read', 'grep']);
     assert.equal(cfgAstGrepEnabled.get(parent), false);
   `;
+  runSearchProbe(root, code);
+});
+
+test('Given a multilingual snapshot, When Go syntax is scoped, Then the contract and feature steps remain discoverable across packages', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'review-search-scope-'));
+  t.after(() => rm(root, REMOVE));
+  const engine = new URL('../src/native/task-engine.mjs', import.meta.url).href;
+  runSearchProbe(root, String.raw`
+    import assert from 'node:assert/strict';
+    import { join } from 'node:path';
+    import { STRUCTURAL_OVERLAY } from ${JSON.stringify(engine)};
+    import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
+    import { createSubagentSettings } from '@oh-my-pi/pi-coding-agent/task/executor';
+    import { createTools } from '@oh-my-pi/pi-coding-agent/tools/index';
+    import { parseAgent } from '@oh-my-pi/pi-coding-agent/task/agents';
+
+    const cwd = join(process.argv[1], 'snapshot');
+    const files = {
+      'api/internal/state.go': 'package api\nfunc status() string { return "delivery_state" }\n',
+      'api/db/state.sql': 'SELECT delivery_state FROM orders;',
+      'client/types.ts': 'export type Order = { delivery_state: string };',
+      'web/view.tsx': 'export const render = order => <span>{order.delivery_state}</span>;',
+      'bdd/order.feature': 'Feature: Orders\n  Scenario: Shipped\n    Then the order is shipped\n',
+      'steps/order.py': '@then("the order is {state}")\ndef shipped(order, state):\n    assert order["delivery_state"] == state\n',
+    };
+    // A broad contract search spans more than OMP's first page of 20 files.
+    const samples = Array.from({ length: 20 }, (_, i) => 'examples/sample-' + i + '.json');
+    for (const path of samples) files[path] = '{"delivery_state":"pending"}';
+    for (const [file, text] of Object.entries(files)) await Bun.write(join(cwd, file), text);
+    const settings = createSubagentSettings(Settings.isolated({}).overlay(STRUCTURAL_OVERLAY), {});
+    const tools = await createTools({
+      cwd, settings, enableLsp: false, hasUI: false, hasEditTool: false,
+      getSessionFile: () => undefined, restrictToolNames: true,
+    }, ['ast_grep', 'grep']);
+    const ast = tools.find(t => t.name === 'ast_grep');
+    const grep = tools.find(t => t.name === 'grep');
+    const result = await ast.execute('decl', {
+      pat: 'func status() string { $$$ }', path: 'api/**/*.go', lang: 'go',
+    });
+    assert.equal(result.details.filesSearched, 1);
+    assert.equal(result.details.matchCount, 1);
+    assert.equal(result.details.parseErrorsTotal ?? 0, 0);
+    const references = async pattern => {
+      const paths = [];
+      for (let page = 0; page < 2; page++) {
+        const { details } = await grep.execute(pattern + page, { pattern, path: '.', skip: paths.length });
+        paths.push(...details.files.map(f => f.replaceAll('\\', '/')));
+        if (!details.truncated) return paths.sort();
+        assert.ok(details.fileLimitReached, 'other truncation requires a narrower query');
+      }
+      assert.fail('the fixture must fit in two pages');
+    };
+    assert.deepEqual(await references('delivery_state'), [
+      'api/db/state.sql', 'api/internal/state.go', 'client/types.ts', 'steps/order.py', 'web/view.tsx', ...samples,
+    ].sort());
+    // The parameterized step shares its stable text with the scenario, not the wire field.
+    assert.deepEqual(await references('the order is'), ['bdd/order.feature', 'steps/order.py']);
+
+    // The slop dispatcher delegates all file inspection to its two specialists.
+    for (const role of [
+      'review-context-scout', 'review-risk-hunter', 'review-finding-verifier', 'reviewer-kit',
+      'review-maintainability', 'review-evidence-reconciler', 'review-range-auditor', 'slop-scout', 'slop-verifier',
+    ]) {
+      const file = join(process.cwd(), 'agents', role + '.md');
+      const agent = parseAgent(file, await Bun.file(file).text(), 'extension');
+      assert.match(agent.systemPrompt, /ast_grep.*\*\*\/\*\.go/, role);
+      assert.match(agent.systemPrompt, /grep.*without a language filter/i, role);
+      assert.match(agent.systemPrompt, /skip.*truncated/i, role);
+      assert.match(agent.systemPrompt, /\.feature.*step definitions/i, role);
+    }
+  `);
+});
+
+function runSearchProbe(root, code) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GIT_|OMP_|PI_)/i.test(key)));
   Object.assign(env, { HOME: root, USERPROFILE: root, PI_CODING_AGENT_DIR: root,
     OMP_REVIEW_KIT_TARGETS: path.join(root, 'targets.json'), GIT_CEILING_DIRECTORIES: path.dirname(root) });
@@ -138,4 +212,4 @@ test('Given different workspaces and OMP preferences, When kit agents start, The
     cwd: path.resolve(import.meta.dirname, '..'), env, encoding: 'utf8', windowsHide: true, timeout: 60_000,
   });
   assert.equal(child.status, 0, child.stderr);
-});
+}

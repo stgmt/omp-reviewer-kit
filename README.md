@@ -235,7 +235,11 @@ omp plugin install omp-reviewer-kit@omp-reviewer-kit --scope user
 
 Install or update the plugin once. All six native review roles get OMP's built-in `ast_grep` in every repository using that installation. The extension also enables it for the four `/slop` and range audit agents in their own OMP child sessions. No per-repository search settings are needed. The kit keeps this change in memory, even when your regular OMP sessions have structural search disabled.
 
-Use structural matches to inspect declarations and syntax. A pattern can miss calls inside assignments, conditions or returns. Reviewers retain `grep` and `read` to check references and handle unavailable language grammars.
+For a Go declaration in a mixed tree, search a file or pass `api/**/*.go` as the `ast_grep` path. Choosing a grammar alone can send SQL and Markdown to the Go parser. Scope each syntax query independently and include other relevant extensions such as `.ts` and `.tsx` in their own searches.
+
+To trace a contract, use `grep` across the assigned snapshot or audit scope without that language filter. Search for public names such as JSON fields or routes and read the matching consumers, including configuration and SQL. A `.feature` scenario may use only business language. Follow its step text to the implementation, or trace a parameterized step definition back to the scenarios. Follow file pages with `skip` and narrow an incomplete search before drawing conclusions. A syntax miss alone cannot rule out callers.
+
+These are reviewer instructions. They leave the tools, repository settings and review boundaries unchanged.
 
 ### Locked review dependencies
 
