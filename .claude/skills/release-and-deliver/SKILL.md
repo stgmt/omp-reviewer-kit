@@ -66,7 +66,7 @@ Run them in a clean export of the index, not in the working tree (test runs writ
 
 ## 6. Reinstall the plugins everywhere (user scope)
 
-- OMP: `omp plugin install github:stgmt/omp-reviewer-kit --force` (try `--dry-run` first). Check with `omp plugin list`: `omp-reviewer-kit` must show X.Y.Z. The marketplace entry `omp-reviewer-kit` points at the local checkout `E:\repos\omp-reviewer-kit`, so install from GitHub, not from that path.
+- OMP: `omp plugin install github:stgmt/omp-reviewer-kit --force` (try `--dry-run` first). Check with `omp plugin list`: the installed line (`● omp-reviewer-kit@X.Y.Z`) must show X.Y.Z. The marketplace entry `omp-reviewer-kit` points at the local checkout `E:\repos\omp-reviewer-kit` and can lag the release, so **never** run `omp plugin upgrade` (and never a delivery script that does): it can move the plugin backwards. `node scripts/deliver.mjs` installs from GitHub for exactly this reason.
 - Claude Code: `claude plugin marketplace update omp-reviewer-kit`, then `claude plugin update omp-reviewer-kit@omp-reviewer-kit`, then `claude plugin enable omp-reviewer-kit@omp-reviewer-kit --scope user` (`already enabled`/`already_in_goal_state` means success). The update applies after Claude Code restarts; tell the user. Check with `claude plugin list`: the status must be enabled.
 - The review algorithm (`scripts/run-review.mjs`) comes only from the installed plugin, so this step is what updates the review in every repository. Repositories' vendored runner is the thin stub, which does not change between releases.
 

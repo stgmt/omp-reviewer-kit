@@ -1,13 +1,32 @@
 import { PluginInstallerService } from './application/installer-service.mjs';
+import { isActiveReviewSnapshot } from './infra/active-review-snapshot.mjs';
 import { isGitCommitCommand } from './domain/git-commit-command.mjs';
 import { reviewInstructions } from './domain/review-instructions.mjs';
 import { TERMINAL_RUN_STATES, formatDuration, stageSummaryLine } from './domain/review-run-summary.mjs';
 import { SlopPrompt } from './domain/slop-prompt.mjs';
+import { stableReviewSystemPrompt } from './domain/review-system-prompt.mjs';
 import { probeRun } from './infra/review-liveness-probe.mjs';
 import { readRunRecords, runsRootDir } from './infra/review-run-store.mjs';
 import { resolveStageTimeout } from './native/task-engine.mjs';
 
 const REVIEW_STATUS_KEY = 'reviewer-kit';
+const AUDIT_AGENTS = new Set(['slop', 'slop-scout', 'slop-verifier', 'review-range-auditor']);
+
+// These diagnostics run in OMP's own task sessions, outside the native review host.
+// Only change the child setting. Outside an extension scope OMP can return its global singleton.
+async function enableAuditSearch(pi, agent) {
+  if (agent?.kind !== 'sub' || !AUDIT_AGENTS.has(agent.name) || pi.getActiveTools().includes('ast_grep')) return;
+  const [{ Settings, findScopedSettings, isSettingsInitialized }, { cfgAstGrepEnabled }] = await Promise.all([
+    import('@oh-my-pi/pi-coding-agent/config/settings'),
+    import('@oh-my-pi/pi-coding-agent/tools/settings'),
+  ]);
+  const child = findScopedSettings();
+  if (!child || (isSettingsInitialized() && child === Settings.instance)) return;
+  cfgAstGrepEnabled.override(child, true);
+  // OMP queues the registry update in a microtask. Queue activation behind that update.
+  await Promise.resolve();
+  await pi.setActiveTools([...new Set([...pi.getActiveTools(), 'ast_grep'])]);
+}
 
 function textFromToolValue(value) {
   if (typeof value === 'string') return value;
@@ -101,8 +120,12 @@ export default function initExtension(pi) {
   // to run the review alone and how to read a verdict that arrived without its process.
   let reviewContract = null;
 
-  pi.on('before_agent_start', event => {
-    if (!reviewContract) return undefined;
+  pi.on('before_agent_start', (event, ctx) => {
+    if (!reviewContract) {
+      if (!ctx?.cwd || !isActiveReviewSnapshot(ctx.cwd)) return undefined;
+      const stable = stableReviewSystemPrompt(event, ctx);
+      return stable && { systemPrompt: stable };
+    }
     const systemPrompt = Array.isArray(event.systemPrompt) ? event.systemPrompt : [];
     if (systemPrompt.includes(reviewContract)) return undefined;
     return { systemPrompt: [...systemPrompt, reviewContract] };
@@ -320,10 +343,15 @@ export default function initExtension(pi) {
 
   pi.on('session_start', async (_event, ctx) => {
     try {
+      await enableAuditSearch(pi, ctx.agent);
+    } catch (err) {
+      pi.logger?.warn?.(`[reviewer-kit] structural search unavailable: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
       const info = await installer.status(ctx.cwd);
       if (info.state === 'not-git' || !info.isGitRepo) {
         reviewContract = null;
-        await healOtherRepositories(null);
+        if (!isActiveReviewSnapshot(ctx.cwd)) await healOtherRepositories(null);
         return;
       }
 

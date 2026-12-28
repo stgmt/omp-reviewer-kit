@@ -3,7 +3,7 @@ name: reviewer-kit
 description: OMP Review Kit synthesis agent — writes the review report from the stage results the host supplies.
 blocking: true
 model: "@task"
-tools: read, grep, glob, lsp, bash
+tools: read, grep, ast_grep, glob, lsp, bash
 autoloadSkills:
   - reality-first-review
   - multi-stage-review

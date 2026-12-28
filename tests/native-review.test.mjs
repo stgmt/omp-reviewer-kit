@@ -9,6 +9,7 @@ import path from 'node:path';
 import { runNativeReview } from '../src/native/native-review.mjs';
 import { readJournal } from '../src/infra/review-journal-store.mjs';
 import { completed, createStubEngine, seedEvidenceWaiver } from './support/stage-fixtures.mjs';
+import { stageJson } from './support/stage-task-json.mjs';
 
 function git(cwd, args) {
   return execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], { cwd, encoding: 'utf8' });
@@ -641,9 +642,10 @@ test('Given a changed function that repeats an existing one, When the review run
     const result = await runNativeReview({ repo, kitRoot: repo, parentDir: parent, env: {}, stageRunner });
     const verifier = calls.find(call => call.name === 'FindingVerifier');
     assert.ok(verifier, 'the verifier stage ran');
-    assert.match(verifier.task, /"candidate_id": "reuse-1"/, 'the deterministic pair reaches the verifier');
-    assert.match(verifier.task, /"changed": "feature\.mjs:1"/);
-    assert.match(verifier.task, /"existing": "base\.mjs:1"/);
+    const pair = stageJson(verifier.task, 'Shape duplicates').find(row => row.candidate_id === 'reuse-1');
+    assert.ok(pair, 'the deterministic pair reaches the verifier');
+    assert.equal(pair.changed, 'feature.mjs:1');
+    assert.equal(pair.existing, 'base.mjs:1');
     assert.equal(result.verdict.pass, true, 'a pair the verifier did not confirm changes nothing');
   } finally {
     await rm(repo, { recursive: true, force: true });

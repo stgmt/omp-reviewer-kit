@@ -28,6 +28,10 @@ const RELEASE_MARKER = /^# omp-reviewer-kit hook v\d+\.\d+\.\d+ body-sha256:/m;
 const ANTIGRAVITY_SKILLS = ['using-reviewer-kit', 'multi-stage-review', 'reality-first-review', 'range-audit', 'slop'];
 const CODEX_MARKETPLACE = 'omp-reviewer-kit';
 const CODEX_MARKETPLACE_SOURCE = 'stgmt/omp-reviewer-kit';
+// The OMP marketplace entry points at a checkout, not at the release tag, so it can lag the
+// published version. Delivery installs the released plugin from GitHub instead of upgrading
+// through that entry, because `plugin upgrade` would then move the plugin backwards.
+const OMP_PLUGIN_SOURCE = 'github:stgmt/omp-reviewer-kit';
 
 /**
  * Ensures `auto_update = true` inside the kit's marketplace section of a Codex config.toml, so
@@ -90,19 +94,22 @@ export function deliver({ version, template, execFile = (command, args) => execF
   const results = [];
   const add = (host, ok, detail) => results.push({ host, ok, detail });
 
-  // OMP: the marketplace entry carries the version, so `upgrade` moves it — scoped to this kit, because
-  // an unscoped upgrade would move every unrelated marketplace plugin on the host.
+  // OMP: install the released plugin from GitHub and verify the installed version. The marketplace
+  // entry is not a version source: it can lag the release, and `plugin upgrade` then downgrades.
   const omp = probe(execFile, 'omp', ['--version']);
   if (omp.state === 'absent') {
     add('OMP', true, 'not installed on this machine; skipped');
   } else if (omp.state === 'failed') {
     add('OMP', false, `installed but not answering: ${omp.output.split('\n')[0] || 'no output'}`);
   } else {
-    const upgrade = probe(execFile, 'omp', ['plugin', 'upgrade', 'omp-reviewer-kit']);
+    const install = probe(execFile, 'omp', ['plugin', 'install', OMP_PLUGIN_SOURCE, '--force']);
     const listed = probe(execFile, 'omp', ['plugin', 'list']);
     const installed = listed.state === 'ok' && listed.output.includes(`omp-reviewer-kit@${version}`);
-    add('OMP', upgrade.state === 'ok' && installed,
-      installed ? `omp-reviewer-kit@${version}` : `${upgrade.output || 'not installed at this version'}`);
+    // A listed version is not a delivery when the install failed: the error is what the
+    // operator needs, and reporting the version next to ok=false would hide it.
+    add('OMP', install.state === 'ok' && installed, install.state !== 'ok'
+      ? install.output.split('\n')[0] || 'the OMP install failed'
+      : installed ? `omp-reviewer-kit@${version}` : 'not installed at this version');
   }
 
   // Claude Code: `update` re-reads the marketplace, which points at the repository that tags releases.

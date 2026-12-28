@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.52.0] - 2026-12-27
+### Added
+- **Structural search for reviewers.** The six native review roles and four OMP audit agents can use `ast_grep` alongside `grep` and `read`. The plugin scopes the setting to its own sessions across repositories. An AST pattern can miss other call forms, so reviewers still check references before declaring code unused.
+
+### Changed
+- **Review startup.** An internal review of an active staged snapshot skips checking other repositories for outdated hooks. Regular sessions still repair installations and guard commits.
+- **Review context.** The native review can display the root instructions as `./AGENTS.md` in the system prompt while the task retains its absolute snapshot directory. This keeps more of the prefix stable between checks with identical rules. Stage assignments carry compact JSON with the same fields and values.
+
+### Fixed
+- **OMP delivery cannot move the plugin backwards.** `scripts/deliver.mjs` installed the OMP plugin with `omp plugin upgrade`, which reads the marketplace entry; that entry points at a checkout and can lag the release, so a delivery after a fresh install downgraded `omp-reviewer-kit` from 0.51.0 to 0.50.0. Delivery now runs `omp plugin install github:stgmt/omp-reviewer-kit --force` and still verifies the installed version; the release skill records that `omp plugin upgrade` must never be used for this kit.
+
 ## [0.51.0] - 2026-12-22
 ### Changed
 - **Review unit reports measured load only.** A change over the review unit now prints the measured size and one contract-boundary rule (`SPLIT_GUIDANCE`) instead of a list of chunks grouped by path and file class. Advisory `prepare`/`preflight` output no longer carries `unit.suggestion`; `unitSuggestion` is the measured line plus the rule when over, and `splitAdvice.guidance` uses the same constant. With `OMP_REVIEW_KIT_ENFORCE_UNIT=1`, the `review-unit-too-large` refusal keeps `actions: ["SPLIT_CHANGE"]` but no longer returns `split`. Hard-budget refusals keep `budget.suggestion`; their text now labels coarse groups as estimates and closes with the same rule. Internal `suggestSplitByLoad` and its test-only `maxExecutableBytes` cap are removed. Consumers reading `unit.suggestion` or a unit refusal's `split` must stop relying on them.

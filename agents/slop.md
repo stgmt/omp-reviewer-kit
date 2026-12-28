@@ -2,7 +2,7 @@
 name: slop
 description: Adversarial 2-in-1 audit orchestrator for parasitic architecture, spec slop, and dead checks.
 blocking: true
-tools: read, grep, glob, lsp, bash, task
+tools: read, grep, ast_grep, glob, lsp, bash, task
 spawns: slop-scout, slop-verifier
 autoloadSkills:
   - slop

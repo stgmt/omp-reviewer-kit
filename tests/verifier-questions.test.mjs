@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { verifierTask, verifierPlanned } from '../src/native/stage-tasks.mjs';
 import { verifierQuestions, verifierAudit } from '../src/native/verifier-questions.mjs';
 import { evaluateReview } from '../src/native/verdict.mjs';
+import { stageJson } from './support/stage-task-json.mjs';
 
 const hunter = (lane, ids, gaps = []) => ({ lane, data: {
   candidates: ids.map(candidate_id => ({ candidate_id, lane, title: 'Проверить ошибку' })), coverage_gaps: gaps,
@@ -22,7 +23,8 @@ test('06: host addresses same native ID per lane; mixed confirmation forms count
   assert.notEqual(a, b);
   assert.equal(hunters[0].data.candidates[0].candidate_id, 'x');
   const prompt = verifierTask({ input, scout: {}, ...q });
-  for (const id of [a, b, 'reuse-1']) assert.ok(prompt.includes(`"candidate_id": "${id}"`));
+  assert.deepEqual(stageJson(prompt, 'Candidates from every hunter lane').map(row => row.candidate.candidate_id), [a, b]);
+  assert.deepEqual(stageJson(prompt, 'Shape duplicates').map(row => row.candidate_id), ['reuse-1']);
   const response = { decisions: [decision(a, 'confirmed')], confirmed_findings: [finding(b, 'security')],
     rejected_coverage_gaps: [{ ...gap, ground: 'already-covered' }] };
   const result = verifierAudit(q, response);
@@ -96,7 +98,9 @@ test('a late Cyrillic question survives serialization, including colliding host-
   const q = verifierQuestions({ profile: 'full', hunters: [hunter('security', ['x']), hunter('correctness', ids)] });
   assert.equal(new Set(q.candidateIds).size, 515);
   const prompt = verifierTask({ input, scout: {}, ...q });
-  assert.ok(prompt.includes('"candidate_id": "условие-511"'));
+  const delivered = stageJson(prompt, 'Candidates from every hunter lane');
+  assert.deepEqual(delivered.map(row => row.candidate.candidate_id), q.candidateIds);
+  assert.equal(delivered.at(-1).candidate.candidate_id, 'условие-511');
   const audit = verifierAudit(JSON.parse(JSON.stringify(q)), { decisions: q.candidateIds.slice(0, -1).map(id => decision(id, 'rejected')) });
   assert.equal(audit.issues.length, 1);
   assert.match(audit.issues[0], /missing.*условие-511/);

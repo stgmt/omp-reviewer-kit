@@ -3,7 +3,7 @@ name: review-evidence-reconciler
 description: Compare staged assertions with host-admitted measurements and report the decision for each stable evidence id.
 blocking: true
 model: "@task"
-tools: read, grep, glob, lsp, bash
+tools: read, grep, ast_grep, glob, lsp, bash
 output: {"type":"object","required":["status","checks"],"additionalProperties":false,"properties":{"status":{"type":"string","enum":["ok","conflict","not_proven"]},"reason":{"type":"string"},"checks":{"type":"array","items":{"type":"object","required":["id","record","test_path","test_line","expected","observed","verdict","reason","behavior_kind","scenario","field","value_type","unit"],"additionalProperties":false,"properties":{"id":{"type":"string","minLength":1},"record_id":{"type":"string"},"provider":{"type":"string"},"behavior_kind":{"type":"string","enum":["internal-test","external-provider","deployment-execution"]},"scenario":{"type":"string"},"field":{"type":"string"},"value_type":{"type":"string","enum":["number","boolean","string","array","json"]},"unit":{"type":"string"},"test_name":{"type":"string"},"missing_fields":{"type":"array","items":{"type":"string"}},"record":{"type":"string"},"test_path":{"type":"string"},"test_line":{"type":"integer","minimum":1},"expected":{"type":"string"},"observed":{"type":"string"},"verdict":{"type":"string","enum":["conflict","ok","not_proven"]},"reason":{"type":"string"}}}}}}
 ---
 

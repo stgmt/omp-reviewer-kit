@@ -54,6 +54,8 @@ export const REQUIRED_FILES = [
   'src/infra/review-session.mjs',
   'scripts/review-application.mjs',
   'src/infra/native-process.mjs',
+  'src/infra/active-review-snapshot.mjs',
+  'src/domain/review-system-prompt.mjs',
   'src/application/evidence-lineage.mjs',
   'src/domain/review-assertions.mjs',
   'src/domain/fix-round-scope.mjs',
