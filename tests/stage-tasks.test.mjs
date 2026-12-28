@@ -6,6 +6,7 @@ import { verifierPlanned } from '../src/native/stage-tasks.mjs';
 import assert from 'node:assert/strict';
 
 import { hunterTask, maintainabilityTask, recheckTask, scoutTask, synthesisTask, verifierTask } from '../src/native/stage-tasks.mjs';
+import { stageJson } from './support/stage-task-json.mjs';
 
 const input = {
   context: {
@@ -34,7 +35,7 @@ test('Given a lane and the scout result, When the hunter task is built, Then it 
   const text = hunterTask({ input, scout, lane: 'security', budget: 30 });
   assert.match(text, /You are the only hunter for lane: security/);
   assert.match(text, /Tool budget for this lane: 30 calls/);
-  assert.match(text, /"change_goal": "Adds a function"/);
+  assert.deepEqual(stageJson(text, 'Structured context from the context scout stage'), scout);
   assert.match(text, /Risk lanes for this diff: \["correctness"\]/, 'the shared staged inputs are still carried');
 });
 
@@ -70,13 +71,17 @@ test('Given candidates, gaps and shape duplicates, When the verifier task is bui
     }],
     profile: 'full',
   });
-  assert.match(text, /"candidate_id": "reuse-1"/);
-  assert.match(text, /"changed": "src\/new\.mjs:4"/);
-  assert.match(text, /"existing": "src\/old\.mjs:9"/);
+  assert.deepEqual(stageJson(text, 'Shape duplicates'), [{
+    candidate_id: 'reuse-1', lane: 'reuse',
+    changed: 'src/new.mjs:4', changed_name: 'secondCopy',
+    existing: 'src/old.mjs:9', existing_name: 'firstCopy',
+    similarity: 0.93, shared_calls: ['push', 'sort'],
+  }]);
   assert.match(text, /not findings/);
-  assert.match(text, /"lane": "correctness"/);
-  assert.match(text, /"candidate_id": "correctness-1"/);
-  assert.match(text, /"coverage_id": "coverage-1"/);
+  assert.deepEqual(stageJson(text, 'Candidates from every hunter lane'), [
+    { lane: 'correctness', candidate: { candidate_id: 'correctness-1', title: 'Boom' } },
+  ]);
+  assert.deepEqual(stageJson(text, 'Coverage gaps from every hunter lane'), [{ coverage_id: 'coverage-1' }]);
   assert.match(text, /Maintainability candidates are not yours/);
 });
 
@@ -97,12 +102,45 @@ test('Given every stage result, When the synthesis task is built, Then the facts
   assert.match(text, /Maintainability stage result:/);
   assert.match(text, /Verifier result:/);
   assert.match(text, /A confirmed finding must come from the verifier result/);
-  assert.match(text, /"changed_paths": \[/, 'the scout facts are still carried');
-  assert.match(text, /"test_harness": "present"/);
+  const facts = stageJson(text, 'Context scout facts');
+  assert.deepEqual(facts.changed_paths, scout.changed_paths);
+  assert.equal(facts.test_harness, 'present');
   assert.doesNotMatch(text, /"change_goal"/, 'a documented history of a past block must not reach synthesis as prose');
   assert.doesNotMatch(text, /"claims"/);
   assert.match(text, /end it with the single verdict marker/);
   assert.doesNotMatch(text, /\bmodel\b/i);
+});
+
+test('Given long untrusted text, When stages exchange compact JSON, Then every block retains its data and the final check survives', () => {
+  const detail = '"quoted" \\path\r\n```json\n```\n\u0000\u2028' + 'я'.repeat(24000) + ' конец';
+  const checks = [{ text: detail }, { text: 'последняя проверка' }];
+  const authorContext = { intent: { status: 'known', checks } };
+  const candidate = { candidate_id: 'c1', title: detail };
+  const options = {
+    input, scout, authorContext, profile: 'full', lane: 'correctness', lanes: ['correctness'], budget: 15,
+    hunters: [{ lane: 'correctness', data: { candidates: [candidate] } }],
+    coverageGaps: [{ coverage_id: 'g1' }],
+    duplicates: [{ changedPath: 'a', changedLine: 3, existingPath: 'b', existingLine: 5 }],
+    maintainability: { candidates: [] },
+    verifier: { decisions: [{ candidate_id: 'c1' }], intent_checks: [{ id: 'C2' }] },
+    evidence: { status: 'ok', checks: [] },
+  };
+  const hunter = hunterTask(options);
+  const verifier = verifierTask(options);
+  const synthesis = synthesisTask(options);
+  for (const [task, count] of [[hunter, 2], [verifier, 5], [synthesis, 5]]) {
+    const blocks = [...task.matchAll(/^```json\n([\s\S]*?)\n```$/gm)];
+    assert.equal(blocks.length, count);
+    for (const [, body] of blocks) assert.equal(body, JSON.stringify(JSON.parse(body)), 'compact JSON');
+  }
+  for (const task of [hunter, verifier]) {
+    const author = stageJson(task, 'Apply delivery scope');
+    assert.deepEqual(author.intent.checks, [{ id: 'C1', text: detail }, { id: 'C2', text: checks[1].text }]);
+  }
+  assert.deepEqual(stageJson(verifier, 'Candidates from every hunter lane')[0].candidate, candidate);
+  assert.deepEqual(stageJson(synthesis, 'Hunter results'), options.hunters);
+  assert.deepEqual(stageJson(synthesis, 'Verifier result'), { decisions: options.verifier.decisions });
+  assert.deepEqual(stageJson(synthesis, 'Evidence reconciliation result'), options.evidence);
 });
 
 test('Given a spec-docs review with no hunter candidate, When the synthesis task is built, Then a null verifier is described as not planned, not missing', () => {

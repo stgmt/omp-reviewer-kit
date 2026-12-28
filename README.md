@@ -231,6 +231,12 @@ omp plugin install omp-reviewer-kit@omp-reviewer-kit --scope project
 omp plugin install omp-reviewer-kit@omp-reviewer-kit --scope user
 ```
 
+### Structural search during review
+
+Install or update the plugin once. All six native review roles get OMP's built-in `ast_grep` in every repository using that installation. The extension also enables it for the four `/slop` and range audit agents in their own OMP child sessions. No per-repository search settings are needed. The kit keeps this change in memory, even when your regular OMP sessions have structural search disabled.
+
+Use structural matches to inspect declarations and syntax. A pattern can miss calls inside assignments, conditions or returns. Reviewers retain `grep` and `read` to check references and handle unavailable language grammars.
+
 ### Locked review dependencies
 
 When the pinned OMP library is not already available, the first review uses Bun to install the plugin's locked dependencies into `~/.omp/review-kit-runtime/`, outside the reviewed repository. Installation scripts are disabled. Registry access is needed for the first installation; subsequent reviews reuse the completed cache without network access. If preparation fails, the review blocks instead of allowing the commit.

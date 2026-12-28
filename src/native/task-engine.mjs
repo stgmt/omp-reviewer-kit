@@ -11,10 +11,10 @@ import { readReportEnvelope } from '../domain/report-envelope.mjs';
 import { formatDuration } from '../domain/review-run-summary.mjs';
 
 /**
- * Structural overlay only: children must complete with a `yield`, otherwise OMP has no
- * completion evidence to read. It names no model, role or fallback.
+ * Every native review stage needs structured completion and access to structural search.
+ * The overlay is local to the review session. OMP still owns all model settings.
  */
-export const STRUCTURAL_OVERLAY = { 'task.structured': true };
+export const STRUCTURAL_OVERLAY = { 'task.structured': true, 'astGrep.enabled': true };
 
 /**
  * The longest one native stage may occupy the hook. A stage that stops answering — a child command
@@ -136,7 +136,7 @@ export async function loadOmpEngine(importer = specifier => {
 
 /**
  * The OMP session the review's native tasks run in: one kit extension root, no UI, no MCP, and the
- * structural overlay that requires a child to finish with a `yield`.
+ * review settings shared by every agent in this snapshot.
  *
  * @param {{ cwd: string, kitRoot: string, loadEngine?: typeof loadOmpEngine }} input
  * @returns {Promise<{ tool: object, sessionFile: string }>}

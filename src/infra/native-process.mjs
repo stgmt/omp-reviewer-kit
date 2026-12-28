@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureReviewRuntime } from './ensure-review-runtime.mjs';
+import { nativeHostEnvironment } from './active-review-snapshot.mjs';
 
 const kitRoot = fileURLToPath(new URL('../../', import.meta.url));
 const host = path.join(kitRoot, 'src', 'native', 'native-host.mjs');
@@ -140,7 +141,7 @@ export function runHost({
     ? [host, repo, prepared.id, prepared.requestDigest, prepared.contextDigest]
     : [host, repo];
   if (previewCoverage) args.push('--preview-coverage');
-  const child = spawnImpl(bun, args, { stdio: 'inherit', env, windowsHide: true, cwd: repo });
+  const child = spawnImpl(bun, args, { stdio: 'inherit', env: nativeHostEnvironment(env, host), windowsHide: true, cwd: repo });
   const platform = proc.platform ?? process.platform;
   const signals = platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
   const handlers = new Map();

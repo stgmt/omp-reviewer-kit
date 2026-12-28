@@ -16,8 +16,8 @@ test('Given the library cannot load one of its modules, When the engine is loade
   await assert.rejects(loadOmpEngine(importer), /cannot load config\/settings/);
 });
 
-test('Given the structural overlay, When read, Then it sets only task.structured and names no model, role or fallback', () => {
-  assert.deepEqual(STRUCTURAL_OVERLAY, { 'task.structured': true });
+test('Given the structural overlay, When read, Then it enables yield and AST search without selecting a model, role or fallback', () => {
+  assert.deepEqual(STRUCTURAL_OVERLAY, { 'task.structured': true, 'astGrep.enabled': true });
 });
 
 test('Given a run with several results, When the reviewer is selected, Then it is the first result', () => {

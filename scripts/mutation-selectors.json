@@ -4607,7 +4607,7 @@
       ],
       "ancestors": [],
       "mutantHash": "5b4d0c585d45d8dd81b71d381374acb9d79935deb7a692513696854c793e5e23",
-      "testHash": "fd989fea054d448d5dfa7b4eec364eaf5adda16b2370c965ee0cd695a77365a9"
+      "testHash": "f1576d45355bbfb04fdb0be2121a57ca1df85c2ec3c296e2f845b5f3d287e668"
     },
     "verifier-duplicates-dropped": {
       "testFile": "tests/stage-tasks.test.mjs",
@@ -4615,8 +4615,8 @@
         "Given candidates, gaps and shape duplicates, When the verifier task is built, Then every candidate is carried with its lane and each duplicate pair with both ranges"
       ],
       "ancestors": [],
-      "mutantHash": "8695789ea3eb9eeb2f60c6389a9b2d601e9caa012a825df547e4f309c198f60f",
-      "testHash": "dbc3085cb0d234cc435d960a4e357ea010c56a43b8ff42ae5ef67faa489314bf"
+      "mutantHash": "b10b51642a2f8c0cfb3360dce085da2b4cb0b5a1c4a9f4176c398229ac67bed0",
+      "testHash": "1e60ba7ffe0c804e78d3b792fea2e97a8d85089bf5ebe54ee604bf0a42aa9c44"
     },
     "compat-imported-constant-unresolved": {
       "testFile": "tests/compat-extract.test.mjs",
@@ -4769,7 +4769,7 @@
       ],
       "ancestors": [],
       "mutantHash": "bea800f9b459b3439a36f1bfc16940e385d4d40f4c63a294e945238f9e0d3c03",
-      "testHash": "fd989fea054d448d5dfa7b4eec364eaf5adda16b2370c965ee0cd695a77365a9"
+      "testHash": "f1576d45355bbfb04fdb0be2121a57ca1df85c2ec3c296e2f845b5f3d287e668"
     },
     "verdict-coverage-decision-counted": {
       "testFile": "tests/native-verdict.test.mjs",
@@ -4796,7 +4796,7 @@
       ],
       "ancestors": [],
       "mutantHash": "83ddb7f12bf29ae2e00caeb630152f3f522e58ecb50123f9a4beb502b6dfcede",
-      "testHash": "87ed4f78379b2d7c5c19ce20b468083292e8d59970549cc26699de510e8c5d05"
+      "testHash": "6a07f97b935df811b33d46927cbdd9dbf0dcdf21e742537dcff619985a7e8cc3"
     },
     "maintainability-precision-foreign-ignored": {
       "testFile": "tests/maintainability-grouping.test.mjs",

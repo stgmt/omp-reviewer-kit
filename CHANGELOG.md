@@ -5,7 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.52.0] - 2026-12-27
+### Added
+- **Structural search for reviewers.** The six native review roles and four OMP audit agents can use `ast_grep` alongside `grep` and `read`. The plugin scopes the setting to its own sessions across repositories. An AST pattern can miss other call forms, so reviewers still check references before declaring code unused.
+
+### Changed
+- **Review startup.** An internal review of an active staged snapshot skips checking other repositories for outdated hooks. Regular sessions still repair installations and guard commits.
+- **Review context.** The native review can display the root instructions as `./AGENTS.md` in the system prompt while the task retains its absolute snapshot directory. This keeps more of the prefix stable between checks with identical rules. Stage assignments carry compact JSON with the same fields and values.
+
 ### Fixed
 - **OMP delivery cannot move the plugin backwards.** `scripts/deliver.mjs` installed the OMP plugin with `omp plugin upgrade`, which reads the marketplace entry; that entry points at a checkout and can lag the release, so a delivery after a fresh install downgraded `omp-reviewer-kit` from 0.51.0 to 0.50.0. Delivery now runs `omp plugin install github:stgmt/omp-reviewer-kit --force` and still verifies the installed version; the release skill records that `omp plugin upgrade` must never be used for this kit.
 

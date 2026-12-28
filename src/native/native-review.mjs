@@ -67,6 +67,7 @@ import { runStagedGit, stagedIgnoredPaths } from '../infra/git-index-identity.mj
 import { assertionLedger, assertionSite, canonicalMeasurementUnit, countAssertionLines } from '../domain/review-assertions.mjs';
 import { kitFingerprint, readKitIdentity } from '../infra/kit-fingerprint.mjs';
 import { repoIdentity } from '../infra/repo-identity.mjs';
+import { beginReviewSnapshot } from '../infra/active-review-snapshot.mjs';
 import { resolveConfig as resolveMaintainabilityConfig, resolvePolicy as resolveMaintainabilityPolicy } from './maintainability/config.mjs';
 import { resolveReusePolicy } from './reuse/config.mjs';
 import { resolveCompatPolicy } from './compat/config.mjs';
@@ -141,6 +142,7 @@ export async function runNativeReview({
       runSummary: { startedAt: new Date(startedMs).toISOString(), finishedAt: new Date().toISOString(), durationMs: now() - startedMs, timings: { snapshotMs } },
     };
   }
+  const releaseSnapshot = beginReviewSnapshot(snapshot.dir);
   try {
     const { dir } = snapshot;
     let { diffHash, profile, lanes, changedPaths, patchBytes, fileClasses, pathBytes = [], mirrors = [] } = snapshot;
@@ -901,6 +903,7 @@ export async function runNativeReview({
       },
     };
   } finally {
+    releaseSnapshot();
     await removeSnapshot(snapshot.dir);
   }
 }

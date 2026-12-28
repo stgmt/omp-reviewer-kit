@@ -16,7 +16,7 @@ test('Given the maintainability agent, When its definition is read, Then it decl
 });
 
 test('Given the maintainability agent, When its tools are read, Then it can only read and cannot spawn further agents', () => {
-  assert.match(frontmatter, /^tools: read, grep, glob, lsp, bash$/m);
+  assert.match(frontmatter, /^tools: read, grep, ast_grep, glob, lsp, bash$/m);
   assert.doesNotMatch(frontmatter, /^spawns:/m);
   assert.doesNotMatch(agentText, /`task` tool|spawn subagents and delegate/i);
   assert.match(agentText, /You cannot spawn subagents/);

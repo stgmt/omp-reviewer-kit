@@ -12,6 +12,7 @@ import path from 'node:path';
 import { runNativeReview } from '../src/native/native-review.mjs';
 import { readJournal, writeJournal, readStageEntry, writeStageEntry } from '../src/infra/review-journal-store.mjs';
 import { completed } from './support/stage-fixtures.mjs';
+import { stageJson } from './support/stage-task-json.mjs';
 
 const KIT_ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -275,7 +276,7 @@ test('Given a journaled verifier that names a reuse lead, When scan inputs chang
       reuseConfig: { minSimilarity: 1.01 }, stageRunner: { async run(agent, name, task) {
         calls.push(name);
         if (name !== 'FindingVerifier') return firstRunner.run(agent, name);
-        assert.doesNotMatch(task, /"candidate_id": "reuse-1"/);
+        assert.deepEqual(stageJson(task, 'Shape duplicates'), [], 'the reduced scan must not supply reuse-1');
         return { evidence: completed(agent, { decisions: [], confirmed_findings: [], confirmed_coverage_gaps: [] }) };
       } } });
     assert.notEqual(reduced.journal.key, first.journal.key);
